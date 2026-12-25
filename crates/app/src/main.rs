@@ -22,7 +22,7 @@ use alefwall_core::{
     conflicts::{Conflict, Conflicts},
     groups::Group,
 };
-use book::{Entry, Filter, State, Vpn, World};
+use book::{Entry, Filter, State, Vpn, World, toggle};
 use feed::{Feed, Health};
 use glass::Rounded;
 use safety::{Opening, Settings, locked};
@@ -171,7 +171,7 @@ fn show_vpn(window: &MainWindow, conflicts: &Conflicts, state: &State, world: &W
         _ => Vpn::On,
     };
     let (shield, name, (note, ink)) = match vpn {
-        _ if state.blocked.contains(&sample::MULLVAD) => {
+        _ if state.blocked.contains(sample::MULLVAD) => {
             let note = still("Internet may stop", red);
             (Shield::Blocked, "VPN blocked", note)
         }
@@ -339,7 +339,7 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     let folder = folder.filter(|_| !matches!(from, From::Sample)).map(std::path::Path::to_owned);
     let kept = folder.as_deref().map(groups::Kept::load).unwrap_or_default();
     let folded = Rc::new(RefCell::new(kept.folded));
-    let mut state = State { moved: kept.moved, ..State::default() };
+    let mut state = State { moved: kept.moved, hidden: kept.hidden, ..State::default() };
     let mut history = None;
     let counting = live::Counting::default();
     window.set_can_count(live::can_start());
@@ -427,7 +427,8 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
         let (choices, folded) = (choices.clone(), folded.clone());
         move || {
             if let Some(folder) = &folder {
-                let kept = groups::Kept { folded: folded.borrow().clone(), moved: choices.borrow().now.moved.clone() };
+                let State { moved, hidden, .. } = choices.borrow().now.clone();
+                let kept = groups::Kept { folded: folded.borrow().clone(), moved, hidden };
                 // If it cannot be saved, it still holds until the window closes.
                 let _ = kept.save(folder);
             }
@@ -473,28 +474,30 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
 
     let block = {
         let (choices, again, traffic) = (choices.clone(), refresh.clone(), traffic.clone());
-        move |window: &MainWindow, app: usize| {
+        move |window: &MainWindow, key: &str| {
             let world = traffic.borrow().world();
             // There is nothing to switch in the real window, and no way to block.
             if world.live.is_some() {
                 return;
             }
+            let Some(app) = world.apps.iter().find(|app| app.key == key) else { return };
             let mut choices = choices.borrow_mut();
             let mut to = choices.now.clone();
-            let now = to.blocked.insert(app) || !to.blocked.remove(&app);
-            let what = if now { "blocked" } else { "allowed" };
-            choices.change(window, format!("{} {what}", world.apps[app].name), to);
+            let what = if toggle(&mut to.blocked, key) { "blocked" } else { "allowed" };
+            choices.change(window, format!("{} {what}", app.name), to);
             drop(choices);
             again();
         }
     };
-    let (window2, choose, state) = (weak.clone(), block.clone(), choices.clone());
+    let (window2, choose, state, seen) = (weak.clone(), block.clone(), choices.clone(), traffic.clone());
     window.on_flip(move |app| {
-        let (Some(window), Ok(app)) = (window2.upgrade(), usize::try_from(app)) else { return };
-        if app == sample::MULLVAD && !state.borrow().now.blocked.contains(&app) {
+        let world = seen.borrow().world();
+        let app = usize::try_from(app).ok().and_then(|app| world.apps.get(app));
+        let (Some(window), Some(app)) = (window2.upgrade(), app) else { return };
+        if app.key == sample::MULLVAD && !state.borrow().now.blocks(app) {
             window.global::<Theme>().set_asking(true);
         } else {
-            choose(&window, app);
+            choose(&window, &app.key);
         }
     });
     let window2 = weak.clone();
@@ -504,6 +507,7 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
         block(&window, sample::MULLVAD);
     });
     let (window2, state, again) = (weak.clone(), choices.clone(), refresh.clone());
+    let save = remember.clone();
     window.on_undo(move || {
         let Some(window) = window2.upgrade() else { return };
         let mut state = state.borrow_mut();
@@ -512,7 +516,7 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
         }
         drop(state);
         window.set_toast("".into());
-        remember();
+        save();
         again();
     });
     let (window2, seen, usual, again) = (window.as_weak(), traffic.clone(), history.clone(), refresh.clone());
@@ -527,21 +531,20 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     let (again, names) = (refresh.clone(), traffic.clone());
     window.on_hide_current(move || {
         let Some(window) = weak.upgrade() else { return };
-        let Ok(app) = usize::try_from(window.get_open()) else {
-            return;
-        };
+        let world = names.borrow().world();
+        let Some(app) = usize::try_from(window.get_open()).ok().and_then(|open| world.apps.get(open)) else { return };
         let mut choices = choices.borrow_mut();
         let mut to = choices.now.clone();
-        let hidden = to.hidden.insert(app) || !to.hidden.remove(&app);
-        let world = names.borrow().world();
-        let what = match (hidden, to.blocked.contains(&app)) {
+        let hidden = toggle(&mut to.hidden, &app.key);
+        let what = match (hidden, to.blocks(app)) {
             (true, _) if world.live.is_some() => "hidden",
             (false, _) => "is back in the list",
             (true, true) => "hidden, still blocked",
             (true, false) => "hidden, still allowed",
         };
-        choices.change(&window, format!("{} {what}", world.apps[app].name), to);
+        choices.change(&window, format!("{} {what}", app.name), to);
         drop(choices);
+        remember();
         window.set_open(-1);
         again();
     });
@@ -585,7 +588,7 @@ fn fill(
 ) {
     let range = window.get_range().clamp(0, 4) as usize;
     let row = |i: usize| {
-        let (app, blocked) = (&world.apps[i], state.blocked.contains(&i));
+        let (app, blocked) = (&world.apps[i], state.blocks(&world.apps[i]));
         let demo = world.live.is_none();
         AppRow {
             id: i as i32,
@@ -595,9 +598,9 @@ fn fill(
             maker: app.maker.as_str().into(),
             doing: match window.get_vpn() {
                 _ if !demo => &app.doing,
-                _ if blocked && i != sample::HELPER => "Stopped by you",
-                Shield::Off if i == sample::MULLVAD => "Your VPN, off",
-                Shield::Look if i == sample::MULLVAD => "Your VPN, reconnecting",
+                _ if blocked && app.key != sample::HELPER => "Stopped by you",
+                Shield::Off if app.key == sample::MULLVAD => "Your VPN, off",
+                Shield::Look if app.key == sample::MULLVAD => "Your VPN, reconnecting",
                 _ => &app.doing,
             }
             .into(),
@@ -617,7 +620,7 @@ fn fill(
                 _ => sample::vpn_text(world, state, i),
             }
             .into(),
-            hidden: state.hidden.contains(&i),
+            hidden: state.hides(app),
             group: world.group(i, state) as i32,
             what: app.explained.what.as_str().into(),
             why: app.explained.why.as_str().into(),

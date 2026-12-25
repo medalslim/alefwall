@@ -169,20 +169,22 @@ fn world(kb: &[f64]) -> World {
 }
 
 /// The unknown program is blocked from the start.
-pub const HELPER: usize = 4;
-pub const MULLVAD: usize = 5;
+pub const HELPER: &str = "setup_helper";
+pub const MULLVAD: &str = "Mullvad VPN";
 
 pub fn state() -> State {
-    State { blocked: [HELPER].into(), ..State::default() }
+    State { blocked: [HELPER.into()].into(), ..State::default() }
 }
 
 pub fn vpn_text(world: &World, state: &State, app: usize) -> &'static str {
+    let app = &world.apps[app];
+    let vpn_blocked = state.blocked.contains(MULLVAD);
     match () {
-        _ if state.blocked.contains(&MULLVAD) && app == MULLVAD => "Blocked",
-        _ if state.blocked.contains(&app) => "App is blocked",
-        _ if state.blocked.contains(&MULLVAD) => "Mullvad is blocked",
-        _ if app == MULLVAD => "On",
-        _ if world.apps[app].skips_vpn => "Not used",
+        _ if vpn_blocked && app.key == MULLVAD => "Blocked",
+        _ if state.blocks(app) => "App is blocked",
+        _ if vpn_blocked => "Mullvad is blocked",
+        _ if app.key == MULLVAD => "On",
+        _ if app.skips_vpn => "Not used",
         _ => "Used",
     }
 }
@@ -242,6 +244,10 @@ fn hour(app: &App) -> Vec<f32> {
 mod tests {
     use super::*;
 
+    fn at(key: &str) -> usize {
+        APPS.iter().position(|app| app.name == key).unwrap()
+    }
+
     #[test]
     fn amounts_match_the_design() {
         assert_eq!(amount(24_000.0, 0), "24 MB/s");
@@ -272,7 +278,7 @@ mod tests {
         };
         let heading = |group, apps, folded| Heading { group, apps, folded };
         let all = entries("", &[], &state());
-        assert_eq!(all[..6], [heading(Group::Unsure, 1, false), App(HELPER), heading(Group::Games, 2, false), App(0), App(2), heading(Group::Browsing, 1, false)]);
+        assert_eq!(all[..6], [heading(Group::Unsure, 1, false), App(at(HELPER)), heading(Group::Games, 2, false), App(0), App(2), heading(Group::Browsing, 1, false)]);
         assert_eq!(all.iter().filter(|entry| matches!(entry, Heading { .. })).count(), 7, "only groups with apps");
         let folded = entries("", &[Group::Games], &state());
         assert_eq!(folded[2..4], [heading(Group::Games, 2, true), heading(Group::Browsing, 1, false)]);
@@ -292,21 +298,20 @@ mod tests {
         let shown = |q, f, v, s: &State| world.shown(q, f, v, s, 0);
         let none = state();
         let mut some = none.clone();
-        some.hidden.insert(0);
-        some.hidden.insert(HELPER);
+        some.hidden.extend(["Steam", HELPER].map(String::from));
         assert_eq!(shown("", All, false, &none).len(), 8);
         assert_eq!(
             shown("", All, true, &none),
-            [HELPER],
+            [at(HELPER)],
             "blocked and unsigned always stays"
         );
-        assert_eq!(shown(" MULL ", All, true, &none), [MULLVAD]);
+        assert_eq!(shown(" MULL ", All, true, &none), [at(MULLVAD)]);
         assert_eq!(shown("", All, false, &some).len(), 6);
-        assert_eq!(shown("", Hidden, true, &some), [HELPER, 0]);
-        assert_eq!(shown("", Blocked, true, &some), [HELPER]);
+        assert_eq!(shown("", Hidden, true, &some), [at(HELPER), 0]);
+        assert_eq!(shown("", Blocked, true, &some), [at(HELPER)]);
         assert!(shown("nothing", All, false, &none).is_empty());
         // A verified app that is blocked is never hidden with the verified ones.
-        some.blocked.insert(1);
+        some.blocked.insert("Chrome".into());
         assert_eq!(shown("", All, true, &some), [1]);
     }
 
@@ -327,9 +332,9 @@ mod tests {
         let (world, mut state) = (first(), state());
         let text = |state: &State, app| vpn_text(&world, state, app);
         assert_eq!((text(&state, 0), text(&state, 2)), ("Used", "Not used"));
-        assert_eq!((text(&state, HELPER), world.skipping_vpn(&state)), ("App is blocked", 1));
-        state.blocked.extend([MULLVAD, 2]);
-        assert_eq!(text(&state, MULLVAD), "Blocked");
+        assert_eq!((text(&state, at(HELPER)), world.skipping_vpn(&state)), ("App is blocked", 1));
+        state.blocked.extend([MULLVAD, "League of Legends"].map(String::from));
+        assert_eq!(text(&state, at(MULLVAD)), "Blocked");
         assert_eq!((text(&state, 0), world.skipping_vpn(&state)), ("Mullvad is blocked", 0));
     }
 }

@@ -820,7 +820,7 @@ mod tests {
         assert_eq!(unusual.words.replace('\u{a0}', " "), "4.3 GB sent today. A normal day is about 24 MB. It could be a new backup.");
         assert_eq!((unusual.days.len(), unusual.days[6]), (7, 1.0));
         assert!(world.apps.iter().filter(|app| app.unusual.is_some()).count() == 1);
-        state.hidden.extend(0..world.apps.len());
+        state.hidden.extend(world.apps.iter().map(|app| app.key.clone()));
         assert!(world.news(&state, 2).is_empty(), "hidden apps stay out of it");
     }
 

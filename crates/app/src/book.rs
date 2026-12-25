@@ -125,10 +125,25 @@ pub struct World {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
     /// Only ever filled in the demo: Alefwall cannot block anything yet.
-    pub blocked: BTreeSet<usize>,
-    pub hidden: BTreeSet<usize>,
+    pub blocked: BTreeSet<String>,
+    pub hidden: BTreeSet<String>,
     /// Apps that the person put in another group.
     pub moved: BTreeMap<String, Group>,
+}
+
+impl State {
+    pub fn blocks(&self, app: &App) -> bool {
+        self.blocked.contains(&app.key)
+    }
+
+    pub fn hides(&self, app: &App) -> bool {
+        self.hidden.contains(&app.key)
+    }
+}
+
+/// Adds the app, or takes it out again. Returns whether it is in now.
+pub fn toggle(apps: &mut BTreeSet<String>, key: &str) -> bool {
+    !apps.remove(key) && apps.insert(key.into())
 }
 
 /// One thing in the list, from the top.
@@ -176,7 +191,7 @@ impl World {
         let query = query.trim().to_lowercase();
         let wanted = |i: &usize| {
             let app = &self.apps[*i];
-            let (blocked, hidden) = (state.blocked.contains(i), state.hidden.contains(i));
+            let (blocked, hidden) = (state.blocks(app), state.hides(app));
             let kept = match filter {
                 Filter::All => {
                     !hidden && !(hide_verified && query.is_empty() && app.verified(blocked))
@@ -214,7 +229,7 @@ impl World {
         if !(1..=2).contains(&range) {
             return Vec::new();
         }
-        let name = |app: &usize| (!state.hidden.contains(app)).then(|| self.apps[*app].name.as_str());
+        let name = |app: &usize| Some(&self.apps[*app]).filter(|app| !state.hides(app)).map(|app| app.name.as_str());
         let reached: Vec<_> = self.reached[range - 1].iter().filter_map(|(app, company)| Some(format!("{} ({company})", name(app)?))).collect();
         let line = |words: &str, apps: Vec<&str>| (!apps.is_empty()).then(|| format!("{words}: {}", some(&apps)));
         let unusual = (0..self.apps.len()).filter(|&app| self.apps[app].unusual.is_some());
@@ -230,7 +245,7 @@ impl World {
 
     /// "Most of it is games right now", if that is measured and clear.
     pub fn mostly(&self, state: &State) -> Option<String> {
-        let rates = self.apps.iter().enumerate().filter(|(i, _)| !state.blocked.contains(i));
+        let rates = self.apps.iter().enumerate().filter(|(_, app)| !state.blocks(app));
         let amounts = rates.filter_map(|(i, app)| app.rate.map(|(down, up)| (self.group(i, state), down + up)));
         let words = groups::leader(amounts)?.in_words()?;
         Some(format!("Most of it is {words} right now"))
@@ -271,9 +286,6 @@ impl World {
 
     /// How many running apps go around the VPN.
     pub fn skipping_vpn(&self, state: &State) -> usize {
-        let skips = |(i, app): &(usize, &App)| {
-            app.skips_vpn && app.shown_in[0] && !state.blocked.contains(i)
-        };
-        self.apps.iter().enumerate().filter(skips).count()
+        self.apps.iter().filter(|app| app.skips_vpn && app.shown_in[0] && !state.blocks(app)).count()
     }
 }

@@ -117,8 +117,8 @@ impl Traffic {
         if self.shown == shown && self.state == *state && self.range == range {
             return;
         }
-        for (app, flow) in self.flows.iter_mut().enumerate() {
-            if self.state.blocked.contains(&app) != state.blocked.contains(&app) {
+        for (app, flow) in self.world.apps.iter().zip(&mut self.flows) {
+            if self.state.blocks(app) != state.blocks(app) {
                 flow.since = (moving && range == 0 && !self.calm).then_some(0.0);
             }
             flow.still.again();
@@ -143,13 +143,17 @@ impl Traffic {
         self.flows.get(app).map_or_else(Default::default, |flow| (flow.still.0.clone().into(), flow.light.0.clone().into()))
     }
 
+    fn blocked(&self, app: usize) -> bool {
+        self.world.apps.get(app).is_some_and(|app| self.state.blocks(app))
+    }
+
     fn tube(&self, app: usize) -> Tube {
         let flow = &self.flows[app];
         Tube {
             app,
             power: flow.power,
             incoming: self.world.apps[app].incoming,
-            blocked: self.state.blocked.contains(&app),
+            blocked: self.blocked(app),
             time: (self.time % f64::from(TRY.0)) as f32,
             since: flow.since.map_or(f32::MAX, |s| s as f32),
             gone: flow.lights.floor() as i64,
@@ -164,7 +168,7 @@ impl Traffic {
         if self.range == 0 {
             return self.tube(app).still(w, s);
         }
-        glass::line(&of.levels[self.range - 1], self.state.blocked.contains(&app), w, h, s)
+        glass::line(&of.levels[self.range - 1], self.blocked(app), w, h, s)
     }
 
     /// Nothing is known to go through it, or it is not known at all, so there is no light
@@ -183,7 +187,7 @@ impl Traffic {
 
     pub fn hour(&self, app: usize, w: f32, h: f32, s: f32) -> Image {
         let Some(of) = self.world.apps.get(app) else { return Image::default() };
-        glass::line(&of.hour, self.state.blocked.contains(&app), w, h, s)
+        glass::line(&of.hour, self.blocked(app), w, h, s)
     }
 
     /// Picks up new amounts, if any are ready.
@@ -246,12 +250,12 @@ impl Traffic {
         }
         let rows = view.start.min(self.shown.len())..view.end.min(self.shown.len());
         // Quiet apps take turns, neighbours together: few and small areas to redraw.
-        let quiet = |app: &usize| !self.state.blocked.contains(app) && self.flows[*app].power <= BUSY;
+        let quiet = |app: &usize| !self.blocked(*app) && self.flows[*app].power <= BUSY;
         let quiet_apps = self.shown[rows.clone()].iter().filter(|app| quiet(app)).count();
         let mut place = 0;
         for row in rows {
             let app = self.shown[row];
-            let blocked = self.state.blocked.contains(&app);
+            let blocked = self.blocked(app);
             let mut my_turn = true;
             if !blocked && self.flows[app].power <= BUSY {
                 my_turn = place * turns / quiet_apps == self.frames % turns;
@@ -371,7 +375,7 @@ mod tests {
         let mut t = new();
         let mut state = sample::state();
         t.show(&[0], &state, 0, true);
-        state.blocked.insert(0);
+        state.blocked.insert(t.world.apps[0].key.clone());
         t.show(&[0], &state, 0, true);
         assert!(t.tube(0).changing());
         let before = stills(&t);

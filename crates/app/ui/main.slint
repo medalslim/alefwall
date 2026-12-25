@@ -382,7 +382,7 @@ component Details inherits Rectangle {
             Rectangle { height: 8px; }
             Button {
                 text: root.app.hidden ? "Show in list" : "Hide from list";
-                hint: root.live ? "Only changes this list, until you close Alefwall." : "Only changes this list. It doesn't block or allow anything.";
+                hint: "Only changes this list. It doesn't block or allow anything.";
                 activated => { root.hide(); }
             }
         }
