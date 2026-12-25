@@ -2,7 +2,11 @@
 
 `test.cmd` runs the automatic tests.
 
-The scripts in `tools` measure a special build. They work on a separate Windows desktop that is
+`tools\self-test.ps1` tries simple tricks against Alefwall, such as fake names, planted libraries
+and a stranger on the counting pipe, and says PASS, FAIL or NOT TESTED. Run it by hand after
+`build.cmd`. It asks for no permission and changes no setting.
+
+The other scripts in `tools` measure a special build. They work on a separate Windows desktop that is
 never shown, so no window appears. Each has a limit on starts and time, and stops when the file
 `target\STOP-TESTS` exists.
 

@@ -70,6 +70,11 @@ const ESTABLISHED: u32 = 5;
 
 /// All open TCP connections that leave this PC.
 pub fn links() -> Option<Vec<Link>> {
+    let leaves = |l: &Link| !l.remote.is_loopback() && !l.remote.is_unspecified() && l.remote != l.local;
+    Some(open()?.into_iter().filter(leaves).collect())
+}
+
+fn open() -> Option<Vec<Link>> {
     let ask = |family: u32| {
         // SAFETY: the buffer is as long as stated.
         list(|to, size| unsafe { GetExtendedTcpTable(to, size, false, family, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) })
@@ -89,8 +94,7 @@ pub fn links() -> Option<Vec<Link>> {
         port: port(r[11]),
         pid: r[13],
     });
-    let leaves = |l: &Link| !l.remote.is_loopback() && !l.remote.is_unspecified() && l.remote != l.local;
-    Some(old.chain(new).filter(leaves).collect())
+    Some(old.chain(new).collect())
 }
 
 /// Programs with an open UDP port. Windows does not say whether it is being used.
@@ -263,6 +267,19 @@ mod tests {
         let path = Paths::new().of(me).unwrap();
         assert_eq!(path.canonicalize().unwrap(), std::env::current_exe().unwrap().canonicalize().unwrap());
         assert_eq!(Paths::new().of(3), None, "never a real number");
+    }
+
+    /// Both kinds of addresses, in connections of this test with itself.
+    #[test]
+    fn both_kinds_of_connections_are_seen() {
+        let me = std::process::id();
+        for address in ["127.0.0.1:0", "[::1]:0"] {
+            let here = TcpListener::bind(address).unwrap();
+            let there = std::net::TcpStream::connect(here.local_addr().unwrap()).unwrap();
+            let (from, to) = (there.local_addr().unwrap(), there.peer_addr().unwrap());
+            let seen = open().unwrap().iter().any(|l| (l.pid, l.local, l.local_port, l.remote, l.port) == (me, from.ip(), from.port(), to.ip(), to.port()));
+            assert!(seen, "{address}");
+        }
     }
 
     #[test]
