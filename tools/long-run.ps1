@@ -3,7 +3,7 @@ opening 400 connections and counting as one minute of history. Runs on a Windows
 is never shown. To stop early, create the file target\STOP-TESTS. #>
 param([ValidateRange(20, 1800)][int]$Seconds = 60, [int]$Each = 40, [int]$Apps = 500)
 $ErrorActionPreference = 'Stop'
-$root = Split-Path $PSScriptRoot; $exe = "$root\target\native-trial\release\alefwall.exe"; $stop = "$root\target\STOP-TESTS"
+$root = Split-Path $PSScriptRoot; $exe = "$root\target\trial\release\alefwall.exe"; $stop = "$root\target\STOP-TESTS"
 $folder = "$root\target\long-run"; New-Item -ItemType Directory -Force $folder | Out-Null
 Get-ChildItem $folder -Filter 'history.*' | Remove-Item
 Get-ChildItem env:ALEFWALL_TRIAL* | Remove-Item

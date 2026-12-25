@@ -32,6 +32,7 @@ $Why = @{
     7 = 'Other people or programs could change the copied files, so they were taken away again.'
     8 = 'The removal is not finished. Try again.'
     9 = 'You said no, so nothing was changed.'
+    10 = 'This copy came with the installer, so it was left alone. Remove or update it in Settings, Apps, Installed apps.'
 }
 function Stop-With([int]$Code) { throw [InvalidOperationException]::new("STOP:$Code") }
 function Get-Code($Problem) { if ("$($Problem.Exception.Message)" -match '^STOP:(\d+)$') { [int]$Matches[1] } else { 0 } }
@@ -51,6 +52,8 @@ function Get-Others([string]$Path) {
         if ($Files -notcontains [IO.Path]::GetFileName($entry) -or (Test-Folder $entry) -or (Test-Link $entry)) { [IO.Path]::GetFileName($entry) }
     }
 }
+# What the installer leaves beside its programs.
+function Test-Installed([string]$Path) { (Test-There $Path) -and [IO.Directory]::GetFiles($Path, 'unins*.exe').Count -gt 0 }
 # Windows does not let anyone write to a program that is running. Asks that and changes nothing.
 function Assert-Closed([string]$Path) {
     foreach ($name in $Files) {
@@ -176,6 +179,8 @@ function Invoke-Part([string]$What, [string]$Path, [string]$Source, [string[]]$E
     $real = [IO.Path]::GetFullPath($Path) -eq (Get-Folder)
     if (-not $real -and [IO.Path]::GetFullPath($Path).StartsWith([Environment]::GetFolderPath('ProgramFiles'), 'OrdinalIgnoreCase')) { return 3 }
     try {
+        Assert-Real $Path
+        if (Test-Installed $Path) { Stop-With 10 }
         if ($What -eq 'Add') { Add-Copy $Path $Source $Expected $real } else { Remove-Copy $Path $real }
         0
     } catch { $code = Get-Code $_; if ($code) { $code } elseif ($What -eq 'Add') { 6 } else { 8 } }
@@ -209,6 +214,7 @@ function Start-Work([string]$What, [string]$Path, [string]$Source, [string]$Scri
     # Everything is looked at first, so that Windows does not ask for nothing.
     try {
         Assert-Real $Path
+        if (Test-Installed $Path) { Stop-With 10 }
         if ($What -eq 'Add') { $expected = @(Read-Expected $Source); if (@(Get-Others $Path).Count) { Stop-With 4 } }
         elseif (-not (@($Path, "$Path.old", "$Path.new") | Where-Object { Test-There $_ })) { Write-Host 'There is no copy to remove.'; return 0 }
     } catch { $code = Get-Code $_; if (-not $code) { $code = 5 } }

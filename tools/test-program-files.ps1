@@ -81,6 +81,16 @@ try {
     [IO.Directory]::Move($to, "$to.old")
     Check 'and remove takes all of it' "$(Run Remove) $(Get-Rest)" '0 '
 
+    # A copy from the installer.
+    [void](Run Add); [IO.File]::WriteAllText("$to\unins000.exe", 'x')
+    Check 'an installed copy is not replaced' "$(Run Add) $(Part Add) $(@([IO.Directory]::GetFiles($to)).Count)" '10 10 5'
+    Check 'and not removed' "$(Run Remove) $(Part Remove) $(@([IO.Directory]::GetFiles($to)).Count)" '10 10 5'
+    [IO.File]::Delete("$to\unins000.exe"); [void](Run Remove)
+    $installer = [IO.File]::ReadAllText("$PSScriptRoot\installer.iss")
+    Check 'the installer knows the same data files' ($installer.Contains("'$($DataFiles -join '|')'")) $true
+    Check 'and all our programs' (@($Files | Where-Object { -not $installer.Contains("}\$_`"; DestDir: `"{app}`"") }).Count) 0
+    Check 'and the same counting session' ($installer.Contains("`"$Session`" -ets")) $true
+
     # Still open.
     Check 'adding again' (Run Add) 0
     Copy-Item "$System\ping.exe" "$to\alefwall-counter.exe" -Force

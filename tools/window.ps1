@@ -1,7 +1,7 @@
 <# Tests the real window on a Windows desktop that is never shown: one copy only, its place, and
 other scalings. Needs the test build; see smooth.ps1. #>
 $ErrorActionPreference = 'Stop'
-$root = Split-Path $PSScriptRoot; $exe = "$root\target\native-trial\release\alefwall.exe"
+$root = Split-Path $PSScriptRoot; $exe = "$root\target\trial\release\alefwall.exe"
 $folder = "$root\target\window-test"; New-Item -ItemType Directory -Force $folder | Out-Null
 $file = "$folder\window.txt"
 $env:ALEFWALL_TEST_NAME = "-window$PID"; $env:ALEFWALL_TRIAL = 'idle'; $env:ALEFWALL_TRIAL_DIR = $folder
