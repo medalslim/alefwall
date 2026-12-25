@@ -275,7 +275,7 @@ const SCREENS: [Screen; 23] = [
     }),
     ("tool", |w| {
         w.set_moving_app(false);
-        let tool = w.get_items().iter().find(|item| item.app.tool != "");
+        let tool = w.get_items().iter().find(|item| item.app.tool_title != "");
         w.set_open(tool.map_or(1, |item| item.app.id));
     }),
     ("verified", |w| {
