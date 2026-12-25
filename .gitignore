@@ -1,0 +1,8 @@
+/target/
+/dist/
+/alefwall-recovery.exe
+*.log
+.env*
+.vs/
+.vscode/
+Thumbs.db

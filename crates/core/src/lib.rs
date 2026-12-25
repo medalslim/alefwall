@@ -1,0 +1,107 @@
+//! Identifiers shared by every part of Alefwall.
+//!
+//! NEVER change these values once a version that creates WFP objects has been
+//! used: the emergency reset finds Alefwall's objects only by the provider key.
+
+pub mod conflicts;
+pub mod counting;
+pub mod diary;
+pub mod history;
+pub mod notices;
+pub mod ports;
+pub mod signature;
+pub mod verified;
+
+/// Key of Alefwall's WFP provider. Everything Alefwall creates must carry it.
+pub const PROVIDER_KEY: u128 = 0x9a429356_2049_4d34_abe2_25b73854998c;
+
+/// Key of Alefwall's WFP sublayer.
+pub const SUBLAYER_KEY: u128 = 0x3b689159_f5be_40c3_af3c_ab174823bd47;
+
+// Always match these names exactly, never by how they begin.
+
+/// The program file.
+pub const PROGRAM_FILE: &str = "alefwall.exe";
+
+/// The Windows service. It does not exist yet.
+pub const SERVICE_NAME: &str = "Alefwall";
+
+/// What the service was going to be called before. Another app is called Porthole,
+/// so the reset acts on these only if the program is in one of our own folders.
+pub const EARLIER_SERVICE_NAMES: [&str; 2] = ["PortholeFirewall", "Porthole"];
+
+/// Folder for an installed version, inside `%ProgramFiles%`. Not used yet.
+pub const INSTALL_FOLDER: &str = "Alefwall";
+
+/// Folder for settings and history, inside `%ProgramData%`. Not used yet.
+pub const DATA_FOLDER: &str = "Alefwall";
+
+/// How the window will talk to the service. Not used yet.
+pub const PIPE_NAME: &str = r"\\.\pipe\Alefwall";
+
+/// Will keep a second copy of the window from opening. Not used yet.
+pub const MUTEX_NAME: &str = r"Local\Alefwall";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_touches_only_our_exact_services() {
+        let script = include_str!("../../../Reset-Alefwall.cmd").replace("\r\n", "\n");
+        let names: Vec<_> = script
+            .split("call :service ")
+            .skip(1)
+            .map(|rest| rest.lines().next().unwrap())
+            .collect();
+        assert_eq!(names, ["Alefwall", "PortholeFirewall", "Porthole"]);
+        assert_eq!(names[0], SERVICE_NAME);
+        assert_eq!(names[1..], EARLIER_SERVICE_NAMES);
+
+        // It asks whether the service is ours before anything that changes it.
+        let asks = script.find("--service \"%SERVICE%\"").expect("check");
+        for command in ["sc.exe\" config ", "sc.exe\" stop ", "taskkill.exe"] {
+            assert!(asks < script.find(command).expect(command));
+        }
+        // Windows' service tool is only ever given that one checked name.
+        for rest in script.split("sc.exe").skip(1) {
+            let name = rest
+                .trim_start_matches('"')
+                .split_whitespace()
+                .nth(1)
+                .map(|n| n.trim_end_matches("')"));
+            assert_eq!(name, Some("\"%SERVICE%\""));
+        }
+        // It may end a process by number only, never by program name.
+        assert!(script.contains("/PID") && !script.to_lowercase().contains("/im"));
+    }
+
+    #[test]
+    fn keys_never_change() {
+        assert_eq!(PROVIDER_KEY, 0x9a429356_2049_4d34_abe2_25b73854998c);
+        assert_eq!(SUBLAYER_KEY, 0x3b689159_f5be_40c3_af3c_ab174823bd47);
+    }
+
+    #[test]
+    fn reset_explains_itself_before_windows_asks() {
+        let script = include_str!("../../../Reset-Alefwall.cmd");
+        let explained = script
+            .find("as administrator, because")
+            .expect("explanation");
+        let waits = explained + script[explained..].find("pause").expect("pause");
+        assert!(waits < script.find("-Verb RunAs").expect("prompt"));
+    }
+
+    #[test]
+    fn build_makes_the_named_program() {
+        let script = include_str!("../../../build.cmd");
+        assert!(script.contains(&format!("dist\\{PROGRAM_FILE}")));
+    }
+
+    #[test]
+    fn keys_are_real_and_different() {
+        assert_ne!(PROVIDER_KEY, 0);
+        assert_ne!(SUBLAYER_KEY, 0);
+        assert_ne!(PROVIDER_KEY, SUBLAYER_KEY);
+    }
+}

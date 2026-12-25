@@ -1,0 +1,23 @@
+# Testing
+
+`test.cmd` runs the automatic tests.
+
+The scripts in `tools` measure a special build. They work on a separate Windows desktop that is
+never shown, so no window appears. Each has a limit on starts and time, and stops when the file
+`target\STOP-TESTS` exists.
+
+Make the special build first:
+
+```
+cargo build --release --locked -p alefwall --features trial --target-dir target\trial
+```
+
+| Script | What it measures |
+| --- | --- |
+| `tools\smooth.ps1` | Frames on time, and the time from a click to its picture. |
+| `tools\compare.ps1` | Start-up, memory, processor time, the app's own connections, and opening and closing 50 times. |
+| `tools\several.ps1` | `compare.ps1` at several display scalings at once. |
+| `tools\shots.py` | Pictures of every view, from sample data. Needs Python and Pillow. |
+
+Limits to stay within, at 100 % scaling: under 15 MB of private memory, 99 % of frames on time in
+normal use, and 95 % of clicks shown within 50 ms.

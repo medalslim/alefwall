@@ -1,0 +1,22 @@
+@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+title Test Alefwall
+cd /d "%~dp0"
+set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
+set "STEP=finding Rust"
+where cargo >nul 2>&1 || goto failed
+
+echo Testing Alefwall and the emergency reset...
+set "STEP=testing"
+cargo test --release --locked || goto failed
+
+echo.
+echo SUCCESS: all tests passed.
+pause
+exit /b 0
+
+:failed
+echo.
+echo FAILED while %STEP%. The messages above say why.
+pause
+exit /b 1

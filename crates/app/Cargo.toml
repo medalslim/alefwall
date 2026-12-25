@@ -1,0 +1,46 @@
+[package]
+name = "alefwall"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["software"]
+# Software drawing uses less memory. The other one is kept to compare.
+software = ["slint/renderer-software"]
+femtovg = ["slint/renderer-femtovg"]
+# Test builds only: scripted checks that never show anything on the desktop.
+trial = ["slint/unstable-winit-030"]
+
+[dependencies]
+raw-window-handle = "0.6"
+alefwall-core = { path = "../core" }
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "accessibility", "raw-window-handle-06"] }
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Wdk_System_SystemInformation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_ProcessStatus",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+slint-build = "1.19.1"
+embed-resource = "3"

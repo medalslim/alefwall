@@ -1,0 +1,329 @@
+//! Keeps the app itself well behaved: safe starts, settings that survive a crash,
+//! a watch on its own memory, and closing that always works. No network, no
+//! pop-ups, and it never restarts anything.
+
+use std::{
+    env, fs,
+    io::Write,
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
+
+use windows::Win32::System::{
+    ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX},
+    SystemInformation::GetLocalTime,
+    Threading::{
+        GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources, GetProcessHandleCount,
+        TerminateProcess,
+    },
+};
+
+/// The window's own folder. It runs without administrator rights, so this is in the
+/// person's profile. `%ProgramData%\Alefwall` is for the later service.
+#[cfg_attr(feature = "trial", allow(dead_code))]
+pub fn folder() -> PathBuf {
+    let base = env::var_os("LOCALAPPDATA").map_or_else(env::temp_dir, PathBuf::from);
+    base.join(alefwall_core::DATA_FOLDER)
+}
+
+/// A small file that exists only while the window is opening.
+pub struct Opening(PathBuf);
+
+impl Opening {
+    /// Also returns whether the last start never finished.
+    pub fn begin(folder: &Path) -> (Self, bool) {
+        let marker = folder.join("opening");
+        let unfinished = marker.exists();
+        let _ = fs::create_dir_all(folder);
+        let _ = fs::write(&marker, "");
+        (Self(marker), unfinished)
+    }
+
+    pub fn finished(&self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub range: i32,
+    pub hide_verified: bool,
+    pub tips: bool,
+    /// The tip shown last.
+    pub tip: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            range: 0,
+            hide_verified: false,
+            tips: true,
+            tip: 0,
+        }
+    }
+}
+
+impl Settings {
+    fn parse(text: &str) -> Option<Self> {
+        let mut lines = text.lines();
+        let mut settings = Self {
+            range: lines.next()?.strip_prefix("range=")?.parse().ok()?,
+            hide_verified: lines.next()?.strip_prefix("hide_verified=")?.parse().ok()?,
+            ..Self::default()
+        };
+        // Files from before there were tips end here.
+        if let Some(tips) = lines.next() {
+            settings.tips = tips.strip_prefix("tips=")?.parse().ok()?;
+            settings.tip = lines.next()?.strip_prefix("tip=")?.parse().ok()?;
+        }
+        ((0..=2).contains(&settings.range) && lines.next().is_none()).then_some(settings)
+    }
+
+    /// The saved settings, or the defaults and whether a damaged file was set aside.
+    pub fn load(folder: &Path) -> (Self, bool) {
+        let file = folder.join("settings.txt");
+        let bytes = match fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Default::default();
+            }
+            Err(_) => Vec::new(),
+        };
+        match std::str::from_utf8(&bytes).ok().and_then(Self::parse) {
+            Some(settings) => (settings, false),
+            None => {
+                let _ = fs::copy(&file, folder.join("settings-damaged.txt"));
+                (Self::default(), true)
+            }
+        }
+    }
+
+    /// Writes a new file completely before it replaces the old one.
+    pub fn save(&self, folder: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(folder)?;
+        let new = folder.join("settings.new");
+        let mut file = fs::File::create(&new)?;
+        write!(
+            file,
+            "range={}\nhide_verified={}\ntips={}\ntip={}\n",
+            self.range, self.hide_verified, self.tips, self.tip
+        )?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(new, folder.join("settings.txt"))
+    }
+}
+
+const LOG_LIMIT: u64 = 32 * 1024;
+
+/// Adds one line to the local log. A full log starts again; one older one is kept.
+pub fn note(folder: &Path, text: &str) {
+    let file = folder.join("log.txt");
+    if fs::metadata(&file).is_ok_and(|m| m.len() >= LOG_LIMIT) {
+        let _ = fs::rename(&file, folder.join("log-older.txt"));
+    }
+    // SAFETY: a plain query.
+    let t = unsafe { GetLocalTime() };
+    let (year, month, day, hour, minute) = (t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
+    if let Ok(mut log) = fs::OpenOptions::new().create(true).append(true).open(file) {
+        let _ = writeln!(
+            log,
+            "{year}-{month:02}-{day:02} {hour:02}:{minute:02}  {text}"
+        );
+    }
+}
+
+/// What this process uses. Private memory rather than the working set, because
+/// Windows trims the working set of minimised windows, which would hide a leak.
+#[derive(Clone, Copy, Default)]
+pub struct Usage {
+    pub private_kb: usize,
+    pub gdi: u32,
+    pub user: u32,
+    pub handles: u32,
+}
+
+pub fn usage() -> Usage {
+    let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
+    let mut handles = 0;
+    let size = size_of_val(&memory) as u32;
+    // SAFETY: plain queries about this process. Windows accepts the larger
+    // structure when given its size.
+    unsafe {
+        let me = GetCurrentProcess();
+        let counters = (&raw mut memory).cast::<PROCESS_MEMORY_COUNTERS>();
+        let _ = GetProcessMemoryInfo(me, counters, size);
+        let _ = GetProcessHandleCount(me, &mut handles);
+        Usage {
+            private_kb: memory.PrivateUsage / 1024,
+            gdi: GetGuiResources(me, GR_GDIOBJECTS),
+            user: GetGuiResources(me, GR_USEROBJECTS),
+            handles,
+        }
+    }
+}
+
+/// Normal use is about 10 MB, 40 window handles and 230 others.
+const MOST_PRIVATE_KB: usize = 100 * 1024;
+const MOST_WINDOW_HANDLES: u32 = 1_000;
+const MOST_HANDLES: u32 = 2_000;
+const CHECKS_IN_A_ROW: u32 = 5;
+
+#[derive(Default)]
+struct SelfWatch {
+    over: u32,
+}
+
+impl SelfWatch {
+    /// One note after several checks in a row over a limit, then silence until
+    /// everything has been normal again.
+    fn check(&mut self, now: Usage) -> Option<String> {
+        let window_handles = now.gdi + now.user;
+        let over = now.private_kb > MOST_PRIVATE_KB
+            || window_handles > MOST_WINDOW_HANDLES
+            || now.handles > MOST_HANDLES;
+        self.over = if over { self.over.saturating_add(1) } else { 0 };
+        (self.over == CHECKS_IN_A_ROW).then(|| {
+            format!(
+                "Alefwall is using more than it should: {} MB of memory, {window_handles} window \
+                 handles and {} other handles. Closing and opening it again frees them.",
+                now.private_kb / 1024,
+                now.handles
+            )
+        })
+    }
+}
+
+/// Looks once a minute, on a thread that sleeps the rest of the time.
+pub fn watch_self(folder: PathBuf) {
+    thread::spawn(move || {
+        let mut watch = SelfWatch::default();
+        loop {
+            thread::sleep(Duration::from_secs(60));
+            if let Some(text) = watch.check(usage()) {
+                note(&folder, &text);
+            }
+        }
+    });
+}
+
+/// Called when the person closes the window. If it has not ended by itself after
+/// 3 seconds, ends this process, and only this one.
+pub fn must_close_soon(folder: PathBuf) {
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(3));
+        note(
+            &folder,
+            "Alefwall did not close by itself, so it was ended after 3 seconds.",
+        );
+        // SAFETY: the handle always means the current process.
+        let _ = unsafe { TerminateProcess(GetCurrentProcess(), 3) };
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_folder(name: &str) -> PathBuf {
+        let folder = env::temp_dir().join(format!("alefwall-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn unfinished_start_is_noticed_once() {
+        let folder = empty_folder("start");
+        assert!(!Opening::begin(&folder).1);
+        let (opening, unfinished) = Opening::begin(&folder);
+        assert!(unfinished);
+        opening.finished();
+        assert!(!Opening::begin(&folder).1);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn settings_survive_and_damage_is_set_aside() {
+        let folder = empty_folder("settings");
+        assert_eq!(Settings::load(&folder), (Settings::default(), false));
+        let wanted = Settings {
+            range: 2,
+            hide_verified: true,
+            tips: false,
+            tip: 7,
+        };
+        wanted.save(&folder).unwrap();
+        wanted.save(&folder).unwrap(); // replaces an existing file
+        // A half-written new file from a crash changes nothing.
+        fs::write(folder.join("settings.new"), "ran").unwrap();
+        assert_eq!(Settings::load(&folder), (wanted, false));
+        // Saved by a version without tips.
+        fs::write(folder.join("settings.txt"), "range=1\nhide_verified=true\n").unwrap();
+        let older = Settings {
+            range: 1,
+            hide_verified: true,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::load(&folder), (older, false));
+        for damaged in [
+            &b"range=9\nhide_verified=true\n"[..],
+            b"range=1\n",
+            b"range=1\nhide_verified=true\ntips=perhaps\ntip=1\n",
+            b"",
+            b"\xff\0\0",
+        ] {
+            fs::write(folder.join("settings.txt"), damaged).unwrap();
+            assert_eq!(Settings::load(&folder), (Settings::default(), true));
+            assert_eq!(
+                fs::read(folder.join("settings-damaged.txt")).unwrap(),
+                damaged
+            );
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn log_never_grows_past_its_limit() {
+        let folder = empty_folder("log");
+        for _ in 0..3_000 {
+            note(
+                &folder,
+                "A line of about fifty characters, to fill the log.",
+            );
+        }
+        for file in ["log.txt", "log-older.txt"] {
+            let size = fs::metadata(folder.join(file)).unwrap().len();
+            assert!(size < LOG_LIMIT + 200, "{file}: {size}");
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn self_watch_notes_once_and_only_after_several_checks() {
+        let (fine, big) = (
+            usage(),
+            Usage {
+                private_kb: 200 * 1024,
+                ..Usage::default()
+            },
+        );
+        let mut watch = SelfWatch::default();
+        assert!(fine.private_kb > 0 && fine.handles > 0);
+        assert_eq!((0..100).filter(|_| watch.check(fine).is_some()).count(), 0);
+        assert_eq!((0..4).filter(|_| watch.check(big).is_some()).count(), 0);
+        watch.check(fine); // back to normal in between
+        assert_eq!((0..100).filter(|_| watch.check(big).is_some()).count(), 1);
+    }
+
+    #[test]
+    fn self_watch_is_cheap() {
+        let start = std::time::Instant::now();
+        (0..1_000).for_each(|_| _ = std::hint::black_box(usage()));
+        let each = start.elapsed() / 1_000;
+        println!("one check takes {each:?}");
+        assert!(each < Duration::from_millis(1));
+    }
+}

@@ -1,0 +1,84 @@
+# How Alefwall works
+
+## Where the real data comes from
+
+In `crates/app/src/live.rs` and `crates/app/src/live/`. No administrator rights, and only questions.
+
+- **Connections** (`net.rs`): once a second, every 10 seconds when the window is out of sight,
+  from Windows' own lists of TCP connections and open UDP ports. Shorter connections can be
+  missed. UDP lists say that a port is open, not that it is used, so those apps "may be online".
+- **Whole PC**: from the counters of real network cards. The tunnel of a VPN is left out, so
+  its traffic is not counted twice.
+- **Programs**: paths come from Windows' own list, so no program is opened. All copies of
+  `svchost.exe` are one row, "Windows services".
+- **Names, icons and signatures** (`files.rs`): from the files on disk, with no lookups online.
+  A second copy of the program without a window (`--read-files`) reads them and ends, so its
+  memory is given back. Files of games and anti-cheat are never read.
+- **Mullvad** (`mullvad.rs`): two read-only questions to its own command line tool.
+- **Not known**: names of sites and companies, and amounts for each app. The window says so.
+- **History** (`crates/core/src/diary.rs`): which app was online in which minute, 8 days and
+  1 MB at most, in `history.txt`. Settings has "Delete history".
+
+`crates/app/tests/only_watches.rs` fails if the program or its code contains anything that could
+filter, trace, open other programs or ask for administrator rights.
+
+## What the window shows
+
+Start the app with `--sample` for made-up data, or `--sample-conflicts` to also see the
+conflict card. Only sample data has switches to block with.
+
+- **Tubes** (`crates/app/src/glass.rs`, `crates/app/src/traffic.rs`). On Now, light runs left for
+  downloads and right for sending; more data is longer, brighter and faster. A blocked tube
+  is split with a red rim, and a try lights the rim. Only the pixels that change are drawn.
+- **Movement** (`crates/app/src/motion.rs`). In front, busy lights follow the screen the window is
+  on, in whole refreshes near 60 a second (50 on a 100 Hz screen, 72 on 144 Hz), because even
+  steps look smoother than more but uneven ones. Quiet lights move every second time. Behind
+  another window it is about 14 a second. Minimised, covered or in another view, nothing is
+  redrawn; one short check a second remains (`crates/app/src/visible.rs`).
+  Movement follows real time, so a late frame shows the light where it should be. If frames
+  keep coming late it halves the rate, then stops; it tries again after 5 seconds of calm, and
+  waits longer each time that does not last. Stopped tubes, also with Windows' "Animation
+  effects" off, still show amount and blocked state.
+- **Data** (`crates/app/src/feed.rs`) comes in on its own thread. The window picks up what is ready
+  and never waits for it.
+- **Long lists.** Only the rows in view exist and are drawn, and only their icons are read.
+- **Lines.** Today, This week and the details panel show history as a still line.
+- **Glass.** The panels are pictures drawn once by our own code, not Windows' own blur. From
+  140 % scaling the background is kept at half detail to save memory; its edges stay sharp.
+- **Colours.** Only for meaning, always with a word: green protected, amber worth a look, red
+  blocked. A test keeps text at 4.5 to 1 or more against the brightest glass under it.
+- **Switches** block or allow an app in the sample data, with Undo for 8 seconds. Blocking
+  Mullvad asks first.
+- **Did you know?** (`crates/app/src/tips.rs`). The next tip at each start, never while running.
+  Tips about blocking wait until blocking is real; the Mullvad one needs Mullvad installed.
+- **Hide verified** (`verified`, `signature` and `publishers.txt` in `crates/core`). An app is
+  verified when Windows finds its signature valid **and** the exact publisher name is on our
+  short list. The check stays on this PC: nothing is looked up online, and revocation uses
+  only what Windows already has. So a very recent revocation can be missed. Blocked, new,
+  unsigned and unknown apps always stay in the list. This changes the list only. **It must
+  never be used to allow anything.**
+- **Conflicts** (`conflicts`). One card at a time, most serious first, at most two choices. One
+  that was set aside stays quiet until it goes away and happens again.
+- **Ports** (`ports`). Usual use in plain words. A program can use any port, so it is a hint.
+
+## How the app looks after itself
+
+In `crates/app/src/safety.rs`. No network, no pop-ups, and it never restarts itself.
+
+- **Self-watch.** Once a minute it checks its own private memory and handles. After five
+  checks in a row over a limit it writes one line to a log of at most 64 KB in two files.
+- **Safe start.** A small `opening` file exists until the window has run for a second. If
+  it is still there at the next start, app icons are left out and one line says so. Drawing
+  is always in software, so there is no safer drawing mode to switch to.
+- **Settings** (the chosen time range, "Hide verified", Tips and the last tip shown) are written to a new file that then
+  replaces the old one. A damaged file is kept as `settings-damaged.txt`.
+- **Closing.** If the window has not closed 3 seconds after the X, the app ends its own
+  process. If it was already frozen before the X, the app cannot notice the click, and
+  Windows offers to end it instead.
+
+These files are in `%LOCALAPPDATA%\Alefwall`, because the window runs without
+administrator rights. `%ProgramData%\Alefwall` is for the later service.
+
+## Slint
+
+The window is drawn with [Slint](https://slint.dev), used here under its GPL-3.0 option.

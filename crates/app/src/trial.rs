@@ -1,0 +1,645 @@
+//! Test builds only. Nothing here may ever show on the person's desktop.
+//!
+//! ALEFWALL_TRIAL chooses the check. Without any window: `shots` saves pictures of
+//! each screen to ALEFWALL_TRIAL_DIR, `keys` uses only the keyboard, `long` does so in
+//! a list of ALEFWALL_TRIAL_APPS,
+//! `safe` starts after an unfinished start, and `stuck` freezes while closing.
+//! With a real window, which only opens on the separate desktop made by
+//! tools/compare.ps1: `idle` keeps it open, and `cycles` opens, resizes, switches
+//! and closes it ALEFWALL_TRIAL_CYCLES times (50 if not given). `smooth` times frames
+//! and clicks, and `load` keeps the processor busy; see tools/smooth.ps1.
+
+use std::{cell::RefCell, env, fs, path::PathBuf, rc::Rc, time::Duration};
+
+use slint::{BackendSelector, ComponentHandle, PhysicalSize, PlatformError, Timer};
+use windows::Win32::{
+    Foundation::HANDLE,
+    System::{
+        StationsAndDesktops::{GetThreadDesktop, GetUserObjectInformationW, UOI_NAME},
+        Threading::GetCurrentThreadId,
+    },
+};
+
+use alefwall_core::conflicts::Conflicts;
+
+mod smooth;
+pub use smooth::{paced, stepped};
+
+use crate::{From, MainWindow, open, safety};
+
+pub fn run() -> Result<(), PlatformError> {
+    let check = env::var("ALEFWALL_TRIAL").unwrap_or_default();
+    #[cfg(feature = "software")]
+    if ["shots", "keys", "safe", "stuck", "bench", "long", "look"].contains(&check.as_str()) {
+        headless::start();
+        return match check.as_str() {
+            "shots" => shots(),
+            "keys" => keys(),
+            "bench" => bench(),
+            "long" => long(),
+            "look" => look(),
+            "safe" => safe(),
+            _ => stuck(),
+        };
+    }
+    if check == "load" {
+        smooth::load();
+        return Ok(());
+    }
+    if !desktop_name().starts_with("AlefwallTest") {
+        eprintln!("This test build only opens a window on the separate test desktop.");
+        std::process::exit(9);
+    }
+    if check == "smooth" {
+        return smooth::run();
+    }
+    BackendSelector::new().select()?;
+    match check.as_str() {
+        "cycles" => cycles(),
+        _ => crate::launch(folder()),
+    }
+}
+
+/// Sample data, unless ALEFWALL_TRIAL_LIVE asks for made-up apps in the real window's
+/// words (`pretend`), or for this PC (`here`).
+fn from() -> From {
+    match env::var("ALEFWALL_TRIAL_LIVE").as_deref() {
+        Ok("here") => From::Here(crate::live::history(&folder())),
+        Ok("off") => From::Pretend(crate::book::Vpn::Off),
+        Ok(_) => From::Pretend(crate::book::Vpn::On),
+        Err(_) => From::Sample,
+    }
+}
+
+/// Looks at this PC like the real window does, and writes down counts only: no names of
+/// apps, no addresses.
+#[cfg(feature = "software")]
+fn look() -> Result<(), PlatformError> {
+    use crate::book::{Filter, State};
+    use alefwall_core::verified::Signature;
+    let start = std::time::Instant::now();
+    let (history, _) = crate::live::history(&folder());
+    let mut source = crate::live::source(history.clone());
+    let (mut times, mut log) = (Vec::new(), format!("ready after {} ms\n", start.elapsed().as_millis()));
+    for turn in 0..25 {
+        let start = std::time::Instant::now();
+        let world = source();
+        times.push(start.elapsed().as_micros());
+        if [0, 2, 24].contains(&turn) {
+            let shown = world.shown("", Filter::All, false, &State::default(), 0);
+            let count = |f: &dyn Fn(&crate::book::App) -> bool| shown.iter().filter(|&&i| f(&world.apps[i])).count();
+            let live = world.live.as_ref().expect("live");
+            log += &format!(
+                "look {turn}: {} apps shown, {} online, {} with a valid signature, {} unsigned, {} not checked, \
+                 {} still being read, {} with an icon path, {} without a program; Mullvad {:?}, {} skip it, {} use it fully, \
+                 {} partly, speed known {}, {} on the verified list\n",
+                shown.len(), live.online,
+                count(&|a| matches!(a.signature, Signature::Valid(_))), count(&|a| a.signature == Signature::None),
+                count(&|a| a.signature == Signature::Unknown), count(&|a| a.maker.starts_with("Checking")),
+                count(&|a| !a.icon.is_empty()), count(&|a| a.name == "Unknown program"), live.vpn,
+                world.skipping_vpn(&State::default()), count(&|a| a.vpn.as_deref() == Some("Used")),
+                count(&|a| a.vpn.as_deref() == Some("Not used by all")), !live.total.is_empty(),
+                count(&|a| a.verified(false)),
+            );
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    history.lock().unwrap().save();
+    times.sort();
+    log += &format!("microseconds for a look: typical {}, worst {}\n", times[12], times[24]);
+    let kept = fs::metadata(folder().join("history.txt")).map_or(0, |m| m.len());
+    let gone = history.lock().unwrap().delete() && !folder().join("history.txt").exists();
+    log += &format!("history {kept} bytes; deleted {gone}\n");
+    fs::write(folder().join("look.txt"), log).unwrap();
+    Ok(())
+}
+
+/// A number from the environment.
+pub fn number<T: std::str::FromStr>(name: &str) -> Option<T> {
+    env::var(name).ok()?.parse().ok()
+}
+
+/// Test data in place of the usual: `slow` takes three seconds each time, and `wild`
+/// changes every app by a lot, all the time.
+pub fn data(turn: u64) -> Option<Vec<f64>> {
+    let wild = |app: usize| {
+        let n = (turn * 31 + app as u64 * 17) % 97;
+        10f64.powf(n as f64 / 97.0 * 4.4)
+    };
+    match env::var("ALEFWALL_TRIAL_DATA").ok()?.as_str() {
+        "slow" => std::thread::sleep(Duration::from_secs(3)),
+        "wild" => {}
+        _ => return None,
+    }
+    Some((0..crate::sample::count()).map(wild).collect())
+}
+
+thread_local! {
+    static CONFLICTS: Rc<RefCell<Conflicts>> = Rc::default();
+}
+
+fn fake(conflicts: Conflicts) {
+    CONFLICTS.with(|c| *c.borrow_mut() = conflicts);
+}
+
+/// The made-up problems of a picture, if there are any.
+pub fn conflicts(usual: &Rc<RefCell<Conflicts>>) -> Rc<RefCell<Conflicts>> {
+    let mine = CONFLICTS.with(Rc::clone);
+    let any = mine.borrow().showing().is_some();
+    if any { mine } else { usual.clone() }
+}
+
+fn desktop_name() -> String {
+    let mut name = [0u16; 64];
+    // SAFETY: the buffer is as long as stated.
+    let found = unsafe {
+        GetThreadDesktop(GetCurrentThreadId()).and_then(|desktop| {
+            let size = size_of_val(&name) as u32;
+            let buffer = Some(name.as_mut_ptr().cast());
+            GetUserObjectInformationW(HANDLE(desktop.0), UOI_NAME, buffer, size, None)
+        })
+    };
+    let end = name.iter().position(|&c| c == 0).unwrap_or(0);
+    found
+        .map(|()| String::from_utf16_lossy(&name[..end]))
+        .unwrap_or_default()
+}
+
+/// Draws into memory. No window is ever created.
+#[cfg(feature = "software")]
+mod headless {
+    use std::{rc::Rc, sync::mpsc, time::Duration};
+
+    use slint::{
+        EventLoopError, PhysicalSize, PlatformError,
+        platform::{
+            EventLoopProxy, Platform, WindowAdapter,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        },
+    };
+
+    type Task = Option<Box<dyn FnOnce() + Send>>;
+
+    struct Headless {
+        window: Rc<MinimalSoftwareWindow>,
+        tasks: (mpsc::Sender<Task>, mpsc::Receiver<Task>),
+    }
+    struct Proxy(mpsc::Sender<Task>);
+
+    thread_local! {
+        pub static SCREEN: std::cell::RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub fn start() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        window.set_size(PhysicalSize::new(1200, 760));
+        SCREEN.set(Some(window.clone()));
+        slint::platform::set_platform(Box::new(Headless {
+            window,
+            tasks: mpsc::channel(),
+        }))
+        .expect("platform");
+    }
+
+    impl Platform for Headless {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.window.clone())
+        }
+        fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+            Some(Box::new(Proxy(self.tasks.0.clone())))
+        }
+        fn run_event_loop(&self) -> Result<(), PlatformError> {
+            loop {
+                slint::platform::update_timers_and_animations();
+                match self.tasks.1.recv_timeout(Duration::from_millis(5)) {
+                    Ok(Some(task)) => task(),
+                    Ok(None) => return Ok(()),
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+
+    impl EventLoopProxy for Proxy {
+        fn quit_event_loop(&self) -> Result<(), EventLoopError> {
+            self.0
+                .send(None)
+                .map_err(|_| EventLoopError::EventLoopTerminated)
+        }
+        fn invoke_from_event_loop(
+            &self,
+            task: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), EventLoopError> {
+            self.0
+                .send(Some(task))
+                .map_err(|_| EventLoopError::EventLoopTerminated)
+        }
+    }
+}
+
+fn folder() -> PathBuf {
+    PathBuf::from(env::var_os("ALEFWALL_TRIAL_DIR").expect("ALEFWALL_TRIAL_DIR"))
+}
+
+#[cfg(feature = "software")]
+type Screen = (&'static str, fn(&MainWindow));
+#[cfg(feature = "software")]
+const SCREENS: [Screen; 18] = [
+    ("activity", |w| {
+        w.set_tech(false);
+        w.set_range(0);
+    }),
+    ("week", |w| w.set_range(2)),
+    ("today", |w| w.set_range(1)),
+    ("details", |w| {
+        w.set_range(0);
+        w.set_open(1);
+    }),
+    ("technical", |w| w.set_tech(true)),
+    ("verified", |w| {
+        w.set_open(-1);
+        w.set_hide_verified(true);
+    }),
+    ("search", |w| w.set_query("mull".into())),
+    ("privacy", |w| {
+        w.set_query("".into());
+        w.set_hide_verified(false);
+        w.set_view(1);
+    }),
+    ("settings", |w| w.set_view(2)),
+    ("conflict", |w| {
+        w.set_view(0);
+        let mut all = Conflicts::default();
+        all.update(&crate::sample::CONFLICTS);
+        fake(all);
+        w.invoke_refresh();
+    }),
+    ("mullvad-off", |w| {
+        let mut one = Conflicts::default();
+        one.update(&[alefwall_core::conflicts::Conflict::MullvadOff]);
+        fake(one);
+        w.invoke_refresh();
+    }),
+    ("conflict-details", |w| w.set_open(4)),
+    ("conflict-long", |w| {
+        let mut one = Conflicts::default();
+        one.update(&[alefwall_core::conflicts::Conflict::RulesChanged]);
+        fake(one);
+        w.invoke_refresh();
+    }),
+    ("vpn-warning", |w| {
+        fake(Default::default());
+        w.set_open(-1);
+        w.invoke_flip(5);
+    }),
+    ("vpn-blocked", |w| w.invoke_block_vpn()),
+    ("blocked", |w| {
+        w.invoke_undo();
+        w.invoke_flip(0);
+    }),
+    ("blocked-details", |w| {
+        w.set_range(1);
+        w.set_open(0);
+    }),
+    ("blocked-details-end", |w| {
+        let size = w.window().size().to_logical(w.window().scale_factor());
+        let position = slint::LogicalPosition::new(size.width - 100.0, 300.0);
+        let (delta_x, delta_y) = (0.0, -2000.0);
+        let scroll = slint::platform::WindowEvent::PointerScrolled { position, delta_x, delta_y };
+        let _ = w.window().dispatch_event_with_result(scroll);
+    }),
+];
+
+/// Every screen at every width in ALEFWALL_TRIAL_WIDTHS, at one scaling.
+#[cfg(feature = "software")]
+fn shots() -> Result<(), PlatformError> {
+    let number = |name| {
+        env::var(name)
+            .ok()
+            .and_then(|n: String| n.parse::<f32>().ok())
+    };
+    let scale = number("ALEFWALL_TRIAL_SCALE").unwrap_or(1.0);
+    let height = number("ALEFWALL_TRIAL_HEIGHT").unwrap_or(760.0);
+    let widths = env::var("ALEFWALL_TRIAL_WIDTHS").unwrap_or("1200".into());
+    let turns = widths
+        .split(',')
+        .map(|w| w.parse::<f32>().expect("width"))
+        .flat_map(|width| SCREENS.into_iter().map(move |screen| (width, screen)))
+        .collect();
+    let (window, traffic) = open(true, 10, from())?;
+    // Blocked is blocked at once: no time passes between these pictures.
+    window.global::<crate::Theme>().set_motion(false);
+    let event = slint::platform::WindowEvent::ScaleFactorChanged {
+        scale_factor: scale,
+    };
+    let _ = window.window().dispatch_event_with_result(event);
+    window.show()?;
+    let weak = window.as_weak();
+    Timer::single_shot(Duration::from_millis(400), move || {
+        shoot(weak.unwrap(), traffic, turns, scale, height);
+    });
+    slint::run_event_loop()
+}
+
+/// Takes the first picture, then goes on to the rest. Each step waits for the one
+/// before, so a busy computer cannot mix them up.
+#[cfg(feature = "software")]
+fn shoot(
+    window: MainWindow,
+    traffic: crate::Shared,
+    mut turns: std::collections::VecDeque<(f32, Screen)>,
+    scale: f32,
+    height: f32,
+) {
+    let Some((width, (name, change))) = turns.pop_front() else {
+        // Last, a tube on its way to blocked and back, at a few moments.
+        window.invoke_undo();
+        window.set_open(-1);
+        window.set_range(0);
+        window.invoke_refresh();
+        window.global::<crate::Theme>().set_motion(true);
+        moves(window, traffic, scale, 0);
+        return;
+    };
+    if name == SCREENS[0].0 {
+        window.set_open(-1);
+        fake(Default::default());
+        if !window.get_toast().is_empty() {
+            window.invoke_undo();
+        }
+        let size = PhysicalSize::new((width * scale) as u32, (height * scale) as u32);
+        window.window().set_size(size);
+    }
+    change(&window);
+    window.invoke_refresh();
+    // Time for icons that are read in the background.
+    Timer::single_shot(Duration::from_millis(130), move || {
+        picture(&window, &format!("{name}-{width}-{:.0}", scale * 100.0));
+        shoot(window, traffic, turns, scale, height);
+    });
+}
+
+/// How long one look takes in memory, with the usual pause between looks, because
+/// everything is slower after a pause.
+#[cfg(feature = "software")]
+fn bench() -> Result<(), PlatformError> {
+    use slint::platform::software_renderer::RepaintBufferType::ReusedBuffer;
+    let (window, traffic) = open(true, 10, from())?;
+    window.show()?;
+    let surface = headless::SCREEN.take().expect("screen");
+    let mut screen = vec![slint::Rgb8Pixel::default(); 1200 * 760];
+    let mut log = String::new();
+    for (name, moves) in [("nothing changed", false), ("all apps", true)] {
+        let (mut step, mut draw) = (Vec::new(), Vec::new());
+        for _ in 0..80 {
+            std::thread::sleep(Duration::from_millis(20));
+            let start = std::time::Instant::now();
+            if moves {
+                traffic.borrow_mut().pass(0.02, 2, crate::in_view(&window));
+            }
+            step.push(start.elapsed().as_micros());
+            surface.request_redraw();
+            surface.draw_if_needed(|r| {
+                r.set_repaint_buffer_type(ReusedBuffer);
+                r.render(&mut screen, 1200);
+            });
+            draw.push(start.elapsed().as_micros());
+        }
+        (step.sort(), draw.sort());
+        log += &format!("{name}: {} us, {} of them before drawing\n", draw[40], step[40]);
+    }
+    fs::write(folder().join("bench.txt"), log).unwrap();
+    Ok(())
+}
+
+#[cfg(feature = "software")]
+/// Uses the app with Tab, Enter, the arrow keys and Escape alone.
+fn keys() -> Result<(), PlatformError> {
+    use slint::{SharedString, platform::Key, platform::WindowEvent};
+    let (window, _) = open(true, 10, from())?;
+    window.show()?;
+    let weak = window.as_weak();
+    Timer::single_shot(Duration::from_millis(500), move || {
+        let window = weak.unwrap();
+        let _ = window
+            .window()
+            .dispatch_event_with_result(WindowEvent::WindowActiveChanged(true));
+        let press = |text: SharedString| {
+            for event in [
+                WindowEvent::KeyPressed { text: text.clone() },
+                WindowEvent::KeyReleased { text },
+            ] {
+                window
+                    .window()
+                    .dispatch_event_with_result(event)
+                    .expect("key");
+            }
+        };
+        let tab = || press(Key::Tab.into());
+        let enter = || press(Key::Return.into());
+        let mut log = String::new();
+        // Order: Activity, Privacy, Settings, search, All, Blocked, Hidden, Hide verified,
+        // Now, Today, This week, first app, its switch, second app, its switch, and so on.
+        tab();
+        tab();
+        enter();
+        log += &format!("Tab, Tab, Enter: view {} (want 1)\n", window.get_view());
+        press(Key::Backtab.into());
+        enter();
+        log += &format!("Shift+Tab, Enter: view {} (want 0)\n", window.get_view());
+        (0..3).for_each(|_| tab());
+        press("st".into());
+        log += &format!("typed in search: '{}' (want 'st')\n", window.get_query());
+        press(Key::Escape.into());
+        log += &format!("Escape: '{}' (want '')\n", window.get_query());
+        (0..4).for_each(|_| tab());
+        press(" ".into());
+        log += &format!(
+            "Space on Hide verified: {} (want true)\n",
+            window.get_hide_verified()
+        );
+        press(" ".into());
+        tab();
+        tab();
+        press(" ".into());
+        log += &format!("Space on Today: range {} (want 1)\n", window.get_range());
+        tab();
+        tab();
+        press(Key::DownArrow.into());
+        let weak = window.as_weak();
+        Timer::single_shot(Duration::from_millis(300), move || {
+            let window = weak.unwrap();
+            let text: SharedString = Key::Return.into();
+            window
+                .window()
+                .dispatch_event_with_result(WindowEvent::KeyPressed { text })
+                .expect("key");
+            log += &format!("Down, Enter: opened app {} (want 1)\n", window.get_open());
+            // The question about the VPN: Escape and Enter both keep it on.
+            window.set_open(-1);
+            for (name, key) in [("Escape", Key::Escape), ("Enter", Key::Return)] {
+                window.invoke_flip(crate::sample::MULLVAD as i32);
+                let asked = window.global::<crate::Theme>().get_asking();
+                window.window().take_snapshot().expect("question");
+                slint::platform::update_timers_and_animations();
+                let text: SharedString = key.into();
+                window
+                    .window()
+                    .dispatch_event_with_result(WindowEvent::KeyPressed { text })
+                    .expect("key");
+                let still = window.global::<crate::Theme>().get_asking();
+                log += &format!("VPN question, {name}: asked {asked}, still asking {still}, message '{}' (want true, false, '')\n", window.get_toast());
+            }
+            fs::write(folder().join("keys.txt"), log).unwrap();
+            slint::quit_event_loop().unwrap();
+        });
+    });
+    slint::run_event_loop()
+}
+
+/// Goes down a long list with the arrow keys and with Tab, and back up. Rows are made
+/// only when they come into view, and the keyboard must not get lost on the way.
+#[cfg(feature = "software")]
+fn long() -> Result<(), PlatformError> {
+    use slint::{SharedString, platform::Key, platform::WindowEvent};
+    let (window, _) = open(false, 10, from())?;
+    window.show()?;
+    window.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let tabs = |n: usize| vec![Key::Tab; n];
+    let mut keys = tabs(12);
+    keys.extend(vec![Key::DownArrow; 40]);
+    keys.push(Key::Return);
+    // Each app has two stops: the row and its switch.
+    keys.extend(tabs(60));
+    keys.push(Key::Return);
+    keys.extend(vec![Key::UpArrow; 65]);
+    keys.push(Key::Return);
+    let timer = Rc::new(Timer::default());
+    let (mine, mut at, mut log) = (timer.clone(), 0, String::new());
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(12), move || {
+        // Drawing makes the rows that have come into view.
+        window.window().take_snapshot().expect("drawing");
+        let Some(&key) = keys.get(at) else {
+            fs::write(folder().join("long.txt"), &log).unwrap();
+            mine.stop();
+            slint::quit_event_loop().unwrap();
+            return;
+        };
+        at += 1;
+        let text: SharedString = key.into();
+        window.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.window().dispatch_event(WindowEvent::KeyReleased { text });
+        if key == Key::Return {
+            let (open, first) = (window.get_open(), window.get_first_row());
+            log += &format!("opened app {open} with row {first} at the top\n");
+        }
+    });
+    slint::run_event_loop()
+}
+
+/// Leaves a start unfinished, then takes a picture of the next one.
+#[cfg(feature = "software")]
+fn safe() -> Result<(), PlatformError> {
+    let _ = safety::Opening::begin(&folder());
+    let (opening, unfinished) = safety::Opening::begin(&folder());
+    let (window, ..) = crate::prepare(&folder(), unfinished, from())?;
+    window.show()?;
+    picture(&window, "safe-start");
+    opening.finished();
+    Ok(())
+}
+
+/// Closing starts the 3-second limit. The sleep stands for a freeze.
+#[cfg(feature = "software")]
+fn stuck() -> Result<(), PlatformError> {
+    let (window, ..) = crate::prepare(&folder(), false, from())?;
+    window.show()?;
+    let close = slint::platform::WindowEvent::CloseRequested;
+    let _ = window.window().dispatch_event_with_result(close);
+    std::thread::sleep(Duration::from_secs(20));
+    Ok(())
+}
+
+#[cfg(feature = "software")]
+/// Pictures of a tube being blocked and allowed again, in real time.
+fn moves(window: MainWindow, traffic: crate::Shared, scale: f32, step: usize) {
+    if step == 8 {
+        slint::quit_event_loop().unwrap();
+        return;
+    }
+    let way = ["split", "join"][step / 4];
+    let name = format!("{way}-{}-{:.0}", step % 4, scale * 100.0);
+    if step % 4 == 0 {
+        // Two looks at the window, so that a switch moves from where it was.
+        window.window().take_snapshot().expect("before");
+        window.invoke_flip(1);
+        window.window().take_snapshot().expect("start");
+    }
+    let seconds = [0.07, 0.13, 0.2, 1.0][step % 4];
+    Timer::single_shot(Duration::from_secs_f32(seconds), move || {
+        traffic.borrow_mut().pass(seconds.into(), 3, crate::in_view(&window));
+        picture(&window, &name);
+        moves(window, traffic, scale, step + 1);
+    });
+}
+
+fn picture(window: &MainWindow, name: &str) {
+    let shot = window.window().take_snapshot().expect("picture");
+    let size = [shot.width().to_le_bytes(), shot.height().to_le_bytes()].concat();
+    let bytes = [&size, shot.as_bytes()].concat();
+    fs::write(folder().join(format!("{name}.rgba")), bytes).unwrap();
+}
+
+fn cycles() -> Result<(), PlatformError> {
+    // Nobody sees what a program without a console says, so it goes into a file.
+    std::panic::set_hook(Box::new(|why| _ = fs::write(folder().join("panic.txt"), why.to_string())));
+    let log = Rc::new(RefCell::new(String::new()));
+    let count = env::var("ALEFWALL_TRIAL_CYCLES")
+        .ok()
+        .and_then(|n| n.parse().ok());
+    next(0, count.unwrap_or(50), log.clone());
+    slint::run_event_loop_until_quit()?;
+    fs::write(folder().join("cycles.txt"), &*log.borrow()).unwrap();
+    Ok(())
+}
+
+fn next(cycle: usize, count: usize, log: Rc<RefCell<String>>) {
+    if cycle == count {
+        slint::quit_event_loop().unwrap();
+        return;
+    }
+    let (window, _) = open(true, 10, from()).expect("window");
+    window.show().expect("show");
+    type Step = fn(&MainWindow);
+    const STEPS: [Step; 9] = [
+        |w| w.window().set_size(PhysicalSize::new(760, 560)),
+        |w| w.set_open(1),
+        |w| w.window().set_size(PhysicalSize::new(1600, 1000)),
+        |w| w.set_range(2),
+        |w| w.set_hide_verified(true),
+        |w| w.set_view(1),
+        |w| w.set_view(2),
+        |w| w.set_view(0),
+        |w| w.set_open(-1),
+    ];
+    for (i, step) in STEPS.into_iter().enumerate() {
+        let weak = window.as_weak();
+        Timer::single_shot(Duration::from_millis(40 * (i as u64 + 1)), move || {
+            let window = weak.unwrap();
+            step(&window);
+            window.invoke_refresh();
+        });
+    }
+    Timer::single_shot(Duration::from_millis(420), move || {
+        window.hide().expect("hide");
+        drop(window);
+        Timer::single_shot(Duration::from_millis(60), move || {
+            log.borrow_mut().push_str(&{
+                let now = safety::usage();
+                let (kb, gdi, user) = (now.private_kb, now.gdi, now.user);
+                format!("{} {kb} {gdi} {user} {}\n", cycle + 1, now.handles)
+            });
+            next(cycle + 1, count, log);
+        });
+    });
+}

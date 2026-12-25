@@ -1,0 +1,280 @@
+// Colours and the small building blocks shared by all three screens.
+
+// Colour only ever means something, and always comes with a word or a mark:
+// green is protected, amber is worth a look, red is blocked. Everything else is grey.
+export global Theme {
+    out property <color> background: #070708;
+    out property <color> hover: #FFFFFF0B;
+    out property <color> selected: #FFFFFF14;
+    out property <color> raised: #2A2A2E;
+    out property <color> line: #FFFFFF17;
+    out property <color> text: #F5F5F7;
+    out property <color> soft: #BDBDC2;
+    out property <color> dim: #B0B0B5;
+    out property <color> good: #6EDC9A;
+    out property <color> look: #F2BE5C;
+    out property <color> blocked: #FF7A70;
+    // Off when Windows' "Animation effects" is off.
+    in property <bool> motion: true;
+    // A question lies over the window, so nothing behind it takes the keyboard.
+    in-out property <bool> asking;
+}
+
+export struct Edge { x: float, y: float, width: float, height: float, picture: image }
+
+// Pictures made in crates/app/src/glass.rs. `scale` is how many screen pixels one unit has.
+export global Glass {
+    pure callback backdrop(width: float, height: float, margin: float, menu: float, details: float, scale: float) -> image;
+    // On sharp screens the backdrop has half the detail; these are its edges in full.
+    pure callback edges(width: float, height: float, margin: float, menu: float, details: float, scale: float) -> [Edge];
+    pure callback pane(width: float, height: float, radius: float, scale: float) -> image;
+    pure callback switch(on: float, over: bool, scale: float) -> image;
+    // Asked only for icons on screen. The number goes up when another one has been read.
+    pure callback icon(app: string, size: float, read: int) -> image;
+    in property <int> icons-read;
+    // One number for each app, which changes when its picture has to be drawn again.
+    pure callback still-turn(app: int) -> [int];
+    pure callback light-turn(app: int) -> [int];
+    pure callback still(app: int, turn: int, width: float, height: float, scale: float) -> image;
+    pure callback light(app: int, turn: int, width: float, scale: float) -> image;
+    pure callback light-rows(app: int, turn: int, scale: float) -> int;
+    pure callback hour(app: int, blocked: bool, width: float, height: float, scale: float) -> image;
+}
+
+// A piece of glass: a soft fill and a thin bright edge.
+export component Pane inherits Rectangle {
+    in property <length> radius: 14px;
+    x: 0;
+    y: 0;
+    Image {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        source: Glass.pane(root.width / 1px, root.height / 1px, root.radius / 1px, 1px / 1phx);
+    }
+}
+
+// Anything that can be clicked, or used with Tab and Enter or Space.
+export component Press inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> expandable;
+    in property <bool> expanded;
+    in property <bool> chosen;
+    in property <color> rest: transparent;
+    in property <color> over: Theme.hover;
+    in property <bool> behind: true;
+    in property <length> radius: 14px;
+    callback activated();
+    callback move(int);
+    out property <bool> focused: keys.has-focus;
+
+    background: touch.has-hover || touch.pressed ? root.over : root.rest;
+    border-radius: root.radius;
+    border-width: keys.has-focus ? 2px : 0px;
+    border-color: #FFFFFF;
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-description: root.hint;
+    accessible-expandable: root.expandable;
+    accessible-expanded: root.expanded;
+    accessible-item-selected: root.chosen;
+    accessible-action-default => { root.activated(); }
+
+    public function take-focus() { keys.focus(); }
+
+    touch := TouchArea {
+        clicked => { root.activated(); }
+    }
+    keys := FocusScope {
+        focus-on-click: false;
+        enabled: !(root.behind && Theme.asking);
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.activated();
+                return accept;
+            }
+            if (event.text == Key.DownArrow) { root.move(1); return accept; }
+            if (event.text == Key.UpArrow) { root.move(-1); return accept; }
+            reject
+        }
+    }
+    @children
+}
+
+export component Label inherits Text {
+    color: Theme.text;
+    font-size: 14px;
+    overflow: elide;
+    vertical-alignment: center;
+}
+
+export component Soft inherits Label {
+    color: Theme.soft;
+    font-size: 13px;
+}
+
+// The program's own icon on a piece of glass, or its first letter when there is none.
+export component AppIcon inherits Rectangle {
+    in property <string> app;
+    property <image> icon: Glass.icon(root.app, root.size * 0.7 / 1phx, Glass.icons-read);
+    in property <string> letter;
+    in property <length> size: 40px;
+    width: root.size;
+    height: root.size;
+    if root.icon.width > 0: Image {
+        source: root.icon;
+        width: root.icon.width * 1phx;
+        height: root.icon.height * 1phx;
+    }
+    if root.icon.width == 0: Pane { width: root.size; height: root.size; radius: root.size * 0.3; }
+    if root.icon.width == 0: Text {
+        text: root.letter;
+        color: Theme.text;
+        font-size: root.size * 0.375;
+        font-weight: 600;
+    }
+}
+
+// On or off. Always neutral, never green: allowed does not mean safe.
+export component Switch inherits Rectangle {
+    in property <bool> on;
+    in property <string> label;
+    callback flip();
+    width: 48px;
+    height: 44px;
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.flip(); }
+    if keys.has-focus: Rectangle {
+        x: -4px;
+        y: 5px;
+        width: 56px;
+        height: 34px;
+        border-radius: 17px;
+        border-width: 2px;
+        border-color: #FFFFFF;
+    }
+    property <float> knob: root.on ? 1 : 0;
+    animate knob { duration: Theme.motion ? 380ms : 0ms; easing: cubic-bezier(0.3, 1.4, 0.5, 1); }
+    Image {
+        y: 9px;
+        width: 48px;
+        height: 26px;
+        source: Glass.switch(root.knob, touch.has-hover, 1px / 1phx);
+    }
+    touch := TouchArea { clicked => { root.flip(); } }
+    keys := FocusScope {
+        focus-on-click: false;
+        enabled: !Theme.asking;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.flip();
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+// The shield. Its mark changes with its colour.
+export enum Shield { on, look, off, blocked }
+export component ShieldMark inherits Image {
+    in property <Shield> state;
+    width: 20px;
+    height: 20px;
+    source: root.state == Shield.on ? @image-url("shield-on.svg")
+        : root.state == Shield.look ? @image-url("shield-look.svg")
+        : root.state == Shield.off ? @image-url("shield-off.svg")
+        : @image-url("shield-blocked.svg");
+}
+
+// A rounded choice, such as "Blocked 1".
+export component Pill inherits Press {
+    in property <string> text;
+    in property <string> count;
+    in property <bool> on;
+    height: 44px;
+    radius: 22px;
+    
+    label: root.text + (root.count != "" ? ", " + root.count : "");
+    chosen: root.on;
+    if root.on: Pane { width: root.width; height: root.height; radius: 22px; }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 4px;
+        Label { text: root.text; font-weight: 600; color: root.on ? Theme.text : Theme.soft; overflow: clip; }
+        if root.count != "": Label { text: root.count; font-weight: 600; color: Theme.soft; overflow: clip; }
+    }
+}
+
+export component Button inherits Press {
+    in property <string> text;
+    in property <bool> solid;
+    height: 44px;
+    in property <color> ink: root.solid ? #0E0E10 : Theme.text;
+    rest: root.solid ? #EDEDF0 : transparent;
+    over: root.solid ? #FFFFFF : Theme.selected;
+    border-color: root.solid ? #7A7A7A : #FFFFFF;
+    label: root.text;
+    if !root.solid: Pane { width: root.width; height: root.height; }
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        Label {
+            text: root.text;
+            horizontal-alignment: center;
+            font-weight: 600;
+            color: root.ink;
+            overflow: clip;
+        }
+    }
+}
+
+// One fact: a name on the left and its value on the right.
+export component Fact inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> value;
+    in property <color> ink: Theme.soft;
+    spacing: 16px;
+    Label { text: root.name; font-weight: 600; min-height: 20px; }
+    Soft { text: root.value; color: root.ink; font-size: 14px; horizontal-alignment: right; horizontal-stretch: 1; }
+}
+
+// A setting. Without `ready` it does nothing yet, and says so.
+export component SettingRow inherits Rectangle {
+    in property <string> name;
+    in property <string> note;
+    in property <bool> ready;
+    in property <bool> on;
+    // A button in place of the switch.
+    in property <string> action;
+    callback flip();
+    height: 76px;
+    accessible-role: groupbox;
+    accessible-label: root.name + ". " + root.note + (root.ready ? "" : ". Coming later.");
+    HorizontalLayout {
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Label { text: root.name; font-size: 15px; font-weight: 600; }
+            Soft { text: root.note; font-size: 14px; }
+        }
+        if !root.ready: Soft { text: "Coming later"; }
+        if root.ready && root.action != "": VerticalLayout {
+            alignment: center;
+            Button { text: root.action; activated => { root.flip(); } }
+        }
+        if root.ready && root.action == "": VerticalLayout {
+            alignment: center;
+            Switch { on: root.on; label: root.name; flip => { root.flip(); } }
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+}
