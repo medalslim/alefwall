@@ -40,6 +40,22 @@ that could change the script and its list before the start.
 
 What Windows itself may remember about any program that ran is Windows' and is not touched.
 
+## The installer
+
+`tools/installer.iss` is a script for Inno Setup 7.1.1 that makes `dist\Alefwall-Setup.exe` for
+64-bit Windows 11. **It has not been built or tried.** It puts the same files in the same folder,
+with the licences and one Start menu entry. It adds no service, no start with Windows and no
+firewall rule, and uses no network. If Alefwall is open it asks to close it.
+
+Uninstalling first runs the emergency reset, then ends a leftover counting session by its exact
+name, then removes our files. If the reset fails, it stays and the uninstaller says where. It asks
+before deleting history and settings, and a silent uninstall keeps them.
+
+The two scripts above leave an installed copy alone. They know it by its `unins000.exe`.
+
+To make it: `build.cmd`, then `python tools\licences.py`, which lists the licences of all
+libraries in `dist\LIBRARIES.txt`, then `ISCC tools\installer.iss`.
+
 ## Tests
 
 `tools/test-program-files.ps1`, on folders in `target` only. The question from

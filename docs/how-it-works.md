@@ -54,8 +54,11 @@ conflict card. Only sample data has switches to block with.
 - **Lines.** Today, This week and the details panel show history as a still line.
 - **Glass.** The panels are pictures drawn once by our own code, not Windows' own blur. The
   background is kept at half detail to save memory; its edges stay sharp.
-- **Colours.** Only for meaning, always with a word: green protected, amber worth a look, red
-  blocked. A test keeps text at 4.5 to 1 or more against the brightest glass under it.
+- **Colours.** Only for meaning, always with a word. Green goes through the VPN, blue around it,
+  amber is worth a look, red is blocked. White means that no VPN is in use, and dim grey that it
+  can't be told. If two hold, red comes first, then amber, and the words still say the rest. Only
+  Now has VPN colours, because the history doesn't record the way. Switches and main buttons are
+  white. Small blue words are a little lighter than the blue in the tubes, to be readable. A test keeps text at 4.5 to 1 or more against the brightest glass under it.
 - **Switches** block or allow an app in the sample data, with Undo for 8 seconds. Blocking
   Mullvad asks first.
 - **Did you know?** (`crates/app/src/tips.rs`). The next tip at each start, never while running.
@@ -75,6 +78,9 @@ conflict card. Only sample data has switches to block with.
   "This is normal" raises the bar. `crates/core/tests/uploads.rs` tries it on made-up weeks.
 - **Ports** (`ports`). Usual use in plain words. A program can use any port, so it is a hint.
 
+- **Icons.** The program's own, or one plain window for programs that have none or whose files
+  are never read.
+
 ## How the app looks after itself
 
 In `crates/app/src/safety.rs`. No network, no pop-ups, and it never restarts itself.
@@ -86,9 +92,14 @@ In `crates/app/src/safety.rs`. No network, no pop-ups, and it never restarts its
   is always in software, so there is no safer drawing mode to switch to.
 - **Settings** (the chosen time range, "Hide verified", Tips and the last tip shown) are written to a new file that then
   replaces the old one. A damaged file is kept as `settings-damaged.txt`.
+- **One window.** A second start brings the open window to the front and ends. If that window
+  doesn't answer within 2 seconds, a new one opens anyway. This holds for each signed-in person, and
+  not for `--sample`.
+- **Place.** Size and position are kept in `window.txt`. If the place can't be seen well on the
+  screens that are there now, the window opens in the middle of the main one.
 - **Closing.** If the window has not closed 3 seconds after the X, the app ends its own
   process. If it was already frozen before the X, the app cannot notice the click, and
   Windows offers to end it instead.
 
 These files are in `%LOCALAPPDATA%\Alefwall`, because the window runs without
-administrator rights. `%ProgramData%\Alefwall` is for the later service.
+administrator rights.

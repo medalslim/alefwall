@@ -19,6 +19,7 @@ cargo build --release --locked -p alefwall --features trial --target-dir target\
 | Script | What it measures |
 | --- | --- |
 | `tools\smooth.ps1` | Frames on time, and the time from a click to its picture. |
+| `tools\window.ps1` | One window only, its place, a frozen window, and moving to another scaling. |
 | `tools\compare.ps1` | Start-up, memory, processor time, the app's own connections, and opening and closing 50 times. |
 | `tools\several.ps1` | `compare.ps1` at several display scalings at once. |
 | `tools\shots.py` | Pictures of every view, from sample data. Needs Python and Pillow. |
