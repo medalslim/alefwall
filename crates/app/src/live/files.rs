@@ -19,10 +19,10 @@ use std::{
 };
 
 use crate::safety::{contained, locked};
-use alefwall_core::{signature, verified::Signature};
+use alefwall_core::{misused, signature, verified::Signature};
 use windows::{
     Win32::{
-        Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
+        Storage::FileSystem::{FILE_VER_GET_NEUTRAL, GetFileVersionInfoExW, GetFileVersionInfoSizeExW, VerQueryValueW},
         System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN},
     },
     core::{HSTRING, PCWSTR, w},
@@ -34,6 +34,8 @@ pub struct About {
     /// anyone can write anything there.
     pub name: Option<String>,
     pub signature: Signature,
+    /// The signed file says that it is one of the tools in `misused.rs`, whatever its name.
+    pub tool: bool,
 }
 
 /// Checking a signature reads the whole file.
@@ -76,21 +78,22 @@ fn to_line(about: &About) -> String {
     };
     // Neither may break the line apart.
     let plain = |text: &str| text.replace(char::is_control, " ");
-    format!("{kind}\t{}\t{}", plain(publisher), plain(about.name.as_deref().unwrap_or_default()))
+    let tool = if about.tool { "tool" } else { "" };
+    format!("{kind}\t{}\t{}\t{tool}", plain(publisher), plain(about.name.as_deref().unwrap_or_default()))
 }
 
 fn from_line(line: &str) -> About {
     let mut parts = line.trim_end_matches(['\r', '\n']).split('\t');
     let mut next = || parts.next().unwrap_or_default();
-    let (kind, publisher, name) = (next(), next(), next());
+    let (kind, publisher, name, tool) = (next(), next(), next(), next());
     let signature = match kind {
         "valid" if !publisher.is_empty() => Signature::Valid(publisher.into()),
         "bad" => Signature::Bad,
         "none" => Signature::None,
         _ => Signature::Unknown,
     };
-    let name = matches!(signature, Signature::Valid(_)).then(|| tidy(name)).flatten();
-    About { name, signature }
+    let valid = matches!(signature, Signature::Valid(_));
+    About { name: valid.then(|| tidy(name)).flatten(), signature, tool: valid && tool == "tool" }
 }
 
 /// Has the files read. Tells `found` about each as soon as it is known; those without an
@@ -127,7 +130,7 @@ fn have_read(paths: &[PathBuf], mut found: impl FnMut(&Path, About)) {
 }
 
 fn unread() -> About {
-    About { name: None, signature: Signature::Unknown }
+    About { name: None, signature: Signature::Unknown, tool: false }
 }
 
 pub struct Files {
@@ -164,7 +167,7 @@ impl Files {
     /// What is known so far. The first question has it read, for a later one.
     pub fn about(&self, path: &Path) -> Option<About> {
         if hands_off(path) {
-            return Some(About { name: None, signature: Signature::Unknown });
+            return Some(About { name: None, signature: Signature::Unknown, tool: false });
         }
         let mut known = locked(&self.known);
         if let Some(about) = known.get(path) {
@@ -179,17 +182,19 @@ impl Files {
 fn read(path: &Path) -> About {
     let small = path.metadata().is_ok_and(|about| about.len() <= LARGEST);
     let signature = if small { signature::check(path) } else { Signature::Unknown };
-    let name = matches!(signature, Signature::Valid(_)).then(|| description(path)).flatten();
-    About { name, signature }
+    let [name, original] = if matches!(signature, Signature::Valid(_)) { texts(path).unwrap_or_default() } else { [None, None] };
+    About { name, signature, tool: original.is_some_and(|name| misused::is_tool(&name)) }
 }
 
-fn description(path: &Path) -> Option<String> {
+/// Its description and its original file name, only from the signed file itself. Windows
+/// would otherwise add a language file from beside it, which anyone can put there.
+fn texts(path: &Path) -> Option<[Option<String>; 2]> {
     let file = HSTRING::from(path.as_os_str());
     // SAFETY: the buffer is as long as Windows asked for, and the answers point into it.
     unsafe {
-        let size = GetFileVersionInfoSizeW(&file, None);
+        let size = GetFileVersionInfoSizeExW(FILE_VER_GET_NEUTRAL, &file, &mut 0);
         let mut data = vec![0u8; size as usize];
-        GetFileVersionInfoW(&file, None, size, data.as_mut_ptr().cast()).ok()?;
+        GetFileVersionInfoExW(FILE_VER_GET_NEUTRAL, &file, None, size, data.as_mut_ptr().cast()).ok()?;
         let find = |what: PCWSTR| {
             let (mut at, mut length) = (std::ptr::null_mut(), 0u32);
             VerQueryValueW(data.as_ptr().cast(), what, &mut at, &mut length).as_bool().then_some((at, length))
@@ -197,10 +202,12 @@ fn description(path: &Path) -> Option<String> {
         let (at, length) = find(w!("\\VarFileInfo\\Translation"))?;
         (length >= 4).then_some(())?;
         let [language, letters] = at.cast::<[u16; 2]>().read_unaligned();
-        let what = format!("\\StringFileInfo\\{language:04x}{letters:04x}\\FileDescription");
-        let (at, length) = find(PCWSTR(HSTRING::from(what).as_ptr()))?;
-        let text = std::slice::from_raw_parts(at.cast::<u16>(), length as usize);
-        tidy(&String::from_utf16_lossy(text))
+        Some(["FileDescription", "OriginalFilename"].map(|name| {
+            let what = HSTRING::from(format!("\\StringFileInfo\\{language:04x}{letters:04x}\\{name}"));
+            let (at, length) = find(PCWSTR(what.as_ptr()))?;
+            let text = std::slice::from_raw_parts(at.cast::<u16>(), length as usize);
+            tidy(&String::from_utf16_lossy(text))
+        }))
     }
 }
 
@@ -229,10 +236,11 @@ mod tests {
 
     #[test]
     fn answers_survive_the_way_back() {
-        let about = |name: Option<&str>, signature| About { name: name.map(Into::into), signature };
+        let about = |name: Option<&str>, signature| About { name: name.map(Into::into), signature, tool: false };
         for same in [
             about(Some("Google Chrome"), Signature::Valid("Google LLC".into())),
             about(None, Signature::Valid("Ünï Co., Ltd.".into())),
+            About { tool: true, ..about(Some("Windows PowerShell"), Signature::Valid("Microsoft Windows".into())) },
             about(None, Signature::Bad),
             about(None, Signature::None),
             about(None, Signature::Unknown),
@@ -253,7 +261,7 @@ mod tests {
     fn files_without_an_answer_are_not_checked() {
         let mut seen = 0;
         have_read(&["C:\\a.exe".into(), "C:\\b.exe".into()], |_, about| {
-            assert_eq!(about, About { name: None, signature: Signature::Unknown });
+            assert_eq!(about, About { name: None, signature: Signature::Unknown, tool: false });
             seen += 1;
         });
         assert_eq!(seen, 2);
@@ -287,9 +295,25 @@ mod tests {
         assert!(about.name.is_some_and(|name| name.contains("Explorer")));
     }
 
+    /// A copy in a temporary folder is only read, never started.
+    #[test]
+    fn a_renamed_tool_is_still_known() {
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let folder = std::env::temp_dir().join(format!("alefwall-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for tool in ["cmd.exe", "curl.exe", "certutil.exe", "rundll32.exe", "WindowsPowerShell\\v1.0\\powershell.exe"] {
+            let copy = folder.join("holiday photos.exe");
+            std::fs::copy(system.join(tool), &copy).unwrap();
+            let about = read(&copy);
+            assert!(about.tool && matches!(about.signature, Signature::Valid(_)), "{tool}: {about:?}");
+        }
+        assert!(!read(&system.join("notepad.exe")).tool);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     fn an_unsigned_file_cannot_name_itself() {
-        assert_eq!(read(&std::env::current_exe().unwrap()), About { name: None, signature: Signature::None });
+        assert_eq!(read(&std::env::current_exe().unwrap()), About { name: None, signature: Signature::None, tool: false });
     }
 
     #[test]

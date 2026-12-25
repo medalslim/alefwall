@@ -24,6 +24,10 @@ export struct AppRow {
     why: string,
     // Set when it sends much more than on its normal days.
     unusual: string,
+    // Set while a tool that attackers sometimes misuse is online.
+    tool: string,
+    tool-title: string,
+    tool-why: string,
 }
 
 // One thing in the list: 0 what is new, 1 the heading of a group, 2 an app.
@@ -54,7 +58,7 @@ component Row inherits Press {
     rest: root.chosen ? Theme.selected : transparent;
     over: root.chosen ? Theme.selected : Theme.hover;
     accessible-role: list-item;
-    label: app.name + ". " + app.doing + ". " + (root.columns.switch == 0px ? (root.measure + " " + app.amount + (root.range == 0 && app.to != "" ? ", to " + app.to : "")) : app.blocked ? "Blocked" : (app.incoming ? "Mostly downloading, " : "Mostly sending, ") + app.amount + ", to " + app.to + " " + app.land) + (app.unusual != "" ? ". Sending more than usual" : "") + (app.skips-vpn ? ". Not using VPN" : "");
+    label: app.name + ". " + app.doing + ". " + (root.columns.switch == 0px ? (root.measure + " " + app.amount + (root.range == 0 && app.to != "" ? ", to " + app.to : "")) : app.blocked ? "Blocked" : (app.incoming ? "Mostly downloading, " : "Mostly sending, ") + app.amount + ", to " + app.to + " " + app.land) + (app.unusual != "" ? ". Sending more than usual" : "") + (app.tool != "" ? ". " + app.tool-title : "") + (app.skips-vpn ? ". Not using VPN" : "");
 
     Image {
         x: root.lane-x;
@@ -86,7 +90,8 @@ component Row inherits Press {
             Label { text: root.app.name; font-size: 15px; font-weight: 600; }
             Soft { text: root.app.doing; }
             if root.app.unusual != "": Soft { text: "Sending more than usual"; font-size: 12px; color: Theme.look; }
-            if root.app.skips-vpn && root.app.unusual == "": Soft { text: "Not using VPN"; font-size: 12px; color: Theme.look; }
+            if root.app.tool != "" && root.app.unusual == "": Soft { text: root.app.tool; font-size: 12px; color: Theme.look; }
+            if root.app.skips-vpn && root.app.unusual == "" && root.app.tool == "": Soft { text: "Not using VPN"; font-size: 12px; color: Theme.look; }
         }
         Rectangle { horizontal-stretch: 1; }
         if root.columns.place > 0px: VerticalLayout {
@@ -255,6 +260,12 @@ component Details inherits Rectangle {
             Rectangle { height: 20px; }
             Text { text: root.app.what; color: Theme.text; font-size: 15px; font-weight: 600; wrap: word-wrap; accessible-role: text; }
             if root.app.why != "": Text { text: root.app.why; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+            if root.app.tool != "": VerticalLayout {
+                padding-top: 20px;
+                spacing: 6px;
+                Text { text: root.app.tool-title; color: Theme.look; font-size: 15px; font-weight: 600; wrap: word-wrap; accessible-role: text; }
+                Text { text: root.app.tool-why; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+            }
             if root.app.unusual != "": VerticalLayout {
                 padding-top: 20px;
                 spacing: 10px;

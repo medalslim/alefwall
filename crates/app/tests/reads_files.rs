@@ -22,6 +22,6 @@ fn answers_line_by_line() {
     let lines: Vec<_> = text.lines().collect();
     assert_eq!(lines.len(), 3);
     assert!(lines[0].starts_with("valid\tMicrosoft") && lines[0].contains("Explorer"), "{}", lines[0]);
-    assert_eq!(lines[1], "none\t\t");
+    assert_eq!(lines[1], "none\t\t\t");
     assert!(lines[2].starts_with("unknown") || lines[2].starts_with("none"), "{}", lines[2]);
 }

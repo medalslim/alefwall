@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use alefwall_core::{
     explain::Explanation,
     groups::{self, Group},
+    misused::Tool,
     verified::{Facts, Signature, is_verified},
 };
 
@@ -50,6 +51,10 @@ pub struct App {
     pub hour: Vec<f32>,
     pub file: String,
     pub signature: Signature,
+    /// One of Windows' tools that attackers misuse, or named like one.
+    pub tool: Option<Tool>,
+    /// It has a connection to the internet now.
+    pub reaches_out: bool,
     pub skips_vpn: bool,
     /// How it uses the VPN, if that does not depend on what is blocked.
     pub vpn: Option<String>,
@@ -65,7 +70,7 @@ pub struct Unusual {
 
 impl App {
     pub fn verified(&self, blocked: bool) -> bool {
-        is_verified(&Facts { signature: &self.signature, blocked, new: false })
+        is_verified(&Facts { signature: &self.signature, blocked, new: false, tool: self.tool.is_some() })
     }
 
     pub fn signature_text(&self) -> &'static str {

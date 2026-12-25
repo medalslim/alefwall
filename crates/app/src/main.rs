@@ -21,6 +21,7 @@ use std::{cell::RefCell, collections::BTreeSet, ops::Range, path::PathBuf, rc::R
 use alefwall_core::{
     conflicts::{Conflict, Conflicts},
     groups::Group,
+    misused::Tool,
 };
 use book::{Entry, Filter, State, Vpn, World, toggle};
 use feed::{Feed, Health};
@@ -603,6 +604,7 @@ fn fill(
     let row = |i: usize| {
         let (app, blocked) = (&world.apps[i], state.blocks(&world.apps[i]));
         let demo = world.live.is_none();
+        let badge = app.tool.filter(|_| app.reaches_out);
         AppRow {
             id: i as i32,
             name: app.name.as_str().into(),
@@ -637,6 +639,9 @@ fn fill(
             group: world.group(i, state) as i32,
             what: app.explained.what.as_str().into(),
             why: app.explained.why.as_str().into(),
+            tool: badge.map_or("", Tool::short).into(),
+            tool_title: badge.map_or("", Tool::title).into(),
+            tool_why: badge.map_or("", Tool::why).into(),
             unusual: app.unusual.as_ref().map_or("", |unusual| &unusual.words).into(),
         }
     };

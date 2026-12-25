@@ -45,7 +45,7 @@ impl Storm {
         look.opened = self.news.since(&look.links);
         let about = |path: &Path| {
             let name = file_name(&path.to_string_lossy()).trim_end_matches(".exe").to_string();
-            Some(About { name: Some(name), signature: Signature::None })
+            Some(About { name: Some(name), signature: Signature::None, tool: false })
         };
         let world = self.book.write(&look, &mut self.kept, about);
         // Seldom, because hours pass here in seconds, and all of it goes to the disk.

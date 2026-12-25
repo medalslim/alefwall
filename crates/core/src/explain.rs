@@ -14,6 +14,8 @@ pub struct Facts<'a> {
     pub lost: bool,
     /// A game's file, which is never opened, so its maker is not checked.
     pub left_alone: bool,
+    /// One of the tools in `misused.rs`, or named like one.
+    pub tool: bool,
     /// This is the VPN itself, and whether it is connected.
     pub vpn: Option<bool>,
     /// The ports of its connections to the internet, and how many stay in the home network.
@@ -44,6 +46,16 @@ fn is_web(port: &u16) -> bool {
 }
 
 pub fn explain(facts: &Facts) -> Explanation {
+    let mut found = guess(facts);
+    // The folder's name is all there is to go by, and anyone can make such a folder.
+    if facts.left_alone {
+        found.short = "Not checked";
+        found.why = format!("Its folder is named like a game's. Alefwall never reads game files, so it can't check who made this. {}", found.why).trim_end().into();
+    }
+    found
+}
+
+fn guess(facts: &Facts) -> Explanation {
     let say = |short, what: &str, why: String| Explanation { short, what: what.into(), why };
     let all = facts.ports.len();
     let other = facts.ports.iter().copied().find(|port| !is_web(port));
@@ -101,6 +113,10 @@ pub fn explain(facts: &Facts) -> Explanation {
         );
     }
 
+    if facts.tool {
+        return say(UNKNOWN, "Purpose unknown.", format!("It does whatever a person or another program tells it to. {}", seen()));
+    }
+
     // Amounts say more than connections, when they are known.
     if let (Some(down), Some(up)) = (facts.down, facts.up) {
         let steady = "A small, steady stream both ways. That fits a call.";
@@ -120,13 +136,14 @@ pub fn explain(facts: &Facts) -> Explanation {
     }
 
     let calls = facts.ports.iter().any(|port| matches!(port, 3478 | 5349 | 19302));
+    let kind_of_game = if facts.left_alone { "" } else { "It's a game app." };
     let (short, what, kind) = match facts.group {
         Group::Browsing => ("Probably web pages", "Probably the web pages you have open.", "It's a web browser."),
         Group::Chat if calls => ("Probably a call", "Probably a call.", "It's a chat app, using ports meant for calls."),
         Group::Chat => ("Probably messages", "Probably messages, and waiting for new ones.", "It's a chat app."),
         Group::Media => ("Probably streaming", "Probably video or music.", "It's an app for that."),
-        Group::Games if other.is_some() => ("Probably game service", "Probably online play, friends or game chat.", "It's a game app."),
-        Group::Games => ("Probably game service", "Probably its store, sign-in or updates.", "It's a game app."),
+        Group::Games if other.is_some() => ("Probably game service", "Probably online play, friends or game chat.", kind_of_game),
+        Group::Games => ("Probably game service", "Probably its store, sign-in or updates.", kind_of_game),
         Group::Work => ("Probably syncing", "Probably syncing files or checking for changes.", "It's an app for work or files."),
         Group::Security => ("Probably its updates", "Probably checking for new security information.", "It's a security app."),
         Group::Windows => ("Probably part of Windows", "Probably updates, sign-in or another part of Windows.", "Microsoft signed it as part of Windows."),
@@ -135,8 +152,7 @@ pub fn explain(facts: &Facts) -> Explanation {
         }
         _ => return say(UNKNOWN, "Purpose unknown.", seen()),
     };
-    let kind = if facts.left_alone { "It's in a game's folder. Alefwall leaves game files alone, so its maker isn't checked." } else { kind };
-    say(short, what, format!("{kind} {}", seen()))
+    say(short, what, format!("{kind} {}", seen()).trim_start().into())
 }
 
 fn port_words(port: u16) -> String {
@@ -153,7 +169,7 @@ mod tests {
 
     fn facts(group: Group, ports: &'static [u16]) -> Facts<'static> {
         static SIGNED: std::sync::LazyLock<Signature> = std::sync::LazyLock::new(|| Signature::Valid("X".into()));
-        Facts { group, signature: &SIGNED, services: false, lost: false, left_alone: false, vpn: None, ports, nearby: &[], minutes: 5, down: None, up: None }
+        Facts { group, signature: &SIGNED, services: false, lost: false, left_alone: false, tool: false, vpn: None, ports, nearby: &[], minutes: 5, down: None, up: None }
     }
 
     #[test]

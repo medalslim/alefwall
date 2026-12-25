@@ -252,7 +252,7 @@ fn folder() -> PathBuf {
 #[cfg(feature = "software")]
 type Screen = (&'static str, fn(&MainWindow));
 #[cfg(feature = "software")]
-const SCREENS: [Screen; 22] = [
+const SCREENS: [Screen; 23] = [
     ("activity", |w| {
         w.set_tech(false);
         w.set_range(0);
@@ -272,6 +272,11 @@ const SCREENS: [Screen; 22] = [
         let unusual = w.get_items().iter().find(|item| item.app.unusual != "");
         w.set_open(unusual.map_or(1, |item| item.app.id));
         w.set_moving_app(true);
+    }),
+    ("tool", |w| {
+        w.set_moving_app(false);
+        let tool = w.get_items().iter().find(|item| item.app.tool != "");
+        w.set_open(tool.map_or(1, |item| item.app.id));
     }),
     ("verified", |w| {
         w.set_moving_app(false);

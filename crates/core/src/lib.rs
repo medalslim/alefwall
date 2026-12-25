@@ -10,6 +10,7 @@ pub mod diary;
 pub mod explain;
 pub mod groups;
 pub mod history;
+pub mod misused;
 pub mod notices;
 pub mod ports;
 pub mod signature;

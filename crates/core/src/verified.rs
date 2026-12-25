@@ -21,14 +21,16 @@ pub struct Facts<'a> {
     pub blocked: bool,
     /// Seen for the first time and not yet looked at by the person.
     pub new: bool,
+    /// One of Windows' tools that attackers misuse, or named like one.
+    pub tool: bool,
 }
 
-/// Blocked, new, unsigned and unknown apps are never verified, so always shown.
+/// Blocked, new, unsigned and unknown apps, and tools that attackers misuse, are never verified, so always shown.
 pub fn is_verified(app: &Facts) -> bool {
     let Signature::Valid(publisher) = app.signature else {
         return false;
     };
-    !app.blocked && !app.new && PUBLISHERS.lines().any(|known| known == publisher)
+    !app.blocked && !app.new && !app.tool && PUBLISHERS.lines().any(|known| known == publisher)
 }
 
 #[cfg(test)]
@@ -40,6 +42,7 @@ mod tests {
             signature: &signature,
             blocked,
             new,
+            tool: false,
         })
     }
 
@@ -49,6 +52,7 @@ mod tests {
         assert!(verified(valve(), false, false));
         assert!(!verified(valve(), true, false), "blocked");
         assert!(!verified(valve(), false, true), "new");
+        assert!(!is_verified(&Facts { signature: &valve(), blocked: false, new: false, tool: true }));
         for signature in [Signature::Bad, Signature::None, Signature::Unknown] {
             assert!(!verified(signature, false, false));
         }

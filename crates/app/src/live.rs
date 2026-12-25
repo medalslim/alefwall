@@ -25,6 +25,7 @@ use alefwall_core::{
     diary::{Day, Diary, MOST_BYTES},
     explain::{Facts, explain},
     groups::{self, Group},
+    misused,
     ports,
     usual,
     verified::Signature,
@@ -396,7 +397,6 @@ fn describe(
         Signature::Valid(publisher) => publisher.clone(),
         Signature::Bad => "Signature is not valid".into(),
         _ if checking => "Checking who made it".into(),
-        _ if untouched => "Game file, left alone".into(),
         Signature::None => "Publisher not known".into(),
         Signature::Unknown => "Not checked".into(),
     };
@@ -417,7 +417,7 @@ fn describe(
     let group = match known.key.as_str() {
         WINDOWS_ITSELF | SERVICES => Group::Windows,
         LOST => Group::Unsure,
-        // Its file is never opened, so there is only the folder to go by.
+        // Its file is never opened, so this is a guess from the folder's name.
         _ if untouched => Group::Games,
         _ if checking => groups::guess(file),
         _ => groups::group(&signature, file),
@@ -426,12 +426,14 @@ fn describe(
     let nearby: Vec<_> = links.iter().filter(|l| net::is_nearby(l.remote)).map(|l| l.port).collect();
     // The VPN carries the others' data, so it has none of its own to show.
     let rate = (look.counted.on && !vpn_itself && (known.key != WINDOWS_ITSELF || matches!(look.status.vpn, Vpn::Missing | Vpn::Off))).then_some(known.rate);
+    let tool = misused::tool(file, about.as_ref().is_some_and(|a| a.tool), &signature);
     let explained = explain(&Facts {
         group,
         signature: &signature,
         services: matches!(known.key.as_str(), WINDOWS_ITSELF | SERVICES),
         lost: known.key == LOST,
         left_alone: untouched,
+        tool: tool.is_some(),
         vpn: vpn_itself.then_some(look.status.vpn == Vpn::On),
         ports: &ports,
         nearby: &nearby,
@@ -547,6 +549,8 @@ fn describe(
         levels: [by_hour, (0..7).rev().map(|day| by_day(day).sqrt()).collect(), by_month, by_week],
         hour: (0..12).rev().map(part).collect(),
         file: file.into(),
+        tool,
+        reaches_out: !far.is_empty(),
         signature,
         skips_vpn: skips,
         vpn: Some(vpn.into()),
@@ -707,6 +711,7 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
             program(8, "C:\\Program Files\\Mullvad VPN\\resources\\mullvad-daemon.exe"),
             program(9, "C:\\Windows\\System32\\spoolsv.exe"),
             program(10, "C:\\Program Files\\Microsoft OneDrive\\OneDrive.exe"),
+            program(11, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
         ]),
         udp: vec![4, 7, 8, 1, 77],
         opened: HashMap::from([(1, 2)]),
@@ -738,6 +743,7 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
     add(6, 1, 8443, true);
     add(7, 2, 443, true);
     add(10, 1, 443, true);
+    add(11, 1, 443, true);
     look.links.push(Link { pid: 9, local: [192, 168, 1, 5].into(), local_port: 5, remote: [192, 168, 1, 20].into(), port: 9100 });
     let about = |path: &Path| {
         let (name, signed) = match file_name(&path.to_string_lossy()) {
@@ -748,10 +754,11 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
             "mullvad-daemon.exe" => ("Mullvad VPN", "Mullvad VPN AB"),
             "OneDrive.exe" => ("Microsoft OneDrive", "Microsoft Corporation"),
             "spoolsv.exe" => ("Spooler SubSystem App", "Microsoft Windows"),
-            "setup_helper.exe" => return Some(About { name: None, signature: Signature::None }),
-            _ => return Some(About { name: None, signature: Signature::Unknown }),
+            "powershell.exe" => return Some(About { name: Some("Windows PowerShell".into()), signature: Signature::Valid("Microsoft Windows".into()), tool: true }),
+            "setup_helper.exe" => return Some(About { name: None, signature: Signature::None, tool: false }),
+            _ => return Some(About { name: None, signature: Signature::Unknown, tool: false }),
         };
-        Some(About { name: Some(name.into()), signature: Signature::Valid(signed.into()) })
+        Some(About { name: Some(name.into()), signature: Signature::Valid(signed.into()), tool: false })
     };
     let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false, saved_at: 0 };
     // A week of made-up hours, then this look.
@@ -812,30 +819,51 @@ mod tests {
         assert!(place.address.contains("Cloudflare, registered in "));
         let game = app(&world, "League of Legends");
         assert!(game.skips_vpn && game.icon.is_empty() && game.signature == Signature::Unknown);
-        assert_eq!(game.maker, "Game file, left alone");
+        assert_eq!((&*game.maker, &*game.doing, game.signature_text()), ("Not checked", "Not checked", "Not checked"));
+        assert!(!game.verified(false));
         let helper = app(&world, "setup_helper");
         assert_eq!((&*helper.maker, helper.signature_text(), &*helper.places[0].what, &*helper.to), ("Publisher not known", "None", "Owner not known", "1 place"));
         assert_eq!(app(&world, "Spooler SubSystem App").to, "Your network");
         assert_eq!(app(&world, "Mullvad VPN").doing, "Your VPN, connected");
         assert_eq!(app(&world, "Unknown program").doing, "May be online");
-        assert_eq!(world.headline(0, &State::default()), "8 apps online");
+        assert_eq!(world.headline(0, &State::default()), "9 apps online");
         assert_eq!(helper.explained.what, "Purpose unknown.");
         assert_eq!(app(&world, "Spooler SubSystem App").doing, "Probably your printer");
         assert_eq!(world.mostly(&State::default()), None, "nothing is measured");
         assert_eq!(world.skipping_vpn(&State::default()), 1);
+        // A tool that attackers misuse stays in the list, although Microsoft signed it.
+        let shell = world.apps.iter().position(|app| app.name == "Windows PowerShell").unwrap();
+        assert_eq!((world.apps[shell].tool, world.apps[shell].reaches_out), (Some(misused::Tool::Real), true));
+        assert_eq!(world.apps[shell].doing, "Purpose unknown");
+        assert!(world.shown("", Filter::All, true, &State::default(), 0).contains(&shell));
         // Nothing in the window may look like a measured amount for one app.
         for app in &world.apps {
             assert!(app.amount.iter().all(|a| !a.contains("B/s") && !a.contains("MB") && !a.contains("GB")));
         }
     }
 
+    /// The folder is not made, because the name alone must decide.
+    #[test]
+    fn a_folder_named_like_a_game_proves_nothing() {
+        let path = PathBuf::from("C:\\Users\\x\\AppData\\Local\\Temp\\Riot Games\\update.exe");
+        let link = Link { pid: 1, local: [192, 168, 1, 5].into(), local_port: 5, remote: [203, 0, 113, 9].into(), port: 443 };
+        let look = Look { links: vec![link], paths: HashMap::from([(1, path)]), minute: 224_000_000, ..Look::default() };
+        let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false, saved_at: 0 };
+        let files = Files::new();
+        let world = Book::default().write(&look, &mut kept, |path| files.about(path));
+        let app = app(&world, "update");
+        assert_eq!((&*app.maker, app.signature_text(), app.verified(false)), ("Not checked", "Not checked", false));
+        assert!(app.explained.why.contains("can't check who made this"));
+        assert_eq!(world.shown("", Filter::All, true, &State::default(), 0).len(), 1, "Hide verified keeps it in the list");
+    }
+
     #[test]
     fn online_first_then_by_name() {
         let world = pretend(Vpn::On, false);
         let names: Vec<_> = world.shown("", Filter::All, false, &State::default(), 0).into_iter().map(|i| world.apps[i].name.as_str()).collect();
-        assert_eq!(names, ["setup_helper", "Unknown program", "League of Legends", "Steam", "Google Chrome", "Discord", "Microsoft OneDrive", "Mullvad VPN", "Spooler SubSystem App", "Windows services", "Windows itself"]);
+        assert_eq!(names, ["setup_helper", "Unknown program", "League of Legends", "Steam", "Google Chrome", "Discord", "Microsoft OneDrive", "Mullvad VPN", "Spooler SubSystem App", "Windows PowerShell", "Windows services", "Windows itself"]);
         let left: Vec<_> = world.shown("", Filter::All, true, &State::default(), 0);
-        assert_eq!(left.len(), 4, "unsigned, unread and unknown ones stay");
+        assert_eq!(left.len(), 5, "unsigned, unread and unknown ones stay, and tools that attackers misuse");
     }
 
     #[test]
@@ -899,7 +927,7 @@ mod tests {
         assert!(steam.levels[3].iter().all(|level| *level == -1.0 || (0.0..=1.0).contains(level)));
         assert!(steam.shown_in[3] && steam.shown_in[4] && steam.amount[4].ends_with(" k"));
         assert!(!app(&world, "Unknown program").shown_in[4]);
-        assert_eq!(world.headline(4, &State::default()), "9 apps online this year");
+        assert_eq!(world.headline(4, &State::default()), "10 apps online this year");
     }
 
     #[test]
