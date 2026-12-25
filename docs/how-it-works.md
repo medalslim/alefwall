@@ -91,7 +91,3 @@ In `crates/app/src/safety.rs`. No network, no pop-ups, and it never restarts its
 
 These files are in `%LOCALAPPDATA%\Alefwall`, because the window runs without
 administrator rights. `%ProgramData%\Alefwall` is for the later service.
-
-## Slint
-
-The window is drawn with [Slint](https://slint.dev), used here under its GPL-3.0 option.
