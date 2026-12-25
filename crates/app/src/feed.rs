@@ -1,20 +1,46 @@
 //! Brings in what the apps are doing, on a thread of its own. The window only picks
-//! up what is ready and never waits, so slow data cannot hold up drawing.
+//! up what is ready and never waits, so slow data cannot hold up drawing. If reading fails,
+//! the window stays, and reading starts again a few times.
 
 use std::{
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, TryLockError,
+        atomic::{AtomicU8, AtomicU64, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+use crate::safety::{contained, locked};
+
+/// Reading may fail this often in `SPELL`. After that it stops, because it will not get better.
+const MOST_FAULTS: usize = 5;
+const SPELL: Duration = Duration::from_secs(600);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Health {
+    Fine,
+    /// It failed lately, and went on.
+    Shaky,
+    /// The values stay as they are now.
+    Stopped,
+}
 
 struct Slot<T> {
     /// Goes up with each new set of values.
     number: AtomicU64,
     values: Mutex<T>,
+    health: AtomicU8,
+}
+
+impl<T> Slot<T> {
+    fn set_health(&self, health: Health) {
+        if self.health.swap(health as u8, Ordering::Relaxed) != health as u8 {
+            self.number.fetch_add(1, Ordering::Release);
+        }
+    }
 }
 
 pub struct Feed<T> {
@@ -27,27 +53,45 @@ pub struct Feed<T> {
 impl<T: Clone + PartialEq + Send + 'static> Feed<T> {
     /// Asks `source` again and again, with a pause of `each` between.
     pub fn start(first: T, each: impl Fn() -> Duration + Send + 'static, mut source: impl FnMut() -> T + Send + 'static) -> Self {
-        let slot = Arc::new(Slot { number: AtomicU64::new(0), values: Mutex::new(first) });
+        let slot = Arc::new(Slot { number: AtomicU64::new(0), values: Mutex::new(first), health: AtomicU8::new(Health::Fine as u8) });
         let (open, closed) = mpsc::channel::<()>();
         let mine = slot.clone();
         let run = move || {
+            let mut faults: Vec<Instant> = Vec::new();
             loop {
-                // The lock is held only to put finished values in place.
-                let new = source();
-                if let Ok(mut values) = mine.values.lock()
-                    && *values != new
-                {
-                    *values = new;
-                    mine.number.fetch_add(1, Ordering::Release);
+                if let Some(new) = contained(&mut source) {
+                    // The lock is held only to put finished values in place.
+                    let mut values = locked(&mine.values);
+                    if *values != new {
+                        *values = new;
+                        mine.number.fetch_add(1, Ordering::Release);
+                    }
+                } else {
+                    faults.push(Instant::now());
                 }
+                faults.retain(|then| then.elapsed() < SPELL);
+                if faults.len() > MOST_FAULTS {
+                    return mine.set_health(Health::Stopped);
+                }
+                mine.set_health(if faults.is_empty() { Health::Fine } else { Health::Shaky });
                 if closed.recv_timeout(each()) != Err(RecvTimeoutError::Timeout) {
                     return;
                 }
             }
         };
         // Without the thread the window still works, with the values it started with.
-        let _ = thread::Builder::new().name("data".into()).stack_size(256 * 1024).spawn(run);
+        if thread::Builder::new().name("data".into()).stack_size(256 * 1024).spawn(run).is_err() {
+            slot.set_health(Health::Stopped);
+        }
         Self { slot, seen: 0, _open: open }
+    }
+
+    pub fn health(&self) -> Health {
+        match self.slot.health.load(Ordering::Relaxed) {
+            0 => Health::Fine,
+            1 => Health::Shaky,
+            _ => Health::Stopped,
+        }
     }
 
     /// The newest values, if there are any not seen yet. Never waits.
@@ -56,7 +100,11 @@ impl<T: Clone + PartialEq + Send + 'static> Feed<T> {
         if number == self.seen {
             return None;
         }
-        let values = self.slot.values.try_lock().ok()?.clone();
+        let values = match self.slot.values.try_lock() {
+            Ok(values) => values.clone(),
+            Err(TryLockError::Poisoned(values)) => values.into_inner().clone(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
         self.seen = number;
         Some(values)
     }
@@ -65,7 +113,50 @@ impl<T: Clone + PartialEq + Send + 'static> Feed<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+
+    /// Waits for the feed to be like this, and returns the values it has then.
+    fn wait_for(feed: &mut Feed<u32>, health: Health, value: u32) {
+        let (start, mut last) = (Instant::now(), 0);
+        while (feed.health(), last) != (health, value) {
+            last = feed.newest().unwrap_or(last);
+            assert!(start.elapsed() < Duration::from_secs(10), "{:?} {last}", feed.health());
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn reading_goes_on_after_a_fault() {
+        let mut turn = 0;
+        let mut feed = Feed::start(0, || Duration::from_millis(1), move || {
+            turn += 1;
+            assert!(!(3..6).contains(&turn), "made to fail");
+            turn.min(20)
+        });
+        wait_for(&mut feed, Health::Shaky, 20);
+    }
+
+    #[test]
+    fn reading_that_always_fails_stops_and_keeps_the_last_values() {
+        let (tell, told) = mpsc::channel();
+        let mut turn = 0;
+        let mut feed = Feed::start(0, || Duration::from_millis(1), move || {
+            turn += 1;
+            tell.send(turn).unwrap();
+            assert!(turn < 3, "made to fail");
+            turn
+        });
+        wait_for(&mut feed, Health::Stopped, 2);
+        assert_eq!(told.iter().last(), Some(2 + MOST_FAULTS as u32 + 1), "it tries no more");
+    }
+
+    #[test]
+    fn a_lock_held_during_a_fault_still_opens() {
+        let shared = Arc::new(Mutex::new(5));
+        let theirs = shared.clone();
+        assert!(thread::spawn(move || { let _held = theirs.lock(); panic!("made to fail") }).join().is_err());
+        assert!(shared.is_poisoned());
+        assert_eq!(*locked(&shared), 5);
+    }
 
     #[test]
     fn slow_data_never_makes_the_window_wait() {

@@ -434,6 +434,9 @@ export component MainWindow inherits Window {
     callback delete-history();
     // One plain line about the app itself, such as a safe start.
     in property <string> notice;
+    // Something is wrong right now, which matters more than the notice.
+    in property <string> trouble;
+    property <string> message: root.trouble != "" ? root.trouble : root.notice;
     in property <Problem> problem;
     in property <string> vpn-name;
     in property <string> vpn-note;
@@ -498,7 +501,7 @@ export component MainWindow inherits Window {
     property <length> lane-x: round((root.cell + 40px + 14px + root.columns.name + 14px) / 1phx) * 1phx;
     property <length> lane-width: floor((root.main - 2 * root.inset - root.cell - (root.live ? 0px : 48px + 14px) - 76px - 14px - (root.columns.place > 0px ? root.columns.place + 14px : 0px) - root.lane-x) / 1phx) * 1phx;
     // The tip goes first when there is little height.
-    property <bool> tip-fits: root.height > (root.notice != "" ? 640px : 548px) + (root.tiny ? 36px : 0px);
+    property <bool> tip-fits: root.height > (root.message != "" ? 640px : 548px) + (root.tiny ? 36px : 0px);
     property <Columns> columns: {
         name: root.tight ? 132px : 164px,
         place: root.small || root.details || (root.live && root.range > 0) ? 0px : 112px,
@@ -580,9 +583,9 @@ export component MainWindow inherits Window {
                     }
                 }
                 Rectangle { vertical-stretch: 1; }
-                if root.notice != "": HorizontalLayout {
+                if root.message != "": HorizontalLayout {
                     padding: 14px;
-                    Text { text: root.notice; wrap: word-wrap; color: Theme.text; font-size: 13px; }
+                    Text { text: root.message; wrap: word-wrap; color: Theme.text; font-size: 13px; }
                 }
                 if root.tip != "" && root.tip-fits: VerticalLayout {
                     padding-left: 14px;

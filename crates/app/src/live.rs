@@ -43,6 +43,7 @@ use files::{About, Files};
 use mullvad::{Mullvad, Status};
 use net::{Cards, Link, News, Paths};
 
+use crate::safety::locked;
 use crate::book::{App, Live, Place, Unusual, Vpn, World};
 
 /// Whether anyone can see the window. If not, it looks less often.
@@ -652,7 +653,7 @@ pub fn source(history: History, counting: Counting) -> impl FnMut() -> Arc<World
             look.tunnel = now.tunnel.clone();
             cards = Some((now, look.time));
         }
-        let mut kept = history.lock().unwrap();
+        let mut kept = locked(&history);
         let world = book.write(&look, &mut kept, |path| files.about(path));
         if look.time - saved > SAVE {
             saved = look.time;

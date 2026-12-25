@@ -23,9 +23,9 @@ use alefwall_core::{
     groups::Group,
 };
 use book::{Entry, Filter, State, Vpn, World};
-use feed::Feed;
+use feed::{Feed, Health};
 use glass::Rounded;
-use safety::{Opening, Settings};
+use safety::{Opening, Settings, locked};
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, Image, Model, ModelRc, PlatformError,
     SharedString, Timer, TimerMode, VecModel,
@@ -48,6 +48,7 @@ fn main() -> Result<(), PlatformError> {
 #[cfg_attr(feature = "trial", allow(dead_code))]
 fn launch(folder: PathBuf) -> Result<(), PlatformError> {
     let (opening, unfinished) = Opening::begin(&folder);
+    safety::log_faults(folder.clone());
     // The demo is made up and says so. Everything else is this PC.
     let demo = std::env::args().any(|arg| arg.starts_with("--sample"));
     let from = if demo { From::Sample } else { From::Here(live::history(&folder)) };
@@ -76,7 +77,7 @@ fn launch(folder: PathBuf) -> Result<(), PlatformError> {
     window.run()?;
     opening.finished();
     if let Some(history) = history {
-        history.lock().unwrap().save();
+        locked(&history).save();
     }
     let _ = Settings {
         range: window.get_range(),
@@ -345,7 +346,7 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     let (first, feed) = match from {
         From::Here((kept, _)) => {
             history = Some(kept.clone());
-            window.set_keep(kept.lock().unwrap().keep() as i32);
+            window.set_keep(locked(&kept).keep() as i32);
             let counting = counting.clone();
             let first = Arc::new(World { live: Some(book::Live::default()), ..World::default() });
             // Made on its own thread, so that the window never waits for Windows.
@@ -388,7 +389,7 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
 
     let weak = window.as_weak();
     let refresh = {
-        let words = words.clone();
+        let (words, counting) = (words.clone(), counting.clone());
         let (choices, conflicts) = (choices.clone(), conflicts.clone());
         let (traffic, folded) = (traffic.clone(), folded.clone());
         move || {
@@ -405,6 +406,15 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
                     Vpn::Blocking => &[Conflict::MullvadBlocking],
                     _ => &[],
                 });
+            }
+            match traffic.borrow().health() {
+                Health::Fine => window.set_trouble("".into()),
+                Health::Shaky => window.set_trouble("Something went wrong for a moment. Alefwall carried on.".into()),
+                Health::Stopped => {
+                    // Nobody reads its numbers any more.
+                    counting.stop();
+                    window.set_trouble("Alefwall can't look at your PC right now, so this list is old. Close it and open it again.".into());
+                }
             }
             show_vpn(&window, &conflicts.borrow(), &state, &world);
             fill(&window, &rows, &state, &folded.borrow(), &traffic, &world);
@@ -510,7 +520,7 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
         let (Some(window), Some(kept)) = (window2.upgrade(), &usual) else { return };
         let world = seen.borrow().world();
         if let Some(app) = usize::try_from(window.get_open()).ok().and_then(|open| world.apps.get(open)) {
-            kept.lock().unwrap().accept(&app.key);
+            locked(kept).accept(&app.key);
         }
         again();
     });
@@ -542,13 +552,13 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     let (window2, keeper) = (window.as_weak(), history.clone());
     window.on_keep_for(move |days| {
         let (Some(window), Some(kept)) = (window2.upgrade(), &keeper) else { return };
-        kept.lock().unwrap().set_keep(days as u32);
+        locked(kept).set_keep(days as u32);
         window.set_keep(days);
         window.invoke_refresh();
     });
     let window2 = window.as_weak();
     window.on_delete_history(move || {
-        let gone = history.as_ref().is_none_or(|kept| kept.lock().unwrap().delete());
+        let gone = history.as_ref().is_none_or(|kept| locked(kept).delete());
         if let Some(window) = window2.upgrade() {
             let words = if gone { "Deleted" } else { "Couldn't delete it. Try again." };
             window.set_history_note(words.into());

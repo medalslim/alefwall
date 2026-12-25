@@ -120,8 +120,8 @@ pub fn number<T: std::str::FromStr>(name: &str) -> Option<T> {
     env::var(name).ok()?.parse().ok()
 }
 
-/// Test data in place of the usual: `slow` takes three seconds each time, and `wild`
-/// changes every app by a lot, all the time.
+/// Test data in place of the usual: `slow` takes three seconds each time, `wild` changes
+/// every app by a lot, all the time, and `broken` fails from the third time on.
 pub fn data(turn: u64) -> Option<Vec<f64>> {
     let wild = |app: usize| {
         let n = (turn * 31 + app as u64 * 17) % 97;
@@ -130,6 +130,7 @@ pub fn data(turn: u64) -> Option<Vec<f64>> {
     match env::var("ALEFWALL_TRIAL_DATA").ok()?.as_str() {
         "slow" => std::thread::sleep(Duration::from_secs(3)),
         "wild" => {}
+        "broken" => assert!(turn < 3, "made to fail"),
         _ => return None,
     }
     Some((0..crate::sample::count()).map(wild).collect())

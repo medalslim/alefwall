@@ -17,7 +17,10 @@ use std::{
 
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use crate::book::Vpn;
+use crate::{
+    book::Vpn,
+    safety::{contained, locked},
+};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
@@ -97,6 +100,15 @@ pub struct Mullvad {
     wake: Sender<()>,
 }
 
+fn ask_all() -> Status {
+    let mut status = Status { vpn: Vpn::Missing, ..Status::default() };
+    if tool().is_some() {
+        (status.vpn, status.tunnel) = ask(&["status", "--json"]).map_or_else(Default::default, |json| read_status(&json));
+        status.skipping = ask(&["split-tunnel", "get"]).map_or_else(Vec::new, |text| read_skipping(&text));
+    }
+    status
+}
+
 impl Mullvad {
     pub fn new(watched: fn() -> bool) -> Self {
         let first = if tool().is_some() { Vpn::Unknown } else { Vpn::Missing };
@@ -106,11 +118,7 @@ impl Mullvad {
         let look = move || {
             let mut waiting_since = None;
             loop {
-                let mut status = Status { vpn: Vpn::Missing, ..Status::default() };
-                if tool().is_some() {
-                    (status.vpn, status.tunnel) = ask(&["status", "--json"]).map_or_else(Default::default, |json| read_status(&json));
-                    status.skipping = ask(&["split-tunnel", "get"]).map_or_else(Vec::new, |text| read_skipping(&text));
-                }
+                let mut status = contained(ask_all).unwrap_or_default();
                 if status.vpn == Vpn::Connecting {
                     let since = *waiting_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= PATIENCE {
@@ -125,7 +133,7 @@ impl Mullvad {
                     Vpn::Connecting | Vpn::Blocking => 5,
                     Vpn::Off | Vpn::Unknown => 20,
                 };
-                *mine.lock().unwrap() = status;
+                *locked(&mine) = status;
                 if woken.recv_timeout(Duration::from_secs(next)) == Err(RecvTimeoutError::Disconnected) {
                     return;
                 }
@@ -139,7 +147,7 @@ impl Mullvad {
     }
 
     pub fn newest(&self) -> Status {
-        self.newest.lock().unwrap().clone()
+        locked(&self.newest).clone()
     }
 
     /// A network connection came or went, so ask again now.

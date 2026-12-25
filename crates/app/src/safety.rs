@@ -5,7 +5,9 @@
 use std::{
     env, fs,
     io::Write,
+    panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
     thread,
     time::Duration,
 };
@@ -114,6 +116,29 @@ impl Settings {
         drop(file);
         fs::rename(new, folder.join("settings.txt"))
     }
+}
+
+/// Runs one piece of work. If it fails, that ends neither the thread nor the window.
+pub fn contained<T>(work: impl FnOnce() -> T) -> Option<T> {
+    panic::catch_unwind(AssertUnwindSafe(work)).ok()
+}
+
+/// Locks, also after another thread failed while it had the lock. Everything we guard is
+/// still usable then: at worst, one look at the PC is half written down.
+pub fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// From now on, faults go to the log. Only the place in our code: the message could hold
+/// the name of a file or an app.
+pub fn log_faults(folder: PathBuf) {
+    let usual = panic::take_hook();
+    panic::set_hook(Box::new(move |fault| {
+        if let Some(at) = fault.location() {
+            note(&folder, &format!("Something failed at {}:{}.", at.file(), at.line()));
+        }
+        usual(fault);
+    }));
 }
 
 const LOG_LIMIT: u64 = 32 * 1024;

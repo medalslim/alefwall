@@ -7,7 +7,7 @@ use slint::{Image, Model, ModelRc, VecModel};
 
 use crate::{
     book::{App, State, World},
-    feed::Feed,
+    feed::{Feed, Health},
     glass::{self, SPLIT, TRY, Tube},
 };
 
@@ -101,6 +101,10 @@ impl Traffic {
             fresh: false,
             calm: false,
         }
+    }
+
+    pub fn health(&self) -> Health {
+        self.feed.health()
     }
 
     pub fn world(&self) -> Arc<World> {

@@ -12,6 +12,7 @@ use std::{
     thread,
 };
 
+use crate::safety::contained;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use windows::Win32::{
     Graphics::Gdi::{
@@ -58,7 +59,7 @@ pub fn reader(done: impl Fn(String, u32, Pixels) + Send + 'static) -> Sender<(St
     let (ask, asked) = channel::<(String, u32)>();
     thread::spawn(move || {
         for (app, size) in asked {
-            if let Some(pixels) = load(&app, size) {
+            if let Some(pixels) = contained(|| load(&app, size)).flatten() {
                 done(app, size, pixels);
             }
         }

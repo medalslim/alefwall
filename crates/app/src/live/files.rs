@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 
+use crate::safety::{contained, locked};
 use alefwall_core::{signature, verified::Signature};
 use windows::{
     Win32::{
@@ -122,7 +123,11 @@ fn have_read(paths: &[PathBuf], mut found: impl FnMut(&Path, About)) {
         let _ = copy.kill();
         let _ = copy.wait();
     }
-    left.for_each(|path| found(path, About { name: None, signature: Signature::Unknown }));
+    left.for_each(|path| found(path, unread()));
+}
+
+fn unread() -> About {
+    About { name: None, signature: Signature::Unknown }
 }
 
 pub struct Files {
@@ -143,7 +148,13 @@ impl Files {
                 while let Ok(path) = asked.recv_timeout(Duration::from_millis(200)) {
                     paths.push(path);
                 }
-                have_read(&paths, |path, about| _ = mine.lock().unwrap().insert(path.into(), Some(about)));
+                let found = |path: &Path, about| _ = locked(&mine).insert(path.into(), Some(about));
+                if contained(|| have_read(&paths, found)).is_none() {
+                    // Not checked is an answer too. Without one, they would be asked for again and again.
+                    for path in &paths {
+                        locked(&mine).entry(path.clone()).and_modify(|about| _ = about.get_or_insert_with(unread));
+                    }
+                }
             }
         };
         let _ = thread::Builder::new().name("files".into()).spawn(read);
@@ -155,7 +166,7 @@ impl Files {
         if hands_off(path) {
             return Some(About { name: None, signature: Signature::Unknown });
         }
-        let mut known = self.known.lock().unwrap();
+        let mut known = locked(&self.known);
         if let Some(about) = known.get(path) {
             return about.clone();
         }
