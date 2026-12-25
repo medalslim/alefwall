@@ -1,8 +1,7 @@
 # Security limits
 
 - **It cannot block.** `crates/app/tests/only_watches.rs` fails if the window's program or code
-  contains anything that could filter, trace, open other programs or ask for administrator
-  rights.
+  contains anything that could filter, trace or open other programs.
 - **It does not see contents.** It sees which app is connected, to which address and port. It
   never opens encrypted traffic.
 - **It can miss things.** Short connections can be missed, and an app can go online through
@@ -11,6 +10,8 @@
   is on the PC, so a very recent revocation can be missed.
 - **A port is a hint.** Any program can use any port.
 - **Files of games and anti-cheat are never read**, and no process is opened.
+- **Counting data per app needs a helper with administrator rights.** It can only count, and has
+  not been tried with real traffic yet. See [counting](counting.md).
 - **No data is collected.** History and settings stay in `%LOCALAPPDATA%\Alefwall`.
 
 ## How the reset decides what to remove

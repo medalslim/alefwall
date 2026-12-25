@@ -13,6 +13,7 @@ $tests = [ordered]@{
     wild     = @{ DATA = 'wild'; DATA_EACH = '100' }
     slowdata = @{ DATA = 'slow' }
     scroll   = @{ ACT = 'scroll'; APPS = '200' }
+    scroll24 = @{ ACT = 'scroll'; APPS = '24' }
     resize   = @{ ACT = 'resize' }
     slowpc   = @{ ACT = 'watch'; HOLD_UP = '130' }
     busy     = @{ LOAD = '1' }

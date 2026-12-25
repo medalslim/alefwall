@@ -3,6 +3,7 @@
 mod book;
 mod feed;
 mod glass;
+mod groups;
 mod icons;
 mod live;
 mod mark;
@@ -15,16 +16,19 @@ mod traffic;
 mod trial;
 mod visible;
 
-use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, collections::BTreeSet, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
-use alefwall_core::conflicts::{Conflict, Conflicts};
-use book::{Filter, State, Vpn, World};
+use alefwall_core::{
+    conflicts::{Conflict, Conflicts},
+    groups::Group,
+};
+use book::{Entry, Filter, State, Vpn, World};
 use feed::Feed;
 use glass::Rounded;
 use safety::{Opening, Settings};
 use slint::{
-    CloseRequestResponse, Color, ComponentHandle, Image, Model, ModelRc, PlatformError, Timer,
-    TimerMode, VecModel,
+    CloseRequestResponse, Color, ComponentHandle, Image, Model, ModelRc, PlatformError,
+    SharedString, Timer, TimerMode, VecModel,
 };
 use traffic::Traffic;
 
@@ -94,7 +98,7 @@ fn prepare(
     let (settings, damaged) = Settings::load(folder);
     let tip = tips::next(settings.tip, tips::mullvad_installed());
     let lost = matches!(&from, From::Here((_, true)));
-    let (window, traffic) = open(!unfinished, tip, from)?;
+    let (window, traffic) = open(!unfinished, tip, from, Some(folder))?;
     window.set_tips(settings.tips);
     window.set_range(settings.range);
     window.set_hide_verified(settings.hide_verified);
@@ -124,10 +128,9 @@ fn prepare(
     Ok((window, traffic, tip))
 }
 
-/// The rows of the list that are on screen, and one more for a row that is half in view.
-fn in_view(window: &MainWindow) -> Range<usize> {
-    let first = window.get_first_row().max(0) as usize;
-    first..first + window.get_rows_in_view().max(0) as usize
+/// Which of the apps in the list are on screen.
+fn in_view(window: &MainWindow, traffic: &Traffic) -> Range<usize> {
+    traffic.in_view(-window.get_scrolled(), window.get_list_seen())
 }
 
 /// Where the numbers come from.
@@ -137,7 +140,7 @@ enum From {
     Here((live::History, bool)),
     Sample,
     #[cfg(feature = "trial")]
-    Pretend(Vpn),
+    Pretend(Vpn, bool),
 }
 
 /// Shows the most serious problem, or none, and how the VPN is doing.
@@ -196,26 +199,49 @@ fn panels(w: f32, h: f32, margin: f32, menu: f32, details: f32) -> Vec<Rounded> 
     across.into_iter().map(panel).collect()
 }
 
-/// From this scaling on, the backdrop is kept at half the detail, except its edges.
-const SHARP: f32 = 1.4;
+// Microseconds spent on the backdrop, for the test build.
+#[cfg(feature = "trial")]
+thread_local! { static GLASS_TIME: std::cell::Cell<u128> = const { std::cell::Cell::new(0) }; }
+
+fn draw_backdrop(size: (f32, f32), panels: &[Rounded], region: (f32, f32, f32, f32), detail: f32) -> Image {
+    #[cfg(feature = "trial")]
+    let start = std::time::Instant::now();
+    let picture = Image::from_rgb8(glass::backdrop(size, panels, region, detail));
+    #[cfg(feature = "trial")]
+    GLASS_TIME.set(GLASS_TIME.get() + start.elapsed().as_micros());
+    picture
+}
+
+/// From where to where a part of the backdrop goes: all that open details can change is in
+/// the second. A narrow window has no room for them beside the list, and only one part.
+fn side(part: i32, w: f32, margin: f32, scale: f32) -> (f32, f32) {
+    // Beside the details is their shadow. On whole pixels of the picture.
+    let detail = scale / 2.0;
+    let cut = if w < 1160.0 { w } else { ((w - 340.0 - 2.0 * margin - 48.0) * detail).floor() / detail };
+    if part == 0 { (0.0, cut) } else { (cut, w) }
+}
 
 fn draw_glass(window: &MainWindow, traffic: &Shared) {
     let glass = window.global::<Glass>();
-    glass.on_backdrop(|w, h, margin, menu, details, scale| {
-        let detail = if scale < SHARP { scale } else { scale / 2.0 };
+    glass.on_backdrop(|part, w, h, margin, menu, details, scale| {
+        // Half the detail saves megabytes, and nobody can see it: the edges come in full.
+        let detail = scale / 2.0;
         let panels = panels(w, h, margin, menu, details);
-        Image::from_rgb8(glass::backdrop((w, h), &panels, (0.0, 0.0, w, h), detail))
+        let (from, to) = side(part, w, margin, scale);
+        let picture = if to > from { draw_backdrop((w, h), &panels, (from, 0.0, to - from, h), detail) } else { Image::default() };
+        Edge { x: from, y: 0.0, width: to - from, height: h, picture }
     });
-    glass.on_edges(|w, h, margin, menu, details, scale| {
-        if scale < SHARP {
+    glass.on_edges(|part, w, h, margin, menu, details, scale| {
+        let (from, to) = side(part, w, margin, scale);
+        if to <= from {
             return ModelRc::default();
         }
         let panels = panels(w, h, margin, menu, details);
         // The rounded top and bottom, then the straight sides between them.
         let band = margin + 24.0;
-        let mut parts = vec![(0.0, 0.0, w, band), (0.0, h - band, w, band)];
+        let mut parts = vec![(from, 0.0, to - from, band), (from, h - band, to - from, band)];
         for p in &panels {
-            for x in [p.x, p.x + p.w] {
+            for x in [p.x, p.x + p.w].into_iter().filter(|x| (from..to).contains(x)) {
                 parts.push((x - 4.0, band, 8.0, h - 2.0 * band));
             }
         }
@@ -224,7 +250,7 @@ fn draw_glass(window: &MainWindow, traffic: &Shared) {
             let snap = |v: f32| (v * scale).round() / scale;
             let (x, y, right, foot) = (snap(x), snap(y), snap(x + w2), snap(y + h2));
             let region = (x, y, right - x, foot - y);
-            let picture = Image::from_rgb8(glass::backdrop((w, h), &panels, region, scale));
+            let picture = draw_backdrop((w, h), &panels, region, scale);
             Edge { x, y, width: region.2, height: region.3, picture }
         };
         ModelRc::new(VecModel::from(parts.into_iter().map(edge).collect::<Vec<_>>()))
@@ -271,10 +297,13 @@ impl Choices {
 }
 
 /// Creates the window. It redraws only when something in it changes.
-fn open(with_icons: bool, tip: usize, from: From) -> Result<(MainWindow, Shared), PlatformError> {
+/// Without a folder, or in the demo, it remembers nothing.
+fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Path>) -> Result<(MainWindow, Shared), PlatformError> {
     let window = MainWindow::new()?;
-    let rows = Rc::new(VecModel::<AppRow>::default());
-    window.set_rows(ModelRc::from(rows.clone()));
+    let rows = Rc::new(VecModel::<Item>::default());
+    window.set_items(ModelRc::from(rows.clone()));
+    let names = Group::ALL.map(|group| SharedString::from(group.name()));
+    window.set_group_names(ModelRc::new(VecModel::from(names.to_vec())));
 
     let weak = window.as_weak();
     let ask = icons::reader(move |app, size, pixels| {
@@ -306,15 +335,22 @@ fn open(with_icons: bool, tip: usize, from: From) -> Result<(MainWindow, Shared)
     });
 
     window.set_live(!matches!(from, From::Sample));
-    let mut state = State::default();
+    let folder = folder.filter(|_| !matches!(from, From::Sample)).map(std::path::Path::to_owned);
+    let kept = folder.as_deref().map(groups::Kept::load).unwrap_or_default();
+    let folded = Rc::new(RefCell::new(kept.folded));
+    let mut state = State { moved: kept.moved, ..State::default() };
     let mut history = None;
+    let counting = live::Counting::default();
+    window.set_can_count(live::can_start());
     let (first, feed) = match from {
         From::Here((kept, _)) => {
             history = Some(kept.clone());
+            window.set_keep(kept.lock().unwrap().keep() as i32);
+            let counting = counting.clone();
             let first = Arc::new(World { live: Some(book::Live::default()), ..World::default() });
             // Made on its own thread, so that the window never waits for Windows.
             let mut source = None;
-            let look = move || source.get_or_insert_with(|| live::source(kept.clone()))();
+            let look = move || source.get_or_insert_with(|| live::source(kept.clone(), counting.clone()))();
             (first.clone(), Feed::start(first, live::pause, look))
         }
         From::Sample => {
@@ -322,8 +358,8 @@ fn open(with_icons: bool, tip: usize, from: From) -> Result<(MainWindow, Shared)
             (sample::first(), Feed::start(sample::first(), sample::pause, sample::source()))
         }
         #[cfg(feature = "trial")]
-        From::Pretend(vpn) => {
-            let first = Arc::new(live::pretend(vpn));
+        From::Pretend(vpn, counting) => {
+            let first = Arc::new(live::pretend(vpn, counting));
             let again = first.clone();
             (first.clone(), Feed::start(first, sample::pause, move || again.clone()))
         }
@@ -339,13 +375,26 @@ fn open(with_icons: bool, tip: usize, from: From) -> Result<(MainWindow, Shared)
     }
     let choices = Rc::new(RefCell::new(Choices { now: state, ..Choices::default() }));
 
+    let words = {
+        let (weak, counting) = (window.as_weak(), counting.clone());
+        move || {
+            if let Some(window) = weak.upgrade() {
+                window.set_count_note(counting.words().into());
+                window.set_count_on(counting.is_on());
+            }
+        }
+    };
+    window.on_count_words(words.clone());
+
     let weak = window.as_weak();
     let refresh = {
+        let words = words.clone();
         let (choices, conflicts) = (choices.clone(), conflicts.clone());
-        let traffic = traffic.clone();
+        let (traffic, folded) = (traffic.clone(), folded.clone());
         move || {
             let Some(window) = weak.upgrade() else { return };
             let state = choices.borrow().now.clone();
+            words();
             window.set_tip(if window.get_tips() { tips::text(tip) } else { "" }.into());
             #[cfg(feature = "trial")]
             let conflicts = trial::conflicts(&conflicts);
@@ -358,11 +407,50 @@ fn open(with_icons: bool, tip: usize, from: From) -> Result<(MainWindow, Shared)
                 });
             }
             show_vpn(&window, &conflicts.borrow(), &state, &world);
-            fill(&window, &rows, &state, &traffic, &world);
+            fill(&window, &rows, &state, &folded.borrow(), &traffic, &world);
         }
     };
     refresh();
     window.on_refresh(refresh.clone());
+
+    let remember = {
+        let (choices, folded) = (choices.clone(), folded.clone());
+        move || {
+            if let Some(folder) = &folder {
+                let kept = groups::Kept { folded: folded.borrow().clone(), moved: choices.borrow().now.moved.clone() };
+                // If it cannot be saved, it still holds until the window closes.
+                let _ = kept.save(folder);
+            }
+        }
+    };
+    let (again, save) = (refresh.clone(), remember.clone());
+    window.on_fold(move |group| {
+        let Some(&group) = Group::ALL.get(group as usize) else { return };
+        let mut folded = folded.borrow_mut();
+        let _ = folded.insert(group) || !folded.remove(&group);
+        drop(folded);
+        save();
+        again();
+    });
+    let (window2, state, again, save, seen) = (window.as_weak(), choices.clone(), refresh.clone(), remember.clone(), traffic.clone());
+    window.on_move_current(move |group| {
+        let (Some(window), Some(&group)) = (window2.upgrade(), Group::ALL.get(group as usize)) else { return };
+        let world = seen.borrow().world();
+        let Some(app) = usize::try_from(window.get_open()).ok().and_then(|open| world.apps.get(open)) else { return };
+        let mut choices = state.borrow_mut();
+        let mut to = choices.now.clone();
+        if app.group == group {
+            to.moved.remove(&app.key);
+        } else {
+            to.moved.insert(app.key.clone(), group);
+        }
+        if to != choices.now {
+            choices.change(&window, format!("{} is in {} now", app.name, group.name()), to);
+        }
+        drop(choices);
+        save();
+        again();
+    });
 
     let (weak, again) = (window.as_weak(), refresh.clone());
     window.on_problem_answered(move || {
@@ -414,6 +502,16 @@ fn open(with_icons: bool, tip: usize, from: From) -> Result<(MainWindow, Shared)
         }
         drop(state);
         window.set_toast("".into());
+        remember();
+        again();
+    });
+    let (window2, seen, usual, again) = (window.as_weak(), traffic.clone(), history.clone(), refresh.clone());
+    window.on_this_is_normal(move || {
+        let (Some(window), Some(kept)) = (window2.upgrade(), &usual) else { return };
+        let world = seen.borrow().world();
+        if let Some(app) = usize::try_from(window.get_open()).ok().and_then(|open| world.apps.get(open)) {
+            kept.lock().unwrap().accept(&app.key);
+        }
         again();
     });
     let (again, names) = (refresh.clone(), traffic.clone());
@@ -437,6 +535,17 @@ fn open(with_icons: bool, tip: usize, from: From) -> Result<(MainWindow, Shared)
         window.set_open(-1);
         again();
     });
+    window.on_count_data(move |on| {
+        if on { counting.start() } else { counting.stop() }
+        words();
+    });
+    let (window2, keeper) = (window.as_weak(), history.clone());
+    window.on_keep_for(move |days| {
+        let (Some(window), Some(kept)) = (window2.upgrade(), &keeper) else { return };
+        kept.lock().unwrap().set_keep(days as u32);
+        window.set_keep(days);
+        window.invoke_refresh();
+    });
     let window2 = window.as_weak();
     window.on_delete_history(move || {
         let gone = history.as_ref().is_none_or(|kept| kept.lock().unwrap().delete());
@@ -458,12 +567,13 @@ fn open(with_icons: bool, tip: usize, from: From) -> Result<(MainWindow, Shared)
 
 fn fill(
     window: &MainWindow,
-    rows: &VecModel<AppRow>,
+    rows: &VecModel<Item>,
     state: &State,
+    folded: &BTreeSet<Group>,
     traffic: &Shared,
     world: &World,
 ) {
-    let range = window.get_range().clamp(0, 2) as usize;
+    let range = window.get_range().clamp(0, 4) as usize;
     let row = |i: usize| {
         let (app, blocked) = (&world.apps[i], state.blocked.contains(&i));
         let demo = world.live.is_none();
@@ -498,6 +608,10 @@ fn fill(
             }
             .into(),
             hidden: state.hidden.contains(&i),
+            group: world.group(i, state) as i32,
+            what: app.explained.what.as_str().into(),
+            why: app.explained.why.as_str().into(),
+            unusual: app.unusual.as_ref().map_or("", |unusual| &unusual.words).into(),
         }
     };
     let filter = match window.get_filter() {
@@ -525,22 +639,72 @@ fn fill(
         state,
         range,
     );
-    let moving = window.get_lively() && window.global::<Theme>().get_motion();
-    traffic.borrow_mut().show(&shown, state, range, moving);
-    if rows.row_count() == shown.len() && rows.iter().zip(&shown).all(|(r, &i)| r.id == i as i32) {
-        // Same apps: change them in place, which keeps the keyboard focus.
-        for (at, i) in shown.into_iter().enumerate() {
-            let new = row(i);
-            if rows.row_data(at).as_ref() != Some(&new) {
-                rows.set_row_data(at, new);
+    let searching = !window.get_query().trim().is_empty();
+    let entries = world.entries(&shown, searching, folded, state, range);
+    // Only rows that are there: those in folded groups are not drawn.
+    let mut open = Vec::new();
+    let (mut y, mut tops, mut items) = (0.0, Vec::new(), Vec::new());
+    for entry in &entries {
+        let mut item = Item { y, height: entry.height(), app: AppRow { id: -1, ..AppRow::default() }, ..Item::default() };
+        match entry {
+            Entry::News(lines) => {
+                item.title = if range == 1 { "New today" } else { "New this week" }.into();
+                item.note = lines.join("\n").into();
+            }
+            Entry::Heading { group, apps, folded } => {
+                item.kind = 1;
+                item.group = *group as i32;
+                item.title = group.name().into();
+                item.folded = *folded;
+                item.look = *group == Group::Unsure;
+                let count = if *apps == 1 { "1 app".into() } else { format!("{apps} apps") };
+                item.note = if item.look { format!("{count}, worth a look") } else { count }.into();
+            }
+            Entry::App(app) => {
+                item.kind = 2;
+                item.app = row(*app);
+                open.push(*app);
+                tops.push(y);
             }
         }
-    } else {
-        rows.set_vec(shown.into_iter().map(row).collect::<Vec<_>>());
+        y += item.height;
+        items.push(item);
     }
+    let moving = window.get_lively() && window.global::<Theme>().get_motion();
+    traffic.borrow_mut().show(&open, state, range, moving);
+    traffic.borrow_mut().place(tops);
+    let same = |old: &Item, new: &Item| (old.kind, old.group, old.app.id) == (new.kind, new.group, new.app.id);
+    // Only what came or went is made anew. The rest changes in place, which keeps the
+    // keyboard focus, also when a group is folded.
+    let old: Vec<_> = rows.iter().collect();
+    let alike = |(old, new): &(&Item, &Item)| same(old, new);
+    let head = old.iter().zip(&items).take_while(alike).count();
+    let tail = old[head..].iter().rev().zip(items[head..].iter().rev()).take_while(alike).count();
+    (head..old.len() - tail).rev().for_each(|at| _ = rows.remove(at));
+    let new = head..items.len() - tail;
+    for (at, item) in items.into_iter().enumerate() {
+        if new.contains(&at) {
+            rows.insert(at, item);
+        } else if rows.row_data(at).as_ref() != Some(&item) {
+            rows.set_row_data(at, item);
+        }
+    }
+    window.set_list_height(y);
     window.set_headline(world.headline(range, state).into());
 
-    window.set_whole_pc(world.live.as_ref().map_or("", |live| &live.total).into());
+    let line = match (&world.live, world.mostly(state)) {
+        (Some(live), _) if range > 0 && live.data[range - 1] => "Data counted by Alefwall. Gaps weren't recorded".into(),
+        (Some(_), _) if range > 2 => "Connections each app opened. Gaps weren't recorded".into(),
+        (Some(_), _) if range > 0 => "How long each app was online".into(),
+        (Some(live), _) if live.total.is_empty() => "Looking at your PC".into(),
+        (Some(live), Some(mostly)) => format!("{mostly}. Whole PC: {}", live.total),
+        (Some(live), None) => format!("Whole PC: {}", live.total),
+        (None, Some(mostly)) if range == 0 => mostly,
+        _ => String::new(),
+    };
+    window.set_subline(line.into());
+    window.set_measure(world.measure(range).into());
+    window.set_counting_now(world.live.as_ref().is_some_and(|live| live.counting));
 
     if let Some(open) = usize::try_from(window.get_open()).ok().filter(|&i| i < world.apps.len()) {
         window.set_current(row(open));
@@ -552,6 +716,10 @@ fn fill(
             address: place.address.as_str().into(),
         };
         let places: Vec<_> = world.apps[open].places.iter().map(place).collect();
+        let days = world.apps[open].unusual.as_ref().map(|unusual| unusual.days.clone()).unwrap_or_default();
+        if !window.get_days().iter().eq(days.iter().copied()) {
+            window.set_days(ModelRc::new(VecModel::from(days)));
+        }
         // The same ones are left as they are, or the panel would be made anew each second.
         if !window.get_places().iter().eq(places.iter().cloned()) {
             window.set_places(ModelRc::new(VecModel::from(places)));

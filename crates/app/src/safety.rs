@@ -78,7 +78,7 @@ impl Settings {
             settings.tips = tips.strip_prefix("tips=")?.parse().ok()?;
             settings.tip = lines.next()?.strip_prefix("tip=")?.parse().ok()?;
         }
-        ((0..=2).contains(&settings.range) && lines.next().is_none()).then_some(settings)
+        ((0..=4).contains(&settings.range) && lines.next().is_none()).then_some(settings)
     }
 
     /// The saved settings, or the defaults and whether a damaged file was set aside.

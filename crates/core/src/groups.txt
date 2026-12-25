@@ -1,0 +1,70 @@
+google|chrome|browsing
+google|*|work
+mozilla|firefox|browsing
+mozilla|thunderbird|work
+microsoft|msedge|browsing
+microsoft|msedgewebview2|browsing
+microsoft|teams|chat
+microsoft|ms-teams|chat
+microsoft|skype|chat
+microsoft|gamingservices|games
+microsoft|xboxpcapp|games
+microsoft|minecraft|games
+microsoft|minecraftlauncher|games
+microsoft|msmpeng|security
+microsoft|nissrv|security
+microsoft|mpdefendercoreservice|security
+microsoft|onedrive|work
+microsoft|filecoauth|work
+microsoft|outlook|work
+microsoft|olk|work
+microsoft|winword|work
+microsoft|excel|work
+microsoft|powerpnt|work
+microsoft|onenote|work
+microsoft|code|work
+microsoft|devenv|work
+microsoft windows|*|windows
+brave software|*|browsing
+opera|*|browsing
+vivaldi|*|browsing
+duckduckgo|*|browsing
+valve|*|games
+riot games|*|games
+epic games|*|games
+blizzard entertainment|*|games
+electronic arts|*|games
+ubisoft|*|games
+rockstar games|*|games
+gog|*|games
+roblox|*|games
+mojang|*|games
+spotify|*|media
+netflix|*|media
+videolan|*|media
+plex|*|media
+apple|itunes|media
+apple|applemusic|media
+apple|appletv|media
+apple|*|work
+discord|*|chat
+slack|*|chat
+zoom|*|chat
+telegram|*|chat
+signal|*|chat
+whatsapp|*|chat
+teamspeak|*|chat
+dropbox|*|work
+notion|*|work
+adobe|*|work
+github|*|work
+obsidian|*|work
+anthropic|*|work
+openai|*|work
+mullvad|*|security
+proton|protonvpn|security
+proton|*|work
+malwarebytes|*|security
+bitwarden|*|security
+agilebits|*|security
+wireguard|*|security

@@ -3,14 +3,19 @@
 //! NEVER change these values once a version that creates WFP objects has been
 //! used: the emergency reset finds Alefwall's objects only by the provider key.
 
+pub mod companies;
 pub mod conflicts;
 pub mod counting;
 pub mod diary;
+pub mod explain;
+pub mod groups;
 pub mod history;
 pub mod notices;
 pub mod ports;
 pub mod signature;
+pub mod usual;
 pub mod verified;
+pub mod years;
 
 /// Key of Alefwall's WFP provider. Everything Alefwall creates must carry it.
 pub const PROVIDER_KEY: u128 = 0x9a429356_2049_4d34_abe2_25b73854998c;

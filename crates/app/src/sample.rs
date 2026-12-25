@@ -7,6 +7,8 @@ use std::{
 
 use alefwall_core::{
     conflicts::Conflict,
+    explain::{Facts, explain},
+    groups,
     history::History,
     ports,
     verified::Signature,
@@ -118,19 +120,42 @@ fn world(kb: &[f64]) -> World {
             // From the range kept for examples.
             address: format!("203.0.113.{} (sample)", 10 + app.name.len() + i),
         };
+        // As on this PC, the part before the first bracket names the file.
+        let group = groups::group(&signature, app.file.split(" (").next().unwrap_or(app.file));
+        let ports: Vec<_> = app.places.iter().map(|place| place.3).collect();
+        let (most, least) = (kb * 950.0, kb * 50.0);
+        let (down, up) = if app.incoming { (most, least) } else { (kb * 500.0, kb * 500.0) };
+        let explained = explain(&Facts {
+            group,
+            signature: &signature,
+            services: false,
+            lost: false,
+            left_alone: false,
+            vpn: (app.name == "Mullvad VPN").then_some(true),
+            ports: &ports,
+            nearby: &[],
+            minutes: 60,
+            down: Some(down),
+            up: Some(up),
+        });
         book::App {
+            key: app.name.into(),
             name: app.name.into(),
+            group,
+            explained,
+            rate: Some((down, up)),
+            unusual: None,
             icon: app.name.into(),
             maker: app.maker.into(),
             doing: app.doing.into(),
             to: app.to.into(),
             land: app.land.into(),
-            amount: [amount(kb, 0), amount(app.use_kb[1], 1), amount(app.use_kb[2], 2)],
-            shown_in: [true; 3],
+            amount: [amount(kb, 0), amount(app.use_kb[1], 1), amount(app.use_kb[2], 2), amount(app.use_kb[2] * 4.1, 3), amount(app.use_kb[2] * 37.0, 4)],
+            shown_in: [true; 5],
             power: power(kb),
             stirs: true,
             incoming: app.incoming,
-            levels: [levels(app, 1), levels(app, 2)],
+            levels: [levels(app, 1), levels(app, 2), levels(app, 3), levels(app, 4)],
             hour: hour(app),
             file: app.file.into(),
             signature,
@@ -140,7 +165,7 @@ fn world(kb: &[f64]) -> World {
         }
     };
     let apps: Vec<_> = apps().iter().zip(kb).map(app).collect();
-    World { order: (0..apps.len()).collect(), apps, live: None }
+    World { order: (0..apps.len()).collect(), apps, ..World::default() }
 }
 
 /// The unknown program is blocked from the start.
@@ -170,16 +195,16 @@ pub const CONFLICTS: [Conflict; 4] = [
     Conflict::MullvadBlocking,
 ];
 
-/// Made-up history from 0 to 1, oldest first: 24 hours or 7 days.
+/// Made-up history from 0 to 1, oldest first: 24 hours, 7 days, 30 days or 53 weeks.
 fn levels(app: &App, range: usize) -> Vec<f32> {
     let id = app.name.len() as f32 * 3.7 + f32::from(app.name.as_bytes()[0]);
-    let weight = (app.use_kb[range] / BUSIEST[range]).min(1.0).powf(0.35) as f32;
+    let weight = (app.use_kb[range.min(2)] / BUSIEST[range.min(2)]).min(1.0).powf(0.35) as f32;
     let level = |i: i32| {
         let t = i as f32 * 1.9;
         let wave = 0.55 + 0.28 * (t * 0.32 + id).sin() + 0.14 * (t * 0.85 + id * 2.0).sin();
         weight * wave.clamp(0.08, 1.0)
     };
-    (0..[24, 24, 7][range]).map(level).collect()
+    (0..[24, 24, 7, 30, 53][range]).map(level).collect()
 }
 
 /// How much is going on right now, from 0 to 1. The power keeps small apps visible.
@@ -237,6 +262,30 @@ mod tests {
     }
 
     #[test]
+    fn groups_fold_move_and_open_for_a_search() {
+        use crate::book::Entry::{self, *};
+        use alefwall_core::groups::Group;
+        let world = first();
+        let entries = |query: &str, folded: &[Group], state: &State| {
+            let shown = world.shown(query, crate::book::Filter::All, false, state, 0);
+            world.entries(&shown, !query.is_empty(), &folded.iter().copied().collect(), state, 0)
+        };
+        let heading = |group, apps, folded| Heading { group, apps, folded };
+        let all = entries("", &[], &state());
+        assert_eq!(all[..6], [heading(Group::Unsure, 1, false), App(HELPER), heading(Group::Games, 2, false), App(0), App(2), heading(Group::Browsing, 1, false)]);
+        assert_eq!(all.iter().filter(|entry| matches!(entry, Heading { .. })).count(), 7, "only groups with apps");
+        let folded = entries("", &[Group::Games], &state());
+        assert_eq!(folded[2..4], [heading(Group::Games, 2, true), heading(Group::Browsing, 1, false)]);
+        assert_eq!(entries("steam", &[Group::Games], &state()), [heading(Group::Games, 1, false), App(0)]);
+        let mut moved = state();
+        moved.moved.insert("Steam".into(), Group::Chat);
+        assert_eq!(world.group(0, &moved), Group::Chat);
+        assert_eq!(entries("steam", &[], &moved)[0], heading(Group::Chat, 1, false));
+        assert_eq!(world.mostly(&state()).as_deref(), Some("Most of it is games right now"));
+        assert!(all.iter().map(Entry::height).sum::<f32>() > 800.0);
+    }
+
+    #[test]
     fn filters_and_search() {
         use crate::book::Filter::*;
         let world = first();
@@ -253,7 +302,7 @@ mod tests {
         );
         assert_eq!(shown(" MULL ", All, true, &none), [MULLVAD]);
         assert_eq!(shown("", All, false, &some).len(), 6);
-        assert_eq!(shown("", Hidden, true, &some), [0, HELPER]);
+        assert_eq!(shown("", Hidden, true, &some), [HELPER, 0]);
         assert_eq!(shown("", Blocked, true, &some), [HELPER]);
         assert!(shown("nothing", All, false, &none).is_empty());
         // A verified app that is blocked is never hidden with the verified ones.

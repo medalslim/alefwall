@@ -1,9 +1,13 @@
 //! What the window shows: the apps, and what the person chose. The numbers come from
 //! `live.rs`, or from `sample.rs` when the made-up demo is asked for.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use alefwall_core::verified::{Facts, Signature, is_verified};
+use alefwall_core::{
+    explain::Explanation,
+    groups::{self, Group},
+    verified::{Facts, Signature, is_verified},
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
@@ -17,23 +21,32 @@ pub struct Place {
 /// One app, in words ready to show. Its position in the list never changes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct App {
+    /// Names it for good, also in files.
+    pub key: String,
     pub name: String,
+    /// By what it is for, unless the person moved it.
+    pub group: Group,
+    pub explained: Explanation,
+    /// Bytes received and sent each second, once they are counted.
+    pub rate: Option<(f64, f64)>,
+    pub unusual: Option<Unusual>,
     /// The program file to take the icon from, or a name that `icons.rs` knows.
     pub icon: String,
     pub maker: String,
     pub doing: String,
     pub to: String,
     pub land: String,
-    /// Now, today, this week.
-    pub amount: [String; 3],
-    pub shown_in: [bool; 3],
+    /// Now, today, this week, this month, this year.
+    pub amount: [String; 5],
+    pub shown_in: [bool; 5],
     /// How full the tube is, from 0 to 1.
     pub power: f32,
     /// The light in the tube moves.
     pub stirs: bool,
     pub incoming: bool,
-    /// Lines for today, this week and the last hour, from 0 to 1.
-    pub levels: [Vec<f32>; 2],
+    /// Lines for each time but now, from 0 to 1, or -1 where nothing was recorded, and one
+    /// for the last hour.
+    pub levels: [Vec<f32>; 4],
     pub hour: Vec<f32>,
     pub file: String,
     pub signature: Signature,
@@ -41,6 +54,13 @@ pub struct App {
     /// How it uses the VPN, if that does not depend on what is blocked.
     pub vpn: Option<String>,
     pub places: Vec<Place>,
+}
+
+/// It sends much more today than it usually does. In words, and a week of days from 0 to 1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unusual {
+    pub words: String,
+    pub days: Vec<f32>,
 }
 
 impl App {
@@ -79,6 +99,10 @@ pub struct Live {
     /// Whether anything stops or goes, for the whole PC.
     pub total: String,
     pub online: usize,
+    /// Bytes are being counted.
+    pub counting: bool,
+    /// Amounts are shown for today, this week, this month and this year.
+    pub data: [bool; 4],
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -86,6 +110,10 @@ pub struct World {
     pub apps: Vec<App>,
     /// The order of the list.
     pub order: Vec<usize>,
+    /// Apps that were online for the first time today, and this week.
+    pub new: [Vec<usize>; 2],
+    /// Apps that reached a company's network for the first time, and which, likewise.
+    pub reached: [Vec<(usize, String)>; 2],
     /// None in the demo.
     pub live: Option<Live>,
 }
@@ -96,6 +124,38 @@ pub struct State {
     /// Only ever filled in the demo: Alefwall cannot block anything yet.
     pub blocked: BTreeSet<usize>,
     pub hidden: BTreeSet<usize>,
+    /// Apps that the person put in another group.
+    pub moved: BTreeMap<String, Group>,
+}
+
+/// One thing in the list, from the top.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry {
+    /// What is new, in short lines.
+    News(Vec<String>),
+    Heading { group: Group, apps: usize, folded: bool },
+    App(usize),
+}
+
+impl Entry {
+    pub fn height(&self) -> f32 {
+        match self {
+            Self::News(lines) => 46.0 + 20.0 * lines.len() as f32,
+            Self::Heading { .. } => 40.0,
+            Self::App(_) => 70.0,
+        }
+    }
+}
+
+/// Names in one short line.
+fn some(names: &[&str]) -> String {
+    match names {
+        [one] => one.to_string(),
+        [one, two] => format!("{one} and {two}"),
+        [one, two, three] => format!("{one}, {two} and {three}"),
+        [one, two, more @ ..] => format!("{one}, {two} and {} more", more.len()),
+        [] => String::new(),
+    }
 }
 
 /// Which apps the list leaves out, chosen by the person.
@@ -123,7 +183,65 @@ impl World {
             };
             kept && app.shown_in[range] && app.name.to_lowercase().contains(&query)
         };
-        self.order.iter().copied().filter(wanted).collect()
+        let mut shown: Vec<_> = self.order.iter().copied().filter(wanted).collect();
+        shown.sort_by_key(|&i| self.group(i, state));
+        shown
+    }
+
+    pub fn group(&self, app: usize, state: &State) -> Group {
+        let app = &self.apps[app];
+        state.moved.get(&app.key).copied().unwrap_or(app.group)
+    }
+
+    /// The list with its headings. A search opens every group, so that it always finds.
+    pub fn entries(&self, shown: &[usize], searching: bool, folded: &BTreeSet<Group>, state: &State, range: usize) -> Vec<Entry> {
+        let news = if searching { Vec::new() } else { self.news(state, range) };
+        let mut entries = if news.is_empty() { Vec::new() } else { vec![Entry::News(news)] };
+        for apps in shown.chunk_by(|&a, &b| self.group(a, state) == self.group(b, state)) {
+            let group = self.group(apps[0], state);
+            let folded = !searching && folded.contains(&group);
+            entries.push(Entry::Heading { group, apps: apps.len(), folded });
+            entries.extend(apps.iter().filter(|_| !folded).map(|&app| Entry::App(app)));
+        }
+        entries
+    }
+
+    /// What is new today or this week, one line for each kind. Nothing if nothing is.
+    pub fn news(&self, state: &State, range: usize) -> Vec<String> {
+        if !(1..=2).contains(&range) {
+            return Vec::new();
+        }
+        let name = |app: &usize| (!state.hidden.contains(app)).then(|| self.apps[*app].name.as_str());
+        let reached: Vec<_> = self.reached[range - 1].iter().filter_map(|(app, company)| Some(format!("{} ({company})", name(app)?))).collect();
+        let line = |words: &str, apps: Vec<&str>| (!apps.is_empty()).then(|| format!("{words}: {}", some(&apps)));
+        let unusual = (0..self.apps.len()).filter(|&app| self.apps[app].unusual.is_some());
+        [
+            line("First time online", self.new[range - 1].iter().filter_map(name).collect()),
+            line("Reached a new company", reached.iter().map(String::as_str).collect()),
+            line("Sending more than usual today", unusual.filter_map(|app| name(&app)).collect()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// "Most of it is games right now", if that is measured and clear.
+    pub fn mostly(&self, state: &State) -> Option<String> {
+        let rates = self.apps.iter().enumerate().filter(|(i, _)| !state.blocked.contains(i));
+        let amounts = rates.filter_map(|(i, app)| app.rate.map(|(down, up)| (self.group(i, state), down + up)));
+        let words = groups::leader(amounts)?.in_words()?;
+        Some(format!("Most of it is {words} right now"))
+    }
+
+    /// What the numbers on the right are.
+    pub fn measure(&self, range: usize) -> &'static str {
+        match (&self.live, range) {
+            (None, _) => "",
+            (Some(live), 0) => if live.counting { "Speed" } else { "Connections" },
+            (Some(live), _) if live.data[range - 1] => "Data",
+            (_, 1 | 2) => "Time",
+            _ => "Connections",
+        }
     }
 
     pub fn headline(&self, range: usize, state: &State) -> String {
@@ -137,14 +255,14 @@ impl World {
                 1 => "1 app".into(),
                 more => format!("{more} apps"),
             };
-            return format!("{apps} online{}", ["", " today", " this week"][range]);
+            return format!("{apps} online{}", ["", " today", " this week", " this month", " this year"][range]);
         }
         let blocked = state.blocked.len();
         let active = self.apps.len() - blocked;
         match range {
             0 => format!("{active} apps online, {blocked} blocked"),
             1 => format!("{active} apps busy, {blocked} blocked today"),
-            _ => format!("{active} apps busy, {blocked} blocked this week"),
+            _ => format!("{active} apps busy, {blocked} blocked {}", ["this week", "this month", "this year"][range - 2]),
         }
     }
 

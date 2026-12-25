@@ -146,7 +146,8 @@ impl Mover {
             // Real time, so a late frame shows the light where it should be by then. After
             // a long stop it goes on from where it was.
             let passed = self.last.map_or(0.0, |last| shown.saturating_duration_since(last).as_secs_f64());
-            self.idle = !traffic.pass(passed.min(0.15), if front { 2 } else { 3 }, crate::in_view(&window));
+            let view = crate::in_view(&window, &traffic);
+            self.idle = !traffic.pass(passed.min(0.15), if front { 2 } else { 3 }, view);
             #[cfg(feature = "trial")]
             if !self.idle {
                 crate::trial::stepped(self.due, self.frame, self.pace.rate == Rate::Full);
@@ -206,7 +207,11 @@ pub fn start(window: &MainWindow, traffic: Shared) -> Timer {
         } else if !go {
             m.timer.stop();
         }
-        let news = seen && m.traffic.borrow_mut().news(crate::in_view(window));
+        let news = seen && {
+            let mut traffic = m.traffic.borrow_mut();
+            let view = crate::in_view(window, &traffic);
+            traffic.news(view)
+        };
         drop(m);
         if news {
             window.invoke_refresh();

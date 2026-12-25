@@ -192,7 +192,7 @@ fn person(window: HWND, scale: f32) {
     while Instant::now() < end {
         // SAFETY: Windows writes the size there.
         let _ = unsafe { GetClientRect(window, &mut area) };
-        let (x, y) = (area.right - (64.0 * scale) as i32, (199.0 * scale) as i32);
+        let (x, y) = (area.right - (64.0 * scale) as i32, (257.0 * scale) as i32);
         let up = turn % 80 < 40;
         match act.as_str() {
             "scroll" => {

@@ -1,0 +1,41 @@
+# Counting data per app
+
+Windows tells only administrators how much each program sends. The window never runs as
+administrator, so a small helper, `alefwall-counter.exe`, does this one thing.
+
+**Not used for real yet.** It has only been tested with made-up events.
+
+- It reads the sizes in Windows' own network events. Those also carry addresses, which it uses
+  only to leave out traffic that stays on this PC, and never passes on. Contents are not in them.
+- It writes one message each second into a pipe that the window made. It reads nothing from it,
+  so nobody can tell it to do anything. The pipe closing is what stops it.
+- It opens no connection, writes no file, starts no program, and gives up every right it does
+  not need. `crates/counter/tests/only_counts.rs` checks the finished program for that.
+- Both sides check that the other is the very process they expect. The pipe exists once, takes
+  one client, is open only to this person and administrators, and not from other PCs.
+- It ends when the window closes or crashes, and ends its counting session. One left over after
+  the helper was ended by force is found by its exact name, `Alefwall data counter`, and ended
+  the next time counting is turned on. Until then, or until Windows restarts, it stays: it has at
+  most 2 MB of buffers, and nobody reads it. The window can't see it, because Windows shows these
+  sessions only to administrators.
+- If somebody else ends the session, the helper ends too, so that time is "not recorded" and
+  never zero.
+
+## Where it may start from
+
+A program that is started as administrator must not lie where ordinary programs can swap it.
+"Count data per app" therefore works only if the window and the helper lie in a folder under
+Program Files that this person's programs can't write to (`crates/app/src/live/data.rs`). In any
+other folder it can't be started from the window at all.
+
+## With a VPN
+
+What the VPN's own program sends holds what the other apps sent through it. It is left out, as
+is what Windows itself sends while the VPN is on, so nothing is counted twice. Whether Windows
+reports a tunnel as expected here has to be checked in the first real run.
+
+## Tests
+
+`cargo test -p alefwall-counter --features trial --target-dir target/counter-trial`. With that
+feature the helper has made-up numbers and no code to start a trace with, so tests never need
+administrator rights.

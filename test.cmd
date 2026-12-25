@@ -9,6 +9,7 @@ where cargo >nul 2>&1 || goto failed
 echo Testing Alefwall and the emergency reset...
 set "STEP=testing"
 cargo test --release --locked || goto failed
+cargo test --release --locked -p alefwall-counter --features trial --target-dir target\counter-trial || goto failed
 
 echo.
 echo SUCCESS: all tests passed.

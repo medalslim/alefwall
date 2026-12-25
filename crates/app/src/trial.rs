@@ -11,7 +11,7 @@
 
 use std::{cell::RefCell, env, fs, path::PathBuf, rc::Rc, time::Duration};
 
-use slint::{BackendSelector, ComponentHandle, PhysicalSize, PlatformError, Timer};
+use slint::{BackendSelector, ComponentHandle, Model, PhysicalSize, PlatformError, Timer};
 use windows::Win32::{
     Foundation::HANDLE,
     System::{
@@ -65,8 +65,9 @@ pub fn run() -> Result<(), PlatformError> {
 fn from() -> From {
     match env::var("ALEFWALL_TRIAL_LIVE").as_deref() {
         Ok("here") => From::Here(crate::live::history(&folder())),
-        Ok("off") => From::Pretend(crate::book::Vpn::Off),
-        Ok(_) => From::Pretend(crate::book::Vpn::On),
+        Ok("off") => From::Pretend(crate::book::Vpn::Off, false),
+        Ok("counting") => From::Pretend(crate::book::Vpn::On, true),
+        Ok(_) => From::Pretend(crate::book::Vpn::On, false),
         Err(_) => From::Sample,
     }
 }
@@ -79,7 +80,7 @@ fn look() -> Result<(), PlatformError> {
     use alefwall_core::verified::Signature;
     let start = std::time::Instant::now();
     let (history, _) = crate::live::history(&folder());
-    let mut source = crate::live::source(history.clone());
+    let mut source = crate::live::source(history.clone(), Default::default());
     let (mut times, mut log) = (Vec::new(), format!("ready after {} ms\n", start.elapsed().as_millis()));
     for turn in 0..25 {
         let start = std::time::Instant::now();
@@ -244,19 +245,29 @@ fn folder() -> PathBuf {
 #[cfg(feature = "software")]
 type Screen = (&'static str, fn(&MainWindow));
 #[cfg(feature = "software")]
-const SCREENS: [Screen; 18] = [
+const SCREENS: [Screen; 22] = [
     ("activity", |w| {
         w.set_tech(false);
         w.set_range(0);
     }),
     ("week", |w| w.set_range(2)),
+    ("month", |w| w.set_range(3)),
+    ("year", |w| w.set_range(4)),
     ("today", |w| w.set_range(1)),
     ("details", |w| {
         w.set_range(0);
         w.set_open(1);
     }),
     ("technical", |w| w.set_tech(true)),
+    ("group", |w| {
+        w.set_tech(false);
+        // In the made-up real window, the app that sends more than usual.
+        let unusual = w.get_items().iter().find(|item| item.app.unusual != "");
+        w.set_open(unusual.map_or(1, |item| item.app.id));
+        w.set_moving_app(true);
+    }),
     ("verified", |w| {
+        w.set_moving_app(false);
         w.set_open(-1);
         w.set_hide_verified(true);
     }),
@@ -267,7 +278,14 @@ const SCREENS: [Screen; 18] = [
         w.set_view(1);
     }),
     ("settings", |w| w.set_view(2)),
+    ("settings-asking", |w| {
+        w.set_can_count(true);
+        w.set_shorter(8);
+        w.set_count_sure(true);
+    }),
     ("conflict", |w| {
+        w.set_shorter(0);
+        w.set_count_sure(false);
         w.set_view(0);
         let mut all = Conflicts::default();
         all.update(&crate::sample::CONFLICTS);
@@ -326,7 +344,7 @@ fn shots() -> Result<(), PlatformError> {
         .map(|w| w.parse::<f32>().expect("width"))
         .flat_map(|width| SCREENS.into_iter().map(move |screen| (width, screen)))
         .collect();
-    let (window, traffic) = open(true, 10, from())?;
+    let (window, traffic) = open(true, 10, from(), None)?;
     // Blocked is blocked at once: no time passes between these pictures.
     window.global::<crate::Theme>().set_motion(false);
     let event = slint::platform::WindowEvent::ScaleFactorChanged {
@@ -383,8 +401,8 @@ fn shoot(
 /// everything is slower after a pause.
 #[cfg(feature = "software")]
 fn bench() -> Result<(), PlatformError> {
-    use slint::platform::software_renderer::RepaintBufferType::ReusedBuffer;
-    let (window, traffic) = open(true, 10, from())?;
+    use slint::platform::software_renderer::RepaintBufferType::{NewBuffer, ReusedBuffer};
+    let (window, traffic) = open(true, 10, from(), None)?;
     window.show()?;
     let surface = headless::SCREEN.take().expect("screen");
     let mut screen = vec![slint::Rgb8Pixel::default(); 1200 * 760];
@@ -395,7 +413,8 @@ fn bench() -> Result<(), PlatformError> {
             std::thread::sleep(Duration::from_millis(20));
             let start = std::time::Instant::now();
             if moves {
-                traffic.borrow_mut().pass(0.02, 2, crate::in_view(&window));
+                let view = crate::in_view(&window, &traffic.borrow());
+                traffic.borrow_mut().pass(0.02, 2, view);
             }
             step.push(start.elapsed().as_micros());
             surface.request_redraw();
@@ -408,6 +427,48 @@ fn bench() -> Result<(), PlatformError> {
         (step.sort(), draw.sort());
         log += &format!("{name}: {} us, {} of them before drawing\n", draw[40], step[40]);
     }
+    // The whole window anew: a click that opens or closes the details, at three scalings.
+    for scale in [1.0f32, 1.5, 2.0] {
+        let event = slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale };
+        let _ = window.window().dispatch_event_with_result(event);
+        let (w, h) = ((1200.0 * scale) as usize, (760.0 * scale) as usize);
+        surface.set_size(PhysicalSize::new(w as u32, h as u32));
+        let mut screen = vec![slint::Rgb8Pixel::default(); w * h];
+        let (mut words, mut draw, mut glass) = (Vec::new(), Vec::new(), Vec::new());
+        for turn in 0..40 {
+            std::thread::sleep(Duration::from_millis(20));
+            crate::GLASS_TIME.set(0);
+            let start = std::time::Instant::now();
+            window.set_open(if turn % 2 == 0 { 1 } else { -1 });
+            window.invoke_refresh();
+            words.push(start.elapsed().as_micros());
+            surface.request_redraw();
+            surface.draw_if_needed(|r| {
+                r.set_repaint_buffer_type(ReusedBuffer);
+                r.render(&mut screen, w);
+            });
+            draw.push(start.elapsed().as_micros());
+            glass.push(crate::GLASS_TIME.get());
+        }
+        // Pixels alone: everything again, with every picture already made.
+        let mut plain = Vec::new();
+        for open in [-1, 1] {
+            window.set_open(open);
+            window.invoke_refresh();
+            for _ in 0..12 {
+                surface.request_redraw();
+                let start = std::time::Instant::now();
+                surface.draw_if_needed(|r| {
+                    r.set_repaint_buffer_type(NewBuffer);
+                    r.render(&mut screen, w);
+                });
+                plain.push(start.elapsed().as_micros());
+            }
+        }
+        log += &format!("all pixels at {scale}: list {} us, with details {} us\n", plain[8], plain[20]);
+        [&mut words, &mut draw, &mut glass].into_iter().for_each(|times| times.sort());
+        log += &format!("details at {scale}: {} us, words {} us, backdrop and edges {} us; slowest {} us\n", draw[20], words[20], glass[20], draw[39]);
+    }
     fs::write(folder().join("bench.txt"), log).unwrap();
     Ok(())
 }
@@ -416,7 +477,7 @@ fn bench() -> Result<(), PlatformError> {
 /// Uses the app with Tab, Enter, the arrow keys and Escape alone.
 fn keys() -> Result<(), PlatformError> {
     use slint::{SharedString, platform::Key, platform::WindowEvent};
-    let (window, _) = open(true, 10, from())?;
+    let (window, _) = open(true, 10, from(), None)?;
     window.show()?;
     let weak = window.as_weak();
     Timer::single_shot(Duration::from_millis(500), move || {
@@ -439,7 +500,7 @@ fn keys() -> Result<(), PlatformError> {
         let enter = || press(Key::Return.into());
         let mut log = String::new();
         // Order: Activity, Privacy, Settings, search, All, Blocked, Hidden, Hide verified,
-        // Now, Today, This week, first app, its switch, second app, its switch, and so on.
+        // Now, Today, This week, first heading, first app, its switch, and so on.
         tab();
         tab();
         enter();
@@ -463,8 +524,16 @@ fn keys() -> Result<(), PlatformError> {
         tab();
         press(" ".into());
         log += &format!("Space on Today: range {} (want 1)\n", window.get_range());
+        // Past the three longer times.
+        (0..3).for_each(|_| tab());
+        // Now on the first heading. Folding keeps the keyboard there.
         tab();
-        tab();
+        let items = || window.get_items().row_count();
+        let before = items();
+        press(" ".into());
+        let folded = items();
+        press(" ".into());
+        log += &format!("Space on a heading, twice: {before}, {folded}, {} (want fewer, then the same)\n", items());
         press(Key::DownArrow.into());
         let weak = window.as_weak();
         Timer::single_shot(Duration::from_millis(300), move || {
@@ -474,7 +543,7 @@ fn keys() -> Result<(), PlatformError> {
                 .window()
                 .dispatch_event_with_result(WindowEvent::KeyPressed { text })
                 .expect("key");
-            log += &format!("Down, Enter: opened app {} (want 1)\n", window.get_open());
+            log += &format!("Down, Enter: opened app {} (want 4 in the demo)\n", window.get_open());
             // The question about the VPN: Escape and Enter both keep it on.
             window.set_open(-1);
             for (name, key) in [("Escape", Key::Escape), ("Enter", Key::Return)] {
@@ -502,11 +571,11 @@ fn keys() -> Result<(), PlatformError> {
 #[cfg(feature = "software")]
 fn long() -> Result<(), PlatformError> {
     use slint::{SharedString, platform::Key, platform::WindowEvent};
-    let (window, _) = open(false, 10, from())?;
+    let (window, _) = open(false, 10, from(), None)?;
     window.show()?;
     window.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
     let tabs = |n: usize| vec![Key::Tab; n];
-    let mut keys = tabs(12);
+    let mut keys = tabs(14);
     keys.extend(vec![Key::DownArrow; 40]);
     keys.push(Key::Return);
     // Each app has two stops: the row and its switch.
@@ -530,8 +599,8 @@ fn long() -> Result<(), PlatformError> {
         window.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         window.window().dispatch_event(WindowEvent::KeyReleased { text });
         if key == Key::Return {
-            let (open, first) = (window.get_open(), window.get_first_row());
-            log += &format!("opened app {open} with row {first} at the top\n");
+            let (open, first) = (window.get_open(), -window.get_scrolled());
+            log += &format!("opened app {open} with the list at {first} (want 50, 170, 36)\n");
         }
     });
     slint::run_event_loop()
@@ -577,7 +646,8 @@ fn moves(window: MainWindow, traffic: crate::Shared, scale: f32, step: usize) {
     }
     let seconds = [0.07, 0.13, 0.2, 1.0][step % 4];
     Timer::single_shot(Duration::from_secs_f32(seconds), move || {
-        traffic.borrow_mut().pass(seconds.into(), 3, crate::in_view(&window));
+        let view = crate::in_view(&window, &traffic.borrow());
+        traffic.borrow_mut().pass(seconds.into(), 3, view);
         picture(&window, &name);
         moves(window, traffic, scale, step + 1);
     });
@@ -608,7 +678,7 @@ fn next(cycle: usize, count: usize, log: Rc<RefCell<String>>) {
         slint::quit_event_loop().unwrap();
         return;
     }
-    let (window, _) = open(true, 10, from()).expect("window");
+    let (window, _) = open(true, 10, from(), None).expect("window");
     window.show().expect("show");
     type Step = fn(&MainWindow);
     const STEPS: [Step; 9] = [

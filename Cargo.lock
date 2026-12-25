@@ -160,6 +160,7 @@ name = "alefwall"
 version = "0.1.0"
 dependencies = [
  "alefwall-core",
+ "alefwall-counter",
  "embed-resource",
  "raw-window-handle",
  "slint",
@@ -171,6 +172,14 @@ dependencies = [
 name = "alefwall-core"
 version = "0.1.0"
 dependencies = [
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "alefwall-counter"
+version = "0.1.0"
+dependencies = [
+ "alefwall-core",
  "windows 0.101.0",
 ]
 

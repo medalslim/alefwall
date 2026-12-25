@@ -64,6 +64,11 @@ impl Rounded {
 
     /// How white a glass panel is at one point: its fill and its thin bright edge.
     fn glass(&self, px: f32, py: f32, s: f32) -> f32 {
+        self.glass_lit(px, py, s, self.w)
+    }
+
+    /// The same, with its edge lit as if it were `wide`.
+    fn glass_lit(&self, px: f32, py: f32, s: f32, wide: f32) -> f32 {
         let d = self.edge(px, py) * s;
         let inside = (0.5 - d).clamp(0.0, 1.0);
         if inside == 0.0 {
@@ -75,8 +80,8 @@ impl Rounded {
             return fill;
         }
         let (dx, dy) = (0.342, 0.940);
-        let off = (px - self.x - self.w / 2.0) * dx + (py - self.y - self.h / 2.0) * dy;
-        let along = off / (self.w * dx + self.h * dy) + 0.5;
+        let off = (px - self.x - wide / 2.0) * dx + (py - self.y - self.h / 2.0) * dy;
+        let along = off / (wide * dx + self.h * dy) + 0.5;
         let bright = stops(along, &[(0.0, 0.42), (0.32, 0.06), (0.68, 0.03), (1.0, 0.2)]);
         inside * (fill + (1.0 - fill) * rim * bright)
     }
@@ -158,7 +163,7 @@ const CORNER: f32 = 22.0;
 const SHADOW: (f32, f32) = (40.0, 18.0);
 
 /// The window's background with its panels: the menu, the main part and, if open,
-/// the details. `region` is the part to draw. On sharp screens the whole is drawn at
+/// the details. `region` is the part to draw. The whole is drawn at
 /// half the detail, which saves megabytes, and only the edges in full.
 pub fn backdrop(
     size: (f32, f32),
@@ -183,13 +188,7 @@ pub fn backdrop(
     });
     // A tiny grain keeps the dark shades from showing as steps.
     let mut seed = 0x2545_f491_u32;
-    let mut random = || {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        seed
-    };
-    let grain: Vec<f32> = (0..pw + 1024).map(|_| (random() & 0xffff) as f32 / 65536.0).collect();
+    let grain: Vec<f32> = (0..pw + 1024).map(|_| (random(&mut seed) & 0xffff) as f32 / 65536.0).collect();
 
     let mut out = SharedPixelBuffer::<Rgb8Pixel>::new(pw as u32, ph as u32);
     let (mut grey, mut blue) = (vec![0.0f32; pw], vec![0.0f32; pw]);
@@ -210,6 +209,9 @@ pub fn backdrop(
         shade.fill(1.0);
         for panel in panels {
             let end = panel.y + panel.h;
+            // Lit as if it went on to the window's edge, so that opening the details changes
+            // nothing in the part of the backdrop that stays.
+            let wide = if panel.x > 100.0 && panel.x < w / 2.0 { w - panel.x - panel.y } else { panel.w };
             if y < panel.y - SHADOW.0 + SHADOW.1 || y > end + SHADOW.0 + SHADOW.1 {
                 continue;
             }
@@ -227,7 +229,7 @@ pub fn backdrop(
             for x in (from..a.max(from)).chain(b.max(a)..to) {
                 let d = panel.edge(xs[x], y);
                 if d * detail < 0.5 {
-                    white[x] = panel.glass(xs[x], y, detail);
+                    white[x] = panel.glass_lit(xs[x], y, detail, wide);
                 }
                 if d > -1.0 {
                     let shadow = panel.edge(xs[x], y - SHADOW.1);
@@ -236,7 +238,7 @@ pub fn backdrop(
                 }
             }
         }
-        let grain = &grain[random() as usize % 1024..];
+        let grain = &grain[scatter(py)..];
         for (x, p) in line.iter_mut().enumerate() {
             let tone = |c: f32| (mix(c * shade[x], 255.0, white[x]) + grain[x]) as u8;
             let g = tone(grey[x]);
@@ -244,6 +246,22 @@ pub fn backdrop(
         }
     }
     out
+}
+
+/// Where in the grain a row begins: all over the place, but the same each time.
+fn scatter(row: usize) -> usize {
+    let mut n = row as u32 ^ 0x9e37_79b9;
+    for by in [0x85eb_ca6b_u32, 0xc2b2_ae35] {
+        n = (n ^ n >> 15).wrapping_mul(by);
+    }
+    (n >> 16) as usize % 1024
+}
+
+fn random(seed: &mut u32) -> u32 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 17;
+    *seed ^= *seed << 5;
+    *seed
 }
 
 /// A see-through picture.
@@ -289,19 +307,57 @@ impl Canvas {
         }
     }
 
+    /// The same for a long shape with round ends: between them, `ends` in from both sides,
+    /// a row has one strength, times what `along` says for each column.
+    fn blend_long(
+        &mut self,
+        area: [f32; 4],
+        ends: f32,
+        colour: Colour,
+        shape: impl Fn(f32, f32) -> f32,
+        along: impl Fn(f32) -> f32,
+    ) {
+        let (s, [x0, y0, x1, y1]) = (self.s, area);
+        // On whole pixels, so that no column is drawn twice.
+        let (from, to) = (((x0 + ends) * s).ceil() / s, ((x1 - ends) * s).floor() / s);
+        if to - from < 8.0 {
+            return self.blend(area, colour, |x, y| shape(x, y) * along(x));
+        }
+        self.blend([x0, y0, from, y1], colour, |x, y| shape(x, y) * along(x));
+        self.blend([to, y0, x1, y1], colour, |x, y| shape(x, y) * along(x));
+        let (first, last) = ((from * s).round() as usize, ((to * s).round() as usize).min(self.w));
+        let columns: Vec<f32> = (first..last).map(|x| along((x as f32 + 0.5) / s)).collect();
+        let rows = (y0 * s).floor().max(0.0) as usize..((y1 * s).ceil() as usize).min(self.h);
+        let (w, middle) = (self.w, (from + to) / 2.0);
+        for y in rows {
+            let row = shape(middle, (y as f32 + 0.5) / s);
+            let line = &mut self.px.make_mut_slice()[y * w + first..y * w + last];
+            for (p, column) in line.iter_mut().zip(&columns) {
+                let a = (row * column).clamp(0.0, 1.0);
+                // Halves are rounded up, as above.
+                let on = |under: u8, c: f32| (mix(f32::from(under), c, a) + 0.5) as u8;
+                if a > 0.002 {
+                    *p = Rgba8Pixel::new(on(p.r, colour[0]), on(p.g, colour[1]), on(p.b, colour[2]), on(p.a, 255.0));
+                }
+            }
+        }
+    }
+
     /// A glass capsule.
     fn capsule(&mut self, x: f32, y: f32, w: f32, h: f32) {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
         let (s, shape) = (self.s, Rounded { x, y, w, h, r: h.min(w) / 2.0 });
-        self.blend([x, y, x + w, y + h], WHITE, |px, py| {
+        let level = w > h;
+        let ends = if level { h / 2.0 + 1.0 } else { w };
+        self.blend_long([x, y, x + w, y + h], ends, WHITE, |px, py| {
             let (d, v) = (shape.edge(px, py) * s, (py - y) / h);
             let fill = stops(v, &[(0.0, 0.13), (0.5, 0.035), (1.0, 0.09)]);
             let bright = stops(v, &[(0.0, 0.5), (0.45, 0.08), (1.0, 0.26)]);
             let rim = (d + s + 0.5).clamp(0.0, 1.0) * bright;
             (0.5 - d).clamp(0.0, 1.0) * (fill + (1.0 - fill) * rim)
-        });
+        }, |_| 1.0);
     }
 
     fn image(self) -> Image {
@@ -376,10 +432,8 @@ impl Tube {
             c.capsule(a, 0.0, b - a, TUBE);
             if lit > 0.0 && b - a > 6.0 {
                 let inner = Rounded { x: a + 3.0, y: 3.0, w: b - a - 6.0, h: 18.0, r: 9.0 };
-                c.blend([a, 3.0, b, 21.0], WHITE, |px, py| {
-                    let inside = (0.5 - inner.edge(px, py) * s).clamp(0.0, 1.0);
-                    inside * mix(0.34, 0.2, px / w) * self.power * lit
-                });
+                let inside = |px: f32, py: f32| (0.5 - inner.edge(px, py) * s).clamp(0.0, 1.0);
+                c.blend_long([a, 3.0, b, 21.0], 13.0, WHITE, inside, |px| mix(0.34, 0.2, px / w) * self.power * lit);
             }
         }
         if self.blocked && shut > 0.02 {
@@ -513,35 +567,44 @@ fn rim(c: &mut Canvas, end: f32, light: f32, line: f32) {
 }
 
 /// History as a thin line, oldest first, each level from 0 to 1. It ends in a bright
-/// dot, or for a blocked app at a glass pane with a red edge.
+/// dot, or for a blocked app at a glass pane with a red edge. Below 0 nothing was recorded,
+/// and the line has a gap.
 pub fn line(levels: &[f32], blocked: bool, w: f32, h: f32, s: f32) -> Image {
     let mut c = Canvas::new(pixels(w, s), pixels(h, s), s);
     let (base, end) = (h - 15.0, w - if blocked { 24.0 } else { 14.0 });
     let tall = 35.0 * h / LINE;
     let last = levels.len() - 1;
     let step = end / last as f32;
-    let y_of = |i: usize| base - levels[i.min(last)] * tall;
+    let y_of = |i: usize| base - levels[i.min(last)].max(0.0) * tall;
+    let known = |i: usize| levels[i.min(last)] >= 0.0;
     // The curve's height and how steep it is there, once per column.
-    let curve: Vec<(f32, f32)> = (0..c.w)
+    let curve: Vec<(f32, f32, f32)> = (0..c.w)
         .map(|px| {
             let place = ((px as f32 + 0.5) / s / step).min(last as f32);
             let (i, u) = (place as usize, place.fract());
+            // A known point beside a gap is drawn a little way into it, level.
+            match (known(i), known(i + 1)) {
+                (true, true) => {}
+                (true, false) if u < 0.4 => return (y_of(i), 1.0, 1.0),
+                (false, true) if u > 0.6 => return (y_of(i + 1), 1.0, 1.0),
+                _ => return (base, 1.0, 0.0),
+            }
             let (from, rise) = (y_of(i), y_of(i + 1) - y_of(i));
             let mut t = u;
             for _ in 0..3 {
                 t -= (1.5 * t - 1.5 * t * t + t * t * t - u) / (1.5 - 3.0 * t + 3.0 * t * t);
             }
             let slope = rise * 6.0 * t * (1.0 - t) / (1.5 - 3.0 * t + 3.0 * t * t) / step;
-            (from + rise * t * t * (3.0 - 2.0 * t), 1.0 / slope.hypot(1.0))
+            (from + rise * t * t * (3.0 - 2.0 * t), 1.0 / slope.hypot(1.0), 1.0)
         })
         .collect();
     c.blend([0.0, 0.0, end, base + 2.0], WHITE, |px, py| {
-        let (y, narrow) = curve[((px * s) as usize).min(curve.len() - 1)];
+        let (y, narrow, shown) = curve[((px * s) as usize).min(curve.len() - 1)];
         let under = ((py - y) * s + 0.5).clamp(0.0, 1.0);
         let fill = under * 0.3 * (1.0 - (py - 6.0) / (base - 4.0)).clamp(0.0, 1.0);
         let ink = stops(px / end, &[(0.0, 0.25), (0.25, 0.5), (1.0, 1.0)]);
         let stroke = ink * (0.875 * s + 0.5 - (py - y).abs() * narrow * s).clamp(0.0, 1.0);
-        fill + (1.0 - fill) * stroke
+        shown * (fill + (1.0 - fill) * stroke)
     });
     if blocked {
         let (cut, middle, tall) = (w - 14.0, h / 2.0, h - 8.0);
@@ -550,7 +613,7 @@ pub fn line(levels: &[f32], blocked: bool, w: f32, h: f32, s: f32) -> Image {
         c.capsule(cut - 8.0, middle - tall / 2.0, 14.0, tall);
         let (top, foot) = (middle - tall / 2.0 + 5.0, middle + tall / 2.0 - 5.0);
         c.blend([cut - 6.0, top, cut - 4.0, foot], RED, |_, _| 0.8);
-    } else {
+    } else if known(last) {
         let y = y_of(last);
         c.blend([end - 14.0, y - 14.0, end + 14.0, y + 14.0], WHITE, glow(end, y, 14.0, 0.6, 1.0));
         c.blend([end - 4.0, y - 4.0, end + 4.0, y + 4.0], WHITE, |px, py| {
@@ -562,6 +625,23 @@ pub fn line(levels: &[f32], blocked: bool, w: f32, h: f32, s: f32) -> Image {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_shape_is_the_same_drawn_quickly() {
+        use super::*;
+        for (w, s) in [(300.0, 1.0), (463.3, 1.5), (520.0, 2.0), (30.0, 1.25)] {
+            let shape = Rounded { x: 2.0, y: 0.0, w: w - 4.0, h: 24.0, r: 12.0 };
+            let strength = |x: f32, y: f32| (0.5 - shape.edge(x, y) * s).clamp(0.0, 1.0) * y / 24.0;
+            let along = |x: f32| 1.0 - 0.7 * x / w;
+            let area = [2.0, 0.0, w - 2.0, 24.0];
+            let new = || Canvas::new(pixels(w, s), pixels(24.0, s), s);
+            let (mut plain, mut quick) = (new(), new());
+            plain.blend(area, WHITE, |x, y| strength(x, y) * along(x));
+            quick.blend_long(area, 13.0, WHITE, strength, along);
+            let near = |(a, b): (&Rgba8Pixel, &Rgba8Pixel)| a.a.abs_diff(b.a) <= 1 && a.r.abs_diff(b.r) <= 1;
+            assert!(plain.px.as_slice().iter().zip(quick.px.as_slice()).all(near), "{w} at {s}");
+        }
+    }
+
     use super::*;
 
     fn light(c: [f32; 3]) -> f32 {

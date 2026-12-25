@@ -14,6 +14,8 @@ use crate::{
 /// Above this much traffic, a light moves in every frame; below it, in every second or
 /// third. Quiet lights are slow, so nobody sees the difference.
 const BUSY: f32 = 0.4;
+/// The height of a row.
+const ROW: f32 = 70.0;
 /// Seconds in which a tube gets most of the way to a new amount.
 const EASE: f64 = 0.4;
 
@@ -73,6 +75,8 @@ pub struct Traffic {
     range: usize,
     /// The apps in the list, from the top.
     shown: Vec<usize>,
+    /// Where the row of each of them begins in the list.
+    tops: Vec<f32>,
     state: State,
     flows: Vec<Flow>,
     feed: Feed<Arc<World>>,
@@ -91,6 +95,7 @@ impl Traffic {
             frames: 0,
             range: 0,
             shown: Vec::new(),
+            tops: Vec::new(),
             state: State::default(),
             feed,
             fresh: false,
@@ -116,6 +121,17 @@ impl Traffic {
             flow.light.again();
         }
         (self.shown, self.state, self.range) = (shown.to_vec(), state.clone(), range);
+    }
+
+    /// Where the rows are, for `in_view`.
+    pub fn place(&mut self, tops: Vec<f32>) {
+        self.tops = tops;
+    }
+
+    /// Which of the shown apps are on screen, if the list shows `height` from `top` on.
+    pub fn in_view(&self, top: f32, height: f32) -> Range<usize> {
+        let first = self.tops.partition_point(|&row| row + ROW <= top);
+        first..self.tops.partition_point(|&row| row < top + height).max(first)
     }
 
     /// The two numbers of an app: for its still part and for its light.
@@ -320,6 +336,19 @@ mod tests {
         (0..12).for_each(|_| _ = t.pass(0.05, 3, ALL));
         assert_eq!(stills(&t), still, "empty tubes stay as they are");
         assert_eq!(more(lights(&t), &light), [12, 12, 4, 4, 0, 4, 4, 4]);
+    }
+
+    #[test]
+    fn knows_which_rows_are_in_view() {
+        let mut t = new();
+        assert_eq!(t.in_view(0.0, 500.0), 0..0);
+        // Two groups, with a heading of 40 above each.
+        t.place(vec![40.0, 110.0, 220.0, 290.0]);
+        assert_eq!(t.in_view(0.0, 500.0), 0..4);
+        assert_eq!(t.in_view(0.0, 40.0), 0..0);
+        assert_eq!(t.in_view(109.0, 100.0), 0..2);
+        assert_eq!(t.in_view(110.0, 111.0), 1..3);
+        assert_eq!(t.in_view(900.0, 100.0), 4..4);
     }
 
     #[test]

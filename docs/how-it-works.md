@@ -15,12 +15,20 @@ In `crates/app/src/live.rs` and `crates/app/src/live/`. No administrator rights,
   A second copy of the program without a window (`--read-files`) reads them and ends, so its
   memory is given back. Files of games and anti-cheat are never read.
 - **Mullvad** (`mullvad.rs`): two read-only questions to its own command line tool.
-- **Not known**: names of sites and companies, and amounts for each app. The window says so.
-- **History** (`crates/core/src/diary.rs`): which app was online in which minute, 8 days and
-  1 MB at most, in `history.txt`. Settings has "Delete history".
+- **Companies** (`companies.rs` in `crates/core`): who runs the network at the other end, from a
+  table inside the program. That is not always the service itself.
+- **Groups and explanations** (`groups.rs`, `explain.rs` and `usual.rs` in `crates/core`): simple
+  rules on this PC. They say "probably" when guessing and "purpose unknown" when unsure.
+- **Not known**: names of sites, and, unless counting is on, amounts for each app. The window
+  says so.
+- **History** (`diary.rs` and `years.rs` in `crates/core`): which app was online in which minute,
+  8 days and 1 MB at most, in `history.txt`, and one total a day for up to a year, 2 MB at most,
+  in `history.days`. The daily totals hold no addresses and no companies. Days when Alefwall was
+  not open are "not recorded", not zero. Settings has "Delete history".
 
 `crates/app/tests/only_watches.rs` fails if the program or its code contains anything that could
-filter, trace, open other programs or ask for administrator rights.
+filter, trace or open other programs. The one thing that can ask for administrator rights is the
+helper for [counting data](counting.md), and only when a person turns that on.
 
 ## What the window shows
 
@@ -43,8 +51,8 @@ conflict card. Only sample data has switches to block with.
   and never waits for it.
 - **Long lists.** Only the rows in view exist and are drawn, and only their icons are read.
 - **Lines.** Today, This week and the details panel show history as a still line.
-- **Glass.** The panels are pictures drawn once by our own code, not Windows' own blur. From
-  140 % scaling the background is kept at half detail to save memory; its edges stay sharp.
+- **Glass.** The panels are pictures drawn once by our own code, not Windows' own blur. The
+  background is kept at half detail to save memory; its edges stay sharp.
 - **Colours.** Only for meaning, always with a word: green protected, amber worth a look, red
   blocked. A test keeps text at 4.5 to 1 or more against the brightest glass under it.
 - **Switches** block or allow an app in the sample data, with Undo for 8 seconds. Blocking

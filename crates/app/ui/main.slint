@@ -1,4 +1,4 @@
-import { ListView, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme, Glass, Edge, Pane, Press, Label, Soft, AppIcon, Switch, Shield, ShieldMark, SettingRow, Pill, Button, Fact } from "parts.slint";
 export { Theme, Glass, Edge, Shield }
 
@@ -19,7 +19,15 @@ export struct AppRow {
     signature: string,
     vpn: string,
     hidden: bool,
+    group: int,
+    what: string,
+    why: string,
+    // Set when it sends much more than on its normal days.
+    unusual: string,
 }
+
+// One thing in the list: 0 what is new, 1 the heading of a group, 2 an app.
+export struct Item { kind: int, y: length, height: length, title: string, note: string, group: int, folded: bool, look: bool, app: AppRow }
 
 export struct Place { what: string, where: string, share: float, port: string, address: string }
 
@@ -34,6 +42,7 @@ component Row inherits Press {
     in property <AppRow> app;
     in property <Columns> columns;
     in property <int> range;
+    in property <string> measure;
     property <[int]> still-turn: Glass.still-turn(root.app.id);
     property <[int]> light-turn: Glass.light-turn(root.app.id);
     in property <length> pad;
@@ -45,7 +54,7 @@ component Row inherits Press {
     rest: root.chosen ? Theme.selected : transparent;
     over: root.chosen ? Theme.selected : Theme.hover;
     accessible-role: list-item;
-    label: app.name + ". " + app.doing + ". " + (root.columns.switch == 0px ? (root.range == 0 ? app.amount + " connections, to " + app.to : "Online for " + app.amount) : app.blocked ? "Blocked" : (app.incoming ? "Mostly downloading, " : "Mostly sending, ") + app.amount + ", to " + app.to + " " + app.land) + (app.skips-vpn ? ". Not using VPN" : "");
+    label: app.name + ". " + app.doing + ". " + (root.columns.switch == 0px ? (root.measure + " " + app.amount + (root.range == 0 && app.to != "" ? ", to " + app.to : "")) : app.blocked ? "Blocked" : (app.incoming ? "Mostly downloading, " : "Mostly sending, ") + app.amount + ", to " + app.to + " " + app.land) + (app.unusual != "" ? ". Sending more than usual" : "") + (app.skips-vpn ? ". Not using VPN" : "");
 
     Image {
         x: root.lane-x;
@@ -76,7 +85,8 @@ component Row inherits Press {
             alignment: center;
             Label { text: root.app.name; font-size: 15px; font-weight: 600; }
             Soft { text: root.app.doing; }
-            if root.app.skips-vpn: Soft { text: "Not using VPN"; font-size: 12px; color: Theme.look; }
+            if root.app.unusual != "": Soft { text: "Sending more than usual"; font-size: 12px; color: Theme.look; }
+            if root.app.skips-vpn && root.app.unusual == "": Soft { text: "Not using VPN"; font-size: 12px; color: Theme.look; }
         }
         Rectangle { horizontal-stretch: 1; }
         if root.columns.place > 0px: VerticalLayout {
@@ -100,6 +110,34 @@ component Row inherits Press {
                 flip => { root.flip(); }
             }
         }
+    }
+}
+
+global GroupIcons {
+    out property <[image]> all: [
+        @image-url("groups/unsure.svg"), @image-url("groups/games.svg"), @image-url("groups/media.svg"),
+        @image-url("groups/browsing.svg"), @image-url("groups/chat.svg"), @image-url("groups/work.svg"),
+        @image-url("groups/security.svg"), @image-url("groups/windows.svg"), @image-url("groups/other.svg"),
+    ];
+}
+
+// The name of a group. A press folds it.
+component GroupHeading inherits Press {
+    in property <Item> item;
+    in property <length> pad;
+    height: 34px;
+    radius: 10px;
+    label: item.title + ". " + item.note;
+    expandable: true;
+    expanded: !item.folded;
+    HorizontalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        spacing: 10px;
+        VerticalLayout { alignment: center; Image { width: 16px; height: 16px; source: GroupIcons.all[root.item.group]; } }
+        Label { text: root.item.title; font-size: 13px; font-weight: 600; overflow: clip; }
+        Soft { text: root.item.note; color: root.item.look ? Theme.look : Theme.dim; horizontal-stretch: 1; }
+        VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: root.item.folded ? @image-url("groups/folded.svg") : @image-url("groups/open.svg"); } }
     }
 }
 
@@ -172,6 +210,12 @@ component Details inherits Rectangle {
     in-out property <bool> tech;
     // The real app: no amounts, and no way to block yet.
     in property <bool> live;
+    // Its last days and today, if it sends more than usual.
+    in property <[float]> days;
+    in property <[string]> group-names;
+    in-out property <bool> moving;
+    callback move-to(group: int);
+    callback normal();
     callback close();
     callback hide();
     callback flip();
@@ -208,7 +252,32 @@ component Details inherits Rectangle {
                     Text { text: "\u{E711}"; font-family: "Segoe Fluent Icons"; font-size: 14px; color: Theme.soft; }
                 }
             }
-            Rectangle { height: 28px; }
+            Rectangle { height: 20px; }
+            Text { text: root.app.what; color: Theme.text; font-size: 15px; font-weight: 600; wrap: word-wrap; accessible-role: text; }
+            if root.app.why != "": Text { text: root.app.why; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+            if root.app.unusual != "": VerticalLayout {
+                padding-top: 20px;
+                spacing: 10px;
+                Text { text: "Sending more than usual"; color: Theme.look; font-size: 15px; font-weight: 600; wrap: word-wrap; accessible-role: text; }
+                HorizontalLayout {
+                    height: 48px;
+                    spacing: 6px;
+                    accessible-role: image;
+                    accessible-label: "What it sent on its last days, and today";
+                    for day[i] in root.days: Rectangle {
+                        horizontal-stretch: 1;
+                        Rectangle {
+                            y: parent.height - self.height;
+                            height: max(3px, parent.height * day);
+                            border-radius: 3px;
+                            background: i == root.days.length - 1 ? Theme.look : #6A6A6F;
+                        }
+                    }
+                }
+                Text { text: root.app.unusual; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+                Button { text: "This is normal"; hint: "Alefwall then expects this much from it."; activated => { root.normal(); } }
+            }
+            Rectangle { height: 24px; }
             if root.live: Soft { text: "When it was online"; font-weight: 600; height: 28px; vertical-alignment: top; }
             graph := Rectangle {
                 height: 72px;
@@ -232,8 +301,44 @@ component Details inherits Rectangle {
             Fact { name: "Signature"; value: root.app.signature; }
             Rectangle { height: 8px; }
             Fact { name: "Mullvad VPN"; value: root.app.vpn; ink: root.app.skips-vpn ? Theme.look : Theme.soft; }
-            Rectangle { height: 20px; }
+            Rectangle { height: 4px; }
+            Press {
+                height: 36px;
+                label: "Group: " + root.group-names[root.app.group] + ". Move to another group";
+                expandable: true;
+                expanded: root.moving;
+                over: transparent;
+                radius: 8px;
+                activated => { root.moving = !root.moving; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Label { text: "Group"; font-weight: 600; }
+                    Soft { text: root.group-names[root.app.group]; font-size: 14px; horizontal-alignment: right; horizontal-stretch: 1; }
+                    VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: root.moving ? @image-url("groups/open.svg") : @image-url("groups/folded.svg"); } }
+                }
+            }
+            if root.moving: VerticalLayout {
+                // "Not sure" is not a choice: it says that something is missing.
+                for name[i] in root.group-names: VerticalLayout {
+                    if i > 0: Press {
+                        height: 36px;
+                        radius: 8px;
+                        label: name;
+                        chosen: root.app.group == i;
+                        rest: self.chosen ? Theme.selected : transparent;
+                        activated => { root.moving = false; root.move-to(i); }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            spacing: 10px;
+                            VerticalLayout { alignment: center; Image { width: 16px; height: 16px; source: GroupIcons.all[i]; } }
+                            Label { text: name; horizontal-stretch: 1; }
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 16px; }
             Soft { text: "Connects to"; font-weight: 600; }
+            if root.live && root.places.length > 0: Text { text: "Whose network it is. That isn't always the service itself."; color: Theme.dim; font-size: 12px; wrap: word-wrap; accessible-role: text; }
             Rectangle { height: 4px; }
             for place in root.places: VerticalLayout {
                 padding-top: 10px;
@@ -296,14 +401,35 @@ export component MainWindow inherits Window {
     default-font-family: "Segoe UI Variable";
     default-font-size: 14px;
 
-    in property <[AppRow]> rows;
+    in property <[Item]> items;
+    // All of it, also what is not in view.
+    in property <length> list-height;
+    in property <[string]> group-names;
+    in property <[float]> days;
+    callback fold(group: int);
+    callback move-current(group: int);
+    callback this-is-normal();
     in property <[Place]> places;
     in property <AppRow> current;
     in property <string> headline;
-    // How fast data goes in and out, for everything together.
-    in property <string> whole-pc;
+    // One plain line under the headline.
+    in property <string> subline;
     // What came of deleting the history.
     in-out property <string> history-note;
+    // What the numbers on the right are.
+    in property <string> measure;
+    // For how many days totals are kept, and a shorter time that still needs a second yes.
+    in property <int> keep: 366;
+    in-out property <int> shorter;
+    callback keep-for(days: int);
+    // "Count data per app": whether it can start here, and what it is doing.
+    in property <bool> can-count;
+    in property <bool> count-on;
+    in property <bool> counting-now;
+    in property <string> count-note;
+    in-out property <bool> count-sure;
+    callback count-data(on: bool);
+    callback count-words();
     property <bool> sure;
     callback delete-history();
     // One plain line about the app itself, such as a safe start.
@@ -332,6 +458,8 @@ export component MainWindow inherits Window {
     in-out property <int> filter: 0;
     in-out property <bool> hide-verified;
     in-out property <bool> tech;
+    // The details show the groups to choose from.
+    in-out property <bool> moving-app;
     in-out property <int> open: -1;
     in-out property <string> query;
     callback refresh();
@@ -340,10 +468,17 @@ export component MainWindow inherits Window {
     // Called on the interface thread when the background thread has read an icon.
     callback icon-loaded(name: string, size: int, icon: image);
     property <int> focus-row: -1;
-    // Which rows are in view.
-    property <length> scrolled;
-    out property <int> first-row: floor(-root.scrolled / 70px);
-    out property <int> rows-in-view: ceil(root.height / 70px);
+    // Which part of the list is in view.
+    out property <length> scrolled;
+    out property <length> list-seen;
+    // Brings a part of the list into view.
+    function reveal(y: length, height: length) {
+        if (y + root.scrolled < 0px) {
+            root.scrolled = -max(0px, y);
+        } else if (y + height + root.scrolled > root.list-seen) {
+            root.scrolled = min(0px, root.list-seen - min(y + height, root.list-height));
+        }
+    }
 
     // Three sizes: everything, details in place of the list, and a narrow sidebar.
     property <bool> small: self.width < (root.details ? 1160px : 1040px);
@@ -377,20 +512,29 @@ export component MainWindow inherits Window {
     changed pixel => { root.refresh(); }
 
     // Placed by hand, so the window's own size never depends on what is in it.
-    Image {
+    for part in 2: Rectangle {
+        // The left part is told of no details, so it is drawn once and then stays.
+        property <length> aside: part == 0 ? 0px : root.aside;
+        property <Edge> whole: Glass.backdrop(part, root.width / 1px, root.height / 1px, root.margin / 1px, root.menu / 1px, self.aside / 1px, 1px / 1phx);
         x: 0;
         y: 0;
         width: root.width;
         height: root.height;
-        image-fit: fill;
-        source: Glass.backdrop(root.width / 1px, root.height / 1px, root.margin / 1px, root.menu / 1px, root.aside / 1px, 1px / 1phx);
-    }
-    for edge in Glass.edges(root.width / 1px, root.height / 1px, root.margin / 1px, root.menu / 1px, root.aside / 1px, 1px / 1phx): Image {
-        x: edge.x * 1px;
-        y: edge.y * 1px;
-        width: edge.width * 1px;
-        height: edge.height * 1px;
-        source: edge.picture;
+        Image {
+            x: whole.x * 1px;
+            y: 0;
+            width: whole.width * 1px;
+            height: root.height;
+            image-fit: fill;
+            source: whole.picture;
+        }
+        for edge in Glass.edges(part, root.width / 1px, root.height / 1px, root.margin / 1px, root.menu / 1px, self.aside / 1px, 1px / 1phx): Image {
+            x: edge.x * 1px;
+            y: edge.y * 1px;
+            width: edge.width * 1px;
+            height: edge.height * 1px;
+            source: edge.picture;
+        }
     }
     HorizontalLayout {
         x: root.margin;
@@ -431,7 +575,7 @@ export component MainWindow inherits Window {
                         accessible-role: tab;
                         chosen: root.view == i;
                         over: root.view == i ? transparent : Theme.hover;
-                        activated => { root.view = i; root.sure = false; root.history-note = ""; }
+                        activated => { root.view = i; root.sure = false; root.count-sure = false; root.shorter = 0; root.history-note = ""; root.count-words(); }
                         Label { x: 14px; text: name; font-weight: 600; color: root.view == i ? Theme.text : Theme.soft; }
                     }
                 }
@@ -474,7 +618,7 @@ export component MainWindow inherits Window {
                     padding: 14px;
                     padding-top: 4px;
                     padding-bottom: 6px;
-                    Text { text: !root.live ? "Sample data. Alefwall can't see or block anything yet." : root.range == 0 ? "Alefwall only watches. It can't block, or count data per app, yet." : "Time counts only while Alefwall is open."; wrap: word-wrap; color: Theme.dim; font-size: 12px; }
+                    Text { text: !root.live ? "Sample data. Alefwall can't see or block anything yet." : root.range > 0 ? "It only sees what happens while Alefwall is open." : root.counting-now ? "Alefwall only watches. It can't block yet." : "Alefwall only watches. It can't block, or count data per app, yet."; wrap: word-wrap; color: Theme.dim; font-size: 12px; }
                 }
             }
         }
@@ -490,8 +634,8 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         horizontal-stretch: 1;
                         Heading { text: root.headline; }
-                        if root.live: Text {
-                            text: root.range > 0 ? "How long each app was online" : root.whole-pc == "" ? "Looking at your PC" : "Whole PC: " + root.whole-pc;
+                        if root.subline != "": Text {
+                            text: root.subline;
                             color: Theme.soft;
                             font-size: 13px;
                             overflow: elide;
@@ -580,7 +724,8 @@ export component MainWindow inherits Window {
                             spacing: 2px;
                             accessible-role: groupbox;
                             accessible-label: "Time";
-                            for name[i] in ["Now", "Today", "This week"]: Press {
+                            // The list stays the same at every width: a new one would lose the keyboard focus.
+                            for name[i] in ["Now", "Today", "This week", "This month", "This year"]: Press {
                                 height: 44px;
                                 label: name;
                                 accessible-role: tab;
@@ -589,9 +734,9 @@ export component MainWindow inherits Window {
                                 radius: 22px;
                                 if root.range == i: Pane { width: parent.width; height: parent.height; radius: 22px; }
                                 HorizontalLayout {
-                                    padding-left: 14px;
-                                    padding-right: 14px;
-                                    Label { text: name; font-weight: 600; color: root.range == i ? Theme.text : Theme.dim; overflow: clip; }
+                                    padding-left: choices.width < 700px ? 10px : 14px;
+                                    padding-right: self.padding-left;
+                                    Label { text: choices.width < 700px ? ["Now", "Today", "Week", "Month", "Year"][i] : name; font-weight: 600; color: root.range == i ? Theme.text : Theme.dim; overflow: clip; }
                                 }
                             }
                         }
@@ -608,59 +753,89 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         horizontal-stretch: 1;
                         alignment: space-between;
-                        Soft { text: ["Your PC", "Midnight", "7 days ago"][root.range]; font-size: 12px; color: Theme.dim; overflow: clip; }
-                        Soft { text: ["Internet", "Now", "Today"][root.range]; font-size: 12px; color: Theme.dim; overflow: clip; }
+                        Soft { text: ["Your PC", "Midnight", "7 days ago", "30 days ago", "1 year ago"][root.range]; font-size: 12px; color: Theme.dim; overflow: clip; }
+                        Soft { text: ["Internet", "Now", "Today", "Today", "This week"][root.range]; font-size: 12px; color: Theme.dim; overflow: clip; }
                     }
                     if root.columns.place > 0px: Rectangle { width: root.columns.place; }
                     if !root.live: Rectangle { width: 76px; }
                     if !root.live: Rectangle { width: 48px; }
                     if root.live: Rectangle {
                         width: 76px;
-                        Soft { x: parent.width - self.width; width: self.preferred-width; text: root.range == 0 ? "Connections" : "Time"; font-size: 12px; color: Theme.dim; overflow: clip; }
+                        Soft { x: parent.width - self.width; width: self.preferred-width; text: root.measure; font-size: 12px; color: Theme.dim; overflow: clip; }
                     }
                 }
                 Rectangle { height: 4px; }
-                // Makes only the rows in view, so a long list costs no more than a short one.
-                list := ListView {
+                // Only what is in view is made, so a long list costs hardly more than a short one.
+                list := ScrollView {
                     vertical-stretch: 1;
                     min-height: 0px;
-                    max-height: root.rows.length * 70px;
+                    max-height: root.list-height;
                     horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: root.list-height;
                     content-y <=> root.scrolled;
+                    accessible-role: AccessibleRole.list;
                     accessible-label: "Apps";
-                    for app[i] in root.rows: Rectangle {
-                        height: 70px;
+                    property <length> seen: self.visible-height;
+                    changed seen => { root.list-seen = self.seen; }
+                    init => { root.list-seen = self.seen; }
+                    // A shorter list may end above where it was scrolled to.
+                    property <length> furthest: min(0px, self.visible-height - root.list-height);
+                    changed furthest => { root.scrolled = max(self.furthest, root.scrolled); }
+                    for item[i] in root.items: place := Rectangle {
+                        property <bool> wanted: root.focus-row == i;
+                        // One row more on both sides, for Tab to go to.
+                        property <bool> near: self.wanted || (item.y + item.height + root.scrolled > -80px && item.y + root.scrolled < root.list-seen + 80px);
+                        x: 0px;
+                        y: item.y;
                         width: list.visible-width;
-                        row := Row {
+                        height: item.height;
+                        function step(by: int) {
+                            root.focus-row = clamp(i + by, 0, root.items.length - 1);
+                        }
+                        // With a little of what is beside it.
+                        function show() { root.reveal(item.y - 36px, item.height + 72px); }
+                        if item.kind == 0: VerticalLayout {
+                            padding-left: root.pad;
+                            padding-right: root.pad;
+                            alignment: start;
+                            Label { text: item.title; font-size: 13px; font-weight: 600; height: 26px; }
+                            Soft { text: item.note; accessible-role: text; }
+                        }
+                        if item.kind == 1 && place.near: GroupHeading {
                             x: root.inset;
                             width: parent.width - 2 * root.inset;
-                            app: app;
+                            item: item;
+                            pad: root.cell;
+                            activated => { root.fold(item.group); }
+                            move(by) => { place.step(by); }
+                            changed focused => { if (self.focused) { place.show(); } }
+                            property <bool> wanted: place.wanted;
+                            changed wanted => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
+                            init => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
+                        }
+                        if item.kind == 2 && place.near: Row {
+                            x: root.inset;
+                            width: parent.width - 2 * root.inset;
+                            app: item.app;
                             columns: root.columns;
                             range: root.range;
+                            measure: root.measure;
                             pad: root.cell;
                             lane-x: root.lane-x;
                             lane-width: root.lane-width;
-                            chosen: root.open == app.id;
-                            activated => { root.tech = false; root.open = root.open == app.id ? -1 : app.id; root.refresh(); }
-                            flip => { root.flip(app.id); }
-                            move(step) => {
-                                root.focus-row = clamp(i + step, 0, root.rows.length - 1);
-                                list.ensure-row-visible(root.focus-row, ScrollBehavior.instant);
-                            }
-                            // The rows beside it have to exist for Tab to reach them.
-                            changed focused => {
-                                if (self.focused) {
-                                    list.ensure-row-visible(max(i - 1, 0), ScrollBehavior.instant);
-                                    list.ensure-row-visible(min(i + 1, root.rows.length - 1), ScrollBehavior.instant);
-                                }
-                            }
+                            chosen: root.open == item.app.id;
+                            activated => { root.tech = false; root.moving-app = false; root.open = root.open == item.app.id ? -1 : item.app.id; root.refresh(); }
+                            flip => { root.flip(item.app.id); }
+                            move(by) => { place.step(by); }
+                            changed focused => { if (self.focused) { place.show(); } }
+                            property <bool> wanted: place.wanted;
+                            changed wanted => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
+                            init => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
                         }
-                        property <bool> wanted: root.focus-row == i;
-                        changed wanted => { if (self.wanted) { row.take-focus(); root.focus-row = -1; } }
-                        init => { if (self.wanted) { row.take-focus(); root.focus-row = -1; } }
                     }
                 }
-                if root.rows.length == 0: Rectangle {
+                if root.items.length == 0: Rectangle {
                     height: 52px;
                     Soft {
                         x: root.pad;
@@ -712,11 +887,59 @@ export component MainWindow inherits Window {
                             if !root.live: SettingRow { name: "History"; note: "See and undo past changes"; }
                             if root.live: SettingRow {
                                 name: "History";
-                                note: root.history-note != "" ? root.history-note : root.sure ? "This can't be undone" : root.tiny ? "One week, only on this PC" : "One week of app names and times, only on this PC";
+                                note: root.history-note != "" ? root.history-note : root.sure ? "This can't be undone" : root.tiny ? "Only on this PC" : "Companies and times for 8 days, then totals. Only on this PC";
                                 ready: true;
                                 action: root.sure ? "Yes, delete it" : "Delete history";
                                 flip => {
                                     if (root.sure) { root.sure = false; root.delete-history(); root.refresh(); } else { root.history-note = ""; root.sure = true; }
+                                }
+                            }
+                            if root.live: Rectangle {
+                                height: 76px;
+                                accessible-role: groupbox;
+                                accessible-label: "Keep history for";
+                                HorizontalLayout {
+                                    spacing: 16px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        Label { text: "Keep history for"; font-size: 15px; font-weight: 600; }
+                                        Soft { text: "Daily totals for each app"; font-size: 14px; }
+                                    }
+                                    HorizontalLayout {
+                                        padding-top: 16px;
+                                        padding-bottom: 16px;
+                                        for days[i] in [8, 92, 366]: Pill {
+                                            text: ["8 days", "3 months", "1 year"][i];
+                                            on: root.keep == days;
+                                            activated => { if (days < root.keep) { root.shorter = days; } else { root.shorter = 0; root.keep-for(days); } }
+                                        }
+                                    }
+                                }
+                                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                            }
+                            if root.live && root.shorter > 0: SettingRow {
+                                name: root.shorter == 8 ? "Delete all but 8 days?" : "Delete all but 3 months?";
+                                note: "This can't be undone";
+                                ready: true;
+                                action: "Yes, delete it";
+                                flip => { root.keep-for(root.shorter); root.shorter = 0; }
+                            }
+                            if root.live: SettingRow {
+                                name: "Count data per app";
+                                note: root.can-count ? root.count-note : "Works once Alefwall is installed";
+                                ready: root.can-count;
+                                on: root.count-on;
+                                flip => { if (root.count-on) { root.count-data(false); } else { root.count-sure = !root.count-sure; } }
+                            }
+                            if root.live && root.count-sure: VerticalLayout {
+                                padding-top: 14px;
+                                padding-bottom: 14px;
+                                spacing: 12px;
+                                Text { text: "This runs alefwall-counter.exe until you close Alefwall. It reads only how many bytes each app sends and receives. Windows will ask you, and show \"Publisher: Unknown\"."; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    Button { text: "Start counting"; solid: true; activated => { root.count-sure = false; root.count-data(true); } }
                                 }
                             }
                             SettingRow { name: "Home router"; note: "Protect your phone and TV too"; }
@@ -735,6 +958,11 @@ export component MainWindow inherits Window {
             places: root.places;
             tech <=> root.tech;
             live: root.live;
+            moving <=> root.moving-app;
+            days: root.days;
+            group-names: root.group-names;
+            move-to(group) => { root.move-current(group); }
+            normal => { root.this-is-normal(); }
             close => { root.open = -1; root.refresh(); }
             room: root.small && root.toast != "" ? 76px : 0px;
             hide => { root.hide-current(); }

@@ -24,9 +24,10 @@ export struct Edge { x: float, y: float, width: float, height: float, picture: i
 
 // Pictures made in crates/app/src/glass.rs. `scale` is how many screen pixels one unit has.
 export global Glass {
-    pure callback backdrop(width: float, height: float, margin: float, menu: float, details: float, scale: float) -> image;
-    // On sharp screens the backdrop has half the detail; these are its edges in full.
-    pure callback edges(width: float, height: float, margin: float, menu: float, details: float, scale: float) -> [Edge];
+    // Both come in a left part, 0, that opening the details never changes, and the rest, 1.
+    pure callback backdrop(part: int, width: float, height: float, margin: float, menu: float, details: float, scale: float) -> Edge;
+    // The backdrop has half the detail, to save memory; these are its edges in full.
+    pure callback edges(part: int, width: float, height: float, margin: float, menu: float, details: float, scale: float) -> [Edge];
     pure callback pane(width: float, height: float, radius: float, scale: float) -> image;
     pure callback switch(on: float, over: bool, scale: float) -> image;
     // Asked only for icons on screen. The number goes up when another one has been read.
