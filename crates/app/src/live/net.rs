@@ -120,6 +120,11 @@ pub fn is_nearby(address: IpAddr) -> bool {
     }
 }
 
+/// One program's file.
+pub fn program(pid: u32) -> Option<PathBuf> {
+    Paths::new().of(pid)
+}
+
 /// Finds the program file behind a process number. Windows tells from its own list, so
 /// the process itself is never opened. That matters for games and their anti-cheat.
 pub struct Paths {

@@ -45,7 +45,7 @@ pub const DATA_FOLDER: &str = "Alefwall";
 /// How the window will talk to the service. Not used yet.
 pub const PIPE_NAME: &str = r"\\.\pipe\Alefwall";
 
-/// Will keep a second copy of the window from opening. Not used yet.
+/// Keeps a second copy of the window from opening.
 pub const MUTEX_NAME: &str = r"Local\Alefwall";
 
 #[cfg(test)]

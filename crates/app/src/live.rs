@@ -41,6 +41,7 @@ use windows::{
 
 pub use data::{Counting, can_start};
 use data::Counted;
+pub use net::program;
 pub use files::{READ_FILES, hands_off, read_for_window};
 use files::{About, Files};
 use mullvad::{Mullvad, Status};

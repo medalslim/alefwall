@@ -7,13 +7,13 @@ use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, RECT, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM},
         Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
-        System::Threading::{CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject},
+        System::Threading::{CreateMutexW, WaitForSingleObject},
         UI::{
             HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
             WindowsAndMessaging::*,
         },
     },
-    core::{BOOL, HSTRING, Owned, PWSTR},
+    core::{BOOL, HSTRING, Owned},
 };
 
 use crate::visible::handle;
@@ -160,7 +160,7 @@ pub struct Only(#[allow(dead_code)] Option<Owned<windows::Win32::Foundation::HAN
 pub fn only() -> Option<Only> {
     // "Local" means this sign-in session, so two people can each have a window.
     #[allow(unused_mut)]
-    let mut name = String::from("Local\\Alefwall window");
+    let mut name = String::from(alefwall_core::MUTEX_NAME);
     #[cfg(feature = "trial")]
     name.push_str(&std::env::var("ALEFWALL_TEST_NAME").unwrap_or_else(|_| "-trial".into()));
     // SAFETY: the name lives until after the call, and the handle closes itself.
@@ -207,20 +207,13 @@ fn other() -> Option<HWND> {
     found
 }
 
-/// Only a program with our file name counts, not any window with our title.
+/// Only a program with our file name counts, not any window with our title. Windows gives
+/// the name from its own list, so the other program is never opened.
 unsafe fn ours(window: HWND) -> bool {
     let mut pid = 0;
-    let (mut path, mut length) = ([0u16; 1024], 1024);
-    unsafe {
-        GetWindowThreadProcessId(window, Some(&mut pid));
-        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
-        let process = Owned::new(process);
-        if pid == std::process::id() || QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut length).is_err() {
-            return false;
-        }
-    }
-    let path = String::from_utf16_lossy(&path[..length as usize]);
-    path.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case(alefwall_core::PROGRAM_FILE))
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    let path = crate::live::program(pid).filter(|_| pid != std::process::id());
+    path.and_then(|path| path.file_name().map(|name| name.eq_ignore_ascii_case(alefwall_core::PROGRAM_FILE))) == Some(true)
 }
 
 /// Whether it answered. The person has just started this program, so Windows lets it pass
