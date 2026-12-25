@@ -1,7 +1,8 @@
 // Colours and the small building blocks shared by all three screens.
 
 // Colour only ever means something, and always comes with a word or a mark:
-// green is protected, amber is worth a look, red is blocked. Everything else is grey.
+// green goes through the VPN, blue goes around it, amber is worth a look, red is blocked.
+// White means that no VPN is in use, and dim grey that it isn't known.
 export global Theme {
     out property <color> background: #070708;
     out property <color> hover: #FFFFFF0B;
@@ -12,6 +13,9 @@ export global Theme {
     out property <color> soft: #BDBDC2;
     out property <color> dim: #B0B0B5;
     out property <color> good: #6EDC9A;
+    // For words. The light in the tubes is #4C9BFF, too dark for small letters.
+    out property <color> around: #62A8FF;
+    out property <color> unknown: #A9A9AE;
     out property <color> look: #F2BE5C;
     out property <color> blocked: #FF7A70;
     // Off when Windows' "Animation effects" is off.
@@ -117,11 +121,10 @@ export component Soft inherits Label {
     font-size: 13px;
 }
 
-// The program's own icon on a piece of glass, or its first letter when there is none.
+// The program's own icon on a piece of glass, or a plain window when there is none.
 export component AppIcon inherits Rectangle {
     in property <string> app;
     property <image> icon: Glass.icon(root.app, root.size * 0.7 / 1phx, Glass.icons-read);
-    in property <string> letter;
     in property <length> size: 40px;
     width: root.size;
     height: root.size;
@@ -131,11 +134,10 @@ export component AppIcon inherits Rectangle {
         height: root.icon.height * 1phx;
     }
     if root.icon.width == 0: Pane { width: root.size; height: root.size; radius: root.size * 0.3; }
-    if root.icon.width == 0: Text {
-        text: root.letter;
-        color: Theme.text;
-        font-size: root.size * 0.375;
-        font-weight: 600;
+    if root.icon.width == 0: Image {
+        width: root.size * 0.6;
+        height: root.size * 0.6;
+        source: @image-url("program.svg");
     }
 }
 
@@ -218,8 +220,8 @@ export component Button inherits Press {
     in property <string> text;
     in property <bool> solid;
     height: 44px;
-    in property <color> ink: root.solid ? #0E0E10 : Theme.text;
-    rest: root.solid ? #EDEDF0 : transparent;
+    in property <color> ink: root.solid ? #17171A : Theme.text;
+    rest: root.solid ? #F5F5F7 : transparent;
     over: root.solid ? #FFFFFF : Theme.selected;
     border-color: root.solid ? #7A7A7A : #FFFFFF;
     label: root.text;
@@ -247,7 +249,7 @@ export component Fact inherits HorizontalLayout {
     Soft { text: root.value; color: root.ink; font-size: 14px; horizontal-alignment: right; horizontal-stretch: 1; }
 }
 
-// A setting. Without `ready` it does nothing yet, and says so.
+// A setting. Without `ready` it is only a line of text.
 export component SettingRow inherits Rectangle {
     in property <string> name;
     in property <string> note;
@@ -258,7 +260,7 @@ export component SettingRow inherits Rectangle {
     callback flip();
     height: 76px;
     accessible-role: groupbox;
-    accessible-label: root.name + ". " + root.note + (root.ready ? "" : ". Coming later.");
+    accessible-label: root.name + ". " + root.note;
     HorizontalLayout {
         spacing: 16px;
         VerticalLayout {
@@ -267,7 +269,6 @@ export component SettingRow inherits Rectangle {
             Label { text: root.name; font-size: 15px; font-weight: 600; }
             Soft { text: root.note; font-size: 14px; }
         }
-        if !root.ready: Soft { text: "Coming later"; }
         if root.ready && root.action != "": VerticalLayout {
             alignment: center;
             Button { text: root.action; activated => { root.flip(); } }

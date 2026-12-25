@@ -252,7 +252,7 @@ fn folder() -> PathBuf {
 #[cfg(feature = "software")]
 type Screen = (&'static str, fn(&MainWindow));
 #[cfg(feature = "software")]
-const SCREENS: [Screen; 23] = [
+const SCREENS: [Screen; 22] = [
     ("activity", |w| {
         w.set_tech(false);
         w.set_range(0);
@@ -284,12 +284,11 @@ const SCREENS: [Screen; 23] = [
         w.set_hide_verified(true);
     }),
     ("search", |w| w.set_query("mull".into())),
-    ("privacy", |w| {
+    ("settings", |w| {
         w.set_query("".into());
         w.set_hide_verified(false);
         w.set_view(1);
     }),
-    ("settings", |w| w.set_view(2)),
     ("settings-asking", |w| {
         w.set_can_count(true);
         w.set_shorter(8);
@@ -511,7 +510,7 @@ fn keys() -> Result<(), PlatformError> {
         let tab = || press(Key::Tab.into());
         let enter = || press(Key::Return.into());
         let mut log = String::new();
-        // Order: Activity, Privacy, Settings, search, All, Blocked, Hidden, Hide verified,
+        // Order: Activity, Settings, search, All, Blocked, Hidden, Hide verified,
         // Now, Today, This week, first heading, first app, its switch, and so on.
         tab();
         tab();
@@ -520,7 +519,7 @@ fn keys() -> Result<(), PlatformError> {
         press(Key::Backtab.into());
         enter();
         log += &format!("Shift+Tab, Enter: view {} (want 0)\n", window.get_view());
-        (0..3).for_each(|_| tab());
+        (0..2).for_each(|_| tab());
         press("st".into());
         log += &format!("typed in search: '{}' (want 'st')\n", window.get_query());
         press(Key::Escape.into());
@@ -694,14 +693,13 @@ fn next(cycle: usize, count: usize, log: Rc<RefCell<String>>) {
     let (window, _) = open(true, 10, from(), None).expect("window");
     window.show().expect("show");
     type Step = fn(&MainWindow);
-    const STEPS: [Step; 9] = [
+    const STEPS: [Step; 8] = [
         |w| w.window().set_size(PhysicalSize::new(760, 560)),
         |w| w.set_open(1),
         |w| w.window().set_size(PhysicalSize::new(1600, 1000)),
         |w| w.set_range(2),
         |w| w.set_hide_verified(true),
         |w| w.set_view(1),
-        |w| w.set_view(2),
         |w| w.set_view(0),
         |w| w.set_open(-1),
     ];

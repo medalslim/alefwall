@@ -14,7 +14,7 @@ use alefwall_core::{
     verified::Signature,
 };
 
-use crate::book::{self, State, World};
+use crate::book::{self, Route, State, World};
 
 #[derive(Clone, Copy)]
 struct App {
@@ -163,6 +163,11 @@ fn world(kb: &[f64]) -> World {
             tool: None,
             reaches_out: true,
             skips_vpn: app.skips_vpn,
+            route: match app.name {
+                MULLVAD => Route::Itself,
+                _ if app.skips_vpn => Route::Around,
+                _ => Route::Through,
+            },
             vpn: None,
             places: app.places.iter().enumerate().map(place).collect(),
         }

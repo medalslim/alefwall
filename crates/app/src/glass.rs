@@ -8,6 +8,32 @@ type Colour = [f32; 3];
 const WHITE: Colour = [255.0; 3];
 const RED: Colour = [255.0, 122.0, 112.0];
 
+/// What the colour of a tube says. The words beside it say the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Tone {
+    /// It isn't known how the traffic goes.
+    #[default]
+    Unknown,
+    /// No VPN is in use.
+    Open,
+    Through,
+    Around,
+    Look,
+}
+
+impl Tone {
+    /// The same colours as in parts.slint, but for the blue, and how strong the light is.
+    fn light(self) -> (Colour, f32) {
+        match self {
+            Self::Unknown => ([169.0, 169.0, 174.0], 0.7),
+            Self::Open => ([245.0, 245.0, 247.0], 1.0),
+            Self::Through => ([110.0, 220.0, 154.0], 1.0),
+            Self::Around => ([76.0, 155.0, 255.0], 1.0),
+            Self::Look => ([242.0, 190.0, 92.0], 1.0),
+        }
+    }
+}
+
 /// Heights in the window's own units.
 pub const TUBE: f32 = 24.0;
 const LINE: f32 = 56.0;
@@ -135,26 +161,14 @@ pub fn switch(on: f32, over: bool, s: f32) -> Image {
     let all = [0.0, 0.0, 48.0, 26.0];
     let track = Rounded { x: 0.0, y: 0.0, w: 48.0, h: 26.0, r: 13.0 };
     let lit = on.clamp(0.0, 1.0);
+    let between = |off: Colour, on: Colour| [0, 1, 2].map(|i| mix(off[i], on[i], lit));
     let within = |d: f32| (0.5 - d * s).clamp(0.0, 1.0);
-    c.blend(all, [123.0, 123.0, 126.0], |x, y| within(track.edge(x, y)) * lit);
-    let (soft, line) = (0.07 * (1.0 - lit), if over { 0.5 } else { 0.25 });
-    c.blend(all, WHITE, |x, y| {
-        let d = track.edge(x, y);
-        within(d) * mix(soft, 1.0, (d * s + s + 0.5).clamp(0.0, 1.0) * line)
-    });
+    let bright = if over { 14.0 } else { 0.0 };
+    let ground = between([58.0, 58.0, 64.0], [245.0, 245.0, 247.0]).map(|c| (c + bright).min(255.0));
+    c.blend(all, ground, |x, y| within(track.edge(x, y)));
     let knob = mix(13.0, 35.0, on);
-    c.blend(all, [0.0; 3], |x, y| {
-        let far = (x - knob).hypot(y - 15.0);
-        within(track.edge(x, y)) * 0.5 * smooth(1.0 - (far - 8.0) / 5.0)
-    });
-    for shade in 0..20 {
-        let grey = mix(255.0, 201.0, shade as f32 / 19.0);
-        let top = 3.0 + shade as f32;
-        c.blend([knob - 11.0, top, knob + 11.0, top + 1.0], [grey, grey, grey + 1.0], |x, y| {
-            let mine = (y - top) >= 0.0 && (y - top) < 1.0;
-            within((x - knob).hypot(y - 13.0) - 10.0) * f32::from(u8::from(mine))
-        });
-    }
+    let ink = between([169.0, 169.0, 174.0], [23.0, 23.0, 26.0]);
+    c.blend(all, ink, |x, y| within((x - knob).hypot(y - 13.0) - 10.0));
     c.image()
 }
 
@@ -380,6 +394,7 @@ pub struct Tube {
     pub power: f32,
     pub incoming: bool,
     pub blocked: bool,
+    pub tone: Tone,
     /// Seconds into the wait for a blocked app's next try.
     pub time: f32,
     /// How many lights have gone by, and how much of the next one.
@@ -427,13 +442,14 @@ impl Tube {
     pub fn still(&self, w: f32, s: f32) -> Image {
         let mut c = Canvas::new(pixels(w, s), pixels(TUBE, s), s);
         let (shut, parts) = (self.shut(), self.parts(w));
-        let lit = 1.0 - shut.clamp(0.0, 1.0);
+        let (colour, strength) = self.tone.light();
+        let lit = strength * (1.0 - shut.clamp(0.0, 1.0));
         for (a, b) in parts {
             c.capsule(a, 0.0, b - a, TUBE);
             if lit > 0.0 && b - a > 6.0 {
                 let inner = Rounded { x: a + 3.0, y: 3.0, w: b - a - 6.0, h: 18.0, r: 9.0 };
                 let inside = |px: f32, py: f32| (0.5 - inner.edge(px, py) * s).clamp(0.0, 1.0);
-                c.blend_long([a, 3.0, b, 21.0], 13.0, WHITE, inside, |px| mix(0.34, 0.2, px / w) * self.power * lit);
+                c.blend_long([a, 3.0, b, 21.0], 13.0, colour, inside, |px| mix(0.34, 0.2, px / w) * self.power * lit);
             }
         }
         if self.blocked && shut > 0.02 {
@@ -484,7 +500,8 @@ impl Tube {
         let (s, width) = (c.s, c.w);
         let (span, long) = (self.span(), mix(16.0, 210.0, self.power));
         let to = if self.incoming { -1.0 } else { 1.0 };
-        let bright = mix(0.55, 0.95, self.power) * lit;
+        let (colour, strength) = self.tone.light();
+        let bright = mix(0.55, 0.95, self.power) * lit * strength;
         let round = self.thickness() / 2.0 * s;
         // The strength and half the height of the light in every column.
         let mut across = vec![(0.0f32, 0.0f32); width];
@@ -507,11 +524,13 @@ impl Tube {
                 *half = half.max((round * round - near * near).max(0.0).sqrt());
             }
         }
-        let grey = |a: f32| {
-            let v = (a * 255.0) as i32 as u8;
-            Rgba8Pixel::new(v, v, v, v)
-        };
-        let full: Vec<_> = across.iter().map(|l| grey(l.0)).collect();
+        // Every strength of the colour, worked out once.
+        let shades: Vec<_> = (0..=255u8).map(|a| {
+            let [r, g, b] = colour.map(|c| (c * f32::from(a) / 255.0).round() as u8);
+            Rgba8Pixel::new(r, g, b, a)
+        }).collect();
+        let shade = |a: f32| shades[usize::from((a * 255.0) as u8)];
+        let full: Vec<_> = across.iter().map(|l| shade(l.0)).collect();
         let middle = c.h as f32 / 2.0;
         let lines = c.px.make_mut_slice().chunks_exact_mut(width);
         for (py, line) in lines.enumerate() {
@@ -533,7 +552,7 @@ impl Tube {
                     for x in from..end {
                         let (a, half) = across[x];
                         if a > 0.0 {
-                            line[x] = grey(a * (half - off + 0.5).clamp(0.0, 1.0));
+                            line[x] = shade(a * (half - off + 0.5).clamp(0.0, 1.0));
                         }
                     }
                 }
@@ -676,8 +695,10 @@ mod tests {
                     for (from, extra, names) in [
                         (28.0, 0.0, &["text", "soft", "dim"][..]),
                         (88.0, 0.085, &["text", "soft"]),
-                        (180.0, 0.08, &["text", "soft", "look", "blocked"]),
+                        (180.0, 0.08, &["text", "soft", "good", "around", "unknown", "look", "blocked"]),
                     ] {
+                        // No rows lie in the menu, only words.
+                        let extra = if part == 0 && from == 180.0 { 0.0 } else { extra };
                         let under = light(brightest(part, from, extra));
                         for name in names {
                             let ratio = (light(colour(name)) + 0.05) / (under + 0.05);
@@ -690,10 +711,19 @@ mod tests {
     }
 
     #[test]
+    fn tubes_have_the_same_colours_as_the_words() {
+        let names = [(Tone::Unknown, "unknown"), (Tone::Open, "text"), (Tone::Through, "good"), (Tone::Look, "look")];
+        for (tone, name) in names {
+            assert_eq!(tone.light().0, colour(name), "{name}");
+        }
+        assert_eq!(RED, colour("blocked"));
+    }
+
+    #[test]
     fn pictures_have_the_asked_size_at_any_scaling() {
         for s in [1.0, 1.25, 1.5, 1.75, 2.0] {
             for blocked in [false, true] {
-                let t = Tube { app: 1, power: 0.3, incoming: true, blocked, time: 2.0, since: 99.0, gone: 5, part: 0.4, calm: false };
+                let t = Tube { app: 1, power: 0.3, incoming: true, blocked, tone: Tone::Through, time: 2.0, since: 99.0, gone: 5, part: 0.4, calm: false };
                 let still = t.still(402.0, s).size();
                 assert_eq!((still.width, still.height), (pixels(402.0, s) as u32, pixels(24.0, s) as u32));
                 let light = t.light(402.0, s).size();
@@ -705,7 +735,7 @@ mod tests {
 
     #[test]
     fn a_resting_blocked_tube_has_nothing_moving() {
-        let t = Tube { app: 4, power: 0.0, incoming: false, blocked: true, time: 4.0, since: 99.0, gone: 0, part: 0.0, calm: false };
+        let t = Tube { app: 4, power: 0.0, incoming: false, blocked: true, tone: Tone::Look, time: 4.0, since: 99.0, gone: 0, part: 0.0, calm: false };
         assert!(!t.trying());
         let light = t.light(402.0, 1.0).to_rgba8_premultiplied().unwrap();
         assert!(light.as_slice().iter().all(|p| p.a == 0));

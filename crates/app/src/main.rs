@@ -24,9 +24,9 @@ use alefwall_core::{
     groups::Group,
     misused::Tool,
 };
-use book::{Entry, Filter, State, Vpn, World, toggle};
+use book::{App, Entry, Filter, Route, State, Vpn, World, toggle};
 use feed::{Feed, Health};
-use glass::Rounded;
+use glass::{Rounded, Tone};
 use safety::{Opening, Settings, locked};
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, Image, Model, ModelRc, PlatformError,
@@ -177,12 +177,13 @@ fn show_vpn(window: &MainWindow, conflicts: &Conflicts, state: &State, world: &W
     });
     window.set_problem(problem.unwrap_or_default());
     let theme = window.global::<Theme>();
-    let (grey, amber, red) = (theme.get_soft(), theme.get_look(), theme.get_blocked());
+    let (grey, blue) = (theme.get_soft(), theme.get_around());
+    let (amber, red) = (theme.get_look(), theme.get_blocked());
     let skipping = match world.skipping_vpn(state) {
-        0 if world.live.is_some() => ("No app is set to skip it".into(), grey),
+        0 if world.live.is_some() => ("None set to skip it".into(), grey),
         0 => ("All apps use it".into(), grey),
-        1 => ("1 app skips it".into(), amber),
-        more => (format!("{more} apps skip it"), amber),
+        1 => ("1 app around it".into(), blue),
+        more => (format!("{more} apps around it"), blue),
     };
     let still = |text: &str, ink: Color| (text.to_string(), ink);
     let vpn = match (&world.live, showing) {
@@ -198,7 +199,7 @@ fn show_vpn(window: &MainWindow, conflicts: &Conflicts, state: &State, world: &W
         }
         Vpn::Connecting => (Shield::Look, "Mullvad", still("Reconnecting", amber)),
         Vpn::Blocking => (Shield::Look, "Mullvad", still("Blocking the internet", amber)),
-        Vpn::Off => (Shield::Off, "Mullvad off", still("Not in use", amber)),
+        Vpn::Off => (Shield::Off, "Mullvad off", still("Not in use", grey)),
         Vpn::Missing => (Shield::Off, "No Mullvad", still("Not installed", grey)),
         Vpn::Unknown => (Shield::Off, "Mullvad", still("Didn't answer", grey)),
         Vpn::On => (Shield::On, "Mullvad on", skipping),
@@ -605,6 +606,27 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     Ok((window, traffic))
 }
 
+/// The demo's VPN can be off too, for its card about that.
+fn route(app: &App, demo: bool, vpn: Shield) -> Route {
+    match vpn {
+        Shield::Off if demo => Route::Open,
+        Shield::Look | Shield::Blocked if demo => Route::Unknown,
+        _ => app.route,
+    }
+}
+
+/// An app that is worth a look stays amber, whichever way it goes.
+fn tone(app: &App, group: Group, route: Route) -> Tone {
+    match route {
+        _ if group == Group::Unsure => Tone::Look,
+        _ if app.unusual.is_some() || app.tool.is_some() && app.reaches_out => Tone::Look,
+        Route::Unknown => Tone::Unknown,
+        Route::Open => Tone::Open,
+        Route::Through | Route::Itself => Tone::Through,
+        Route::Around => Tone::Around,
+    }
+}
+
 fn fill(
     window: &MainWindow,
     rows: &VecModel<Item>,
@@ -614,16 +636,18 @@ fn fill(
     world: &World,
 ) {
     let range = window.get_range().clamp(0, 4) as usize;
+    let theme = window.global::<Theme>();
     let row = |i: usize| {
         let (app, blocked) = (&world.apps[i], state.blocks(&world.apps[i]));
         let demo = world.live.is_none();
         let badge = app.tool.filter(|_| app.reaches_out);
-        let skips = app.skips_vpn && !blocked && !matches!(window.get_vpn(), Shield::Off | Shield::Blocked);
+        let route = route(app, demo, window.get_vpn());
+        // Which way it is set to go is true at any time, the rest only now.
+        let known = !blocked && (app.skips_vpn || range == 0 && (app.power > 0.0 || route == Route::Itself));
         AppRow {
             id: i as i32,
             name: app.name.as_str().into(),
             icon_key: app.icon.as_str().into(),
-            letter: app.name.chars().take(1).collect::<String>().to_uppercase().into(),
             maker: app.maker.as_str().into(),
             doing: match window.get_vpn() {
                 _ if !demo => &app.doing,
@@ -638,7 +662,12 @@ fn fill(
             amount: app.amount[range].as_str().into(),
             incoming: app.incoming,
             blocked,
-            skips_vpn: skips,
+            route: if known { route.words() } else { "" }.into(),
+            route_ink: match route {
+                Route::Through | Route::Itself => theme.get_good(),
+                Route::Around => theme.get_around(),
+                Route::Open | Route::Unknown => theme.get_unknown(),
+            },
             file: app.file.as_str().into(),
             signature: app.signature_text().into(),
             vpn: match (&app.vpn, window.get_vpn()) {
@@ -654,7 +683,6 @@ fn fill(
             warning: match badge {
                 _ if app.unusual.is_some() => "Sending more than usual",
                 Some(tool) => tool.short(),
-                None if skips => "Not using VPN",
                 None => "",
             }
             .into(),
@@ -720,6 +748,8 @@ fn fill(
         items.push(item);
     }
     let moving = window.get_lively() && window.global::<Theme>().get_motion();
+    let tones = world.apps.iter().enumerate().map(|(i, app)| tone(app, world.group(i, state), route(app, world.live.is_none(), window.get_vpn())));
+    traffic.borrow_mut().dye(tones);
     traffic.borrow_mut().show(&open, state, range, moving);
     traffic.borrow_mut().place(tops);
     let same = |old: &Item, new: &Item| (old.kind, old.group, old.app.id) == (new.kind, new.group, new.app.id);

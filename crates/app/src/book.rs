@@ -56,6 +56,7 @@ pub struct App {
     /// It has a connection to the internet now.
     pub reaches_out: bool,
     pub skips_vpn: bool,
+    pub route: Route,
     /// How it uses the VPN, if that does not depend on what is blocked.
     pub vpn: Option<String>,
     pub places: Vec<Place>,
@@ -79,6 +80,32 @@ impl App {
             Signature::Bad => "Not valid",
             Signature::None => "None",
             Signature::Unknown => "Not checked",
+        }
+    }
+}
+
+/// How an app's traffic goes now.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Route {
+    #[default]
+    Unknown,
+    /// No VPN is in use.
+    Open,
+    Through,
+    /// All of it, or a part.
+    Around,
+    /// It is the VPN.
+    Itself,
+}
+
+impl Route {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Unknown => "Can't tell",
+            Self::Open => "",
+            Self::Through => "Through VPN",
+            Self::Around => "Around VPN",
+            Self::Itself => "Your VPN",
         }
     }
 }
@@ -129,7 +156,7 @@ pub struct World {
 /// What the person has chosen. Kept before each change, so it can be undone.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
-    /// Only ever filled in the demo: Alefwall cannot block anything yet.
+    /// Only ever filled in the demo: the real window only watches.
     pub blocked: BTreeSet<String>,
     pub hidden: BTreeSet<String>,
     /// Apps that the person put in another group.

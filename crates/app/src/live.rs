@@ -48,7 +48,7 @@ use mullvad::{Mullvad, Status};
 use net::{Cards, Link, News, Paths};
 
 use crate::safety::locked;
-use crate::book::{App, Live, Place, Unusual, Vpn, World};
+use crate::book::{App, Live, Place, Route, Unusual, Vpn, World};
 
 /// Whether anyone can see the window. If not, it looks less often.
 static WATCHED: AtomicBool = AtomicBool::new(true);
@@ -503,17 +503,17 @@ fn describe(
 
     let skips = look.status.vpn == Vpn::On && look.status.skipping.contains(&path.to_lowercase());
     let outside = |l: &&&&Link| !look.tunnel.contains(&l.local);
-    let vpn = match look.status.vpn {
-        Vpn::Missing => "Not installed",
-        Vpn::Unknown => "Not known",
-        Vpn::Off => "Mullvad is off",
-        Vpn::Connecting | Vpn::Blocking => "Not connected",
-        Vpn::On if vpn_itself => "On",
-        Vpn::On if skips => "Not used",
-        Vpn::On if far.is_empty() => "Nothing to see now",
-        Vpn::On if look.tunnel.is_empty() => "Not known",
-        Vpn::On if far.iter().filter(outside).count() == 0 => "Used",
-        Vpn::On => "Not used by all",
+    let (vpn, route) = match look.status.vpn {
+        Vpn::Missing => ("Not installed", Route::Open),
+        Vpn::Unknown => ("Can't tell", Route::Unknown),
+        Vpn::Off => ("Mullvad is off", Route::Open),
+        Vpn::Connecting | Vpn::Blocking => ("Not connected", Route::Unknown),
+        Vpn::On if vpn_itself => ("On", Route::Itself),
+        Vpn::On if skips => ("Not used", Route::Around),
+        Vpn::On if far.is_empty() => ("Nothing to see now", Route::Unknown),
+        Vpn::On if look.tunnel.is_empty() => ("Can't tell", Route::Unknown),
+        Vpn::On if far.iter().filter(outside).count() == 0 => ("Used", Route::Through),
+        Vpn::On => ("Not used by all", Route::Around),
     };
 
     App {
@@ -554,6 +554,7 @@ fn describe(
         reaches_out: !far.is_empty(),
         signature,
         skips_vpn: skips,
+        route,
         vpn: Some(vpn.into()),
         places: places(links),
     }
@@ -977,7 +978,7 @@ mod tests {
 
     #[test]
     fn without_the_vpn_it_does_not_claim_anything() {
-        for (vpn, words) in [(Vpn::Off, "Mullvad is off"), (Vpn::Missing, "Not installed"), (Vpn::Unknown, "Not known"), (Vpn::Blocking, "Not connected")] {
+        for (vpn, words) in [(Vpn::Off, "Mullvad is off"), (Vpn::Missing, "Not installed"), (Vpn::Unknown, "Can't tell"), (Vpn::Blocking, "Not connected")] {
             let world = pretend(vpn, false);
             assert!(world.apps.iter().all(|app| app.vpn.as_deref() == Some(words) && !app.skips_vpn));
         }

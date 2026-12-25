@@ -8,7 +8,7 @@ use slint::{Image, Model, ModelRc, VecModel};
 use crate::{
     book::{App, State, World},
     feed::{Feed, Health},
-    glass::{self, SPLIT, TRY, Tube},
+    glass::{self, SPLIT, TRY, Tone, Tube},
 };
 
 /// Above this much traffic, a light moves in every frame; below it, in every second or
@@ -47,6 +47,7 @@ struct Flow {
     since: Option<f64>,
     /// The last picture showed something that has to be cleared up.
     unsettled: bool,
+    tone: Tone,
     still: Turn,
     light: Turn,
 }
@@ -61,6 +62,7 @@ impl Flow {
             lights: 1000.0,
             since: None,
             unsettled: false,
+            tone: Tone::default(),
             still: Turn::new(),
             light: Turn::new(),
         }
@@ -127,6 +129,17 @@ impl Traffic {
         (self.shown, self.state, self.range) = (shown.to_vec(), state.clone(), range);
     }
 
+    /// Gives every tube its colour.
+    pub fn dye(&mut self, tones: impl Iterator<Item = Tone>) {
+        for (flow, tone) in self.flows.iter_mut().zip(tones) {
+            if flow.tone != tone {
+                flow.tone = tone;
+                flow.still.again();
+                flow.light.again();
+            }
+        }
+    }
+
     /// Where the rows are, for `in_view`.
     pub fn place(&mut self, tops: Vec<f32>) {
         self.tops = tops;
@@ -154,6 +167,7 @@ impl Traffic {
             power: flow.power,
             incoming: self.world.apps[app].incoming,
             blocked: self.blocked(app),
+            tone: flow.tone,
             time: (self.time % f64::from(TRY.0)) as f32,
             since: flow.since.map_or(f32::MAX, |s| s as f32),
             gone: flow.lights.floor() as i64,
@@ -344,6 +358,18 @@ mod tests {
         (0..12).for_each(|_| _ = t.pass(0.05, 3, ALL));
         assert_eq!(stills(&t), still, "empty tubes stay as they are");
         assert_eq!(more(lights(&t), &light), [12, 12, 4, 4, 0, 4, 4, 4]);
+    }
+
+    #[test]
+    fn only_a_new_colour_is_drawn_again() {
+        let mut t = all_apps();
+        t.dye([Tone::Through; 8].into_iter());
+        let (still, light) = (stills(&t), lights(&t));
+        t.dye([Tone::Through; 8].into_iter());
+        assert_eq!((stills(&t), lights(&t)), (still.clone(), light.clone()));
+        t.dye([Tone::Through, Tone::Around].into_iter());
+        assert_eq!(more(stills(&t), &still)[..3], [0, 1, 0]);
+        assert_eq!(more(lights(&t), &light)[..3], [0, 1, 0]);
     }
 
     #[test]
