@@ -250,7 +250,7 @@ impl Book {
             known.rate = (even(known.rate.0, now.down), even(known.rate.1, now.up));
         }
         kept.diary.open(look.minute, look.counted.on);
-        if look.counted.missed {
+        if look.counted.on && look.counted.missed {
             kept.diary.miss(look.minute);
             kept.unsaved = true;
             self.missed_at = Some(look.time);
@@ -648,6 +648,7 @@ pub fn source(history: History, counting: Counting) -> impl FnMut() -> Arc<World
     let mut cards: Option<(Cards, f64)> = None;
     let (mut saved, mut saved_recent) = (0.0, 0.0);
     let mut before = HashMap::new();
+    let mut unfinished = false;
     move || {
         let mut look = Look { time: start.elapsed().as_secs_f64(), minute: local_minute(), ..Look::default() };
         look.status = mullvad.newest();
@@ -655,6 +656,8 @@ pub fn source(history: History, counting: Counting) -> impl FnMut() -> Arc<World
         look.udp = net::udp().unwrap_or_default();
         look.opened = news.since(&look.links);
         look.counted = counting.take();
+        // The look before failed, and the bytes it had were lost with it.
+        look.counted.missed |= std::mem::replace(&mut unfinished, true);
         let pids: HashSet<_> = look.links.iter().map(|l| l.pid).chain(look.udp.iter().copied()).chain(look.counted.amounts.keys().copied()).collect();
         // Asked anew each time, because Windows uses process numbers again.
         // One that has just ended is still known from the look before.
@@ -679,6 +682,7 @@ pub fn source(history: History, counting: Counting) -> impl FnMut() -> Arc<World
             saved_recent = look.time;
             kept.save_recent();
         }
+        unfinished = false;
         Arc::new(world)
     }
 }
