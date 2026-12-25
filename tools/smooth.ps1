@@ -14,6 +14,7 @@ $tests = [ordered]@{
     slowdata = @{ DATA = 'slow' }
     scroll   = @{ ACT = 'scroll'; APPS = '200' }
     scroll24 = @{ ACT = 'scroll'; APPS = '24' }
+    storm    = @{ LIVE = 'storm'; APPS = '500'; ACT = 'scroll' }
     resize   = @{ ACT = 'resize' }
     slowpc   = @{ ACT = 'watch'; HOLD_UP = '130' }
     busy     = @{ LOAD = '1' }

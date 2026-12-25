@@ -5,6 +5,8 @@ mod data;
 mod files;
 mod mullvad;
 mod net;
+#[cfg(any(test, feature = "trial"))]
+pub mod storm;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},

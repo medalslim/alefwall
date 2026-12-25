@@ -5,7 +5,7 @@
 //! a list of ALEFWALL_TRIAL_APPS,
 //! `safe` starts after an unfinished start, and `stuck` freezes while closing.
 //! With a real window, which only opens on the separate desktop made by
-//! tools/compare.ps1: `idle` keeps it open, and `cycles` opens, resizes, switches
+//! tools/compare.ps1: `idle` keeps it open, `stay` does so with made-up data, and `cycles` opens, resizes, switches
 //! and closes it ALEFWALL_TRIAL_CYCLES times (50 if not given). `smooth` times frames
 //! and clicks, and `load` keeps the processor busy; see tools/smooth.ps1.
 
@@ -56,6 +56,11 @@ pub fn run() -> Result<(), PlatformError> {
     BackendSelector::new().select()?;
     match check.as_str() {
         "cycles" => cycles(),
+        "stay" => {
+            let (window, traffic, _) = crate::prepare(&folder(), false, from())?;
+            let _beat = crate::motion::start(&window, traffic);
+            window.run()
+        }
         _ => crate::launch(folder()),
     }
 }
@@ -66,6 +71,7 @@ fn from() -> From {
     match env::var("ALEFWALL_TRIAL_LIVE").as_deref() {
         Ok("here") => From::Here(crate::live::history(&folder())),
         Ok("off") => From::Pretend(crate::book::Vpn::Off, false),
+        Ok("storm") => From::Storm(number("ALEFWALL_TRIAL_APPS").unwrap_or(500)),
         Ok("counting") => From::Pretend(crate::book::Vpn::On, true),
         Ok(_) => From::Pretend(crate::book::Vpn::On, false),
         Err(_) => From::Sample,

@@ -142,6 +142,9 @@ enum From {
     Sample,
     #[cfg(feature = "trial")]
     Pretend(Vpn, bool),
+    /// This many made-up apps, busy all the time.
+    #[cfg(feature = "trial")]
+    Storm(u32),
 }
 
 /// Shows the most serious problem, or none, and how the VPN is doing.
@@ -357,6 +360,12 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
         From::Sample => {
             state = sample::state();
             (sample::first(), Feed::start(sample::first(), sample::pause, sample::source()))
+        }
+        #[cfg(feature = "trial")]
+        From::Storm(apps) => {
+            let mut storm = live::storm::Storm::new(apps, folder.as_deref().expect("a folder"));
+            let first = Arc::new(storm.look());
+            (first.clone(), Feed::start(first, sample::pause, move || Arc::new(storm.look())))
         }
         #[cfg(feature = "trial")]
         From::Pretend(vpn, counting) => {
