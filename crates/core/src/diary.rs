@@ -14,6 +14,8 @@ use std::{
 pub const MOST_BYTES: usize = 1024 * 1024;
 /// A week, and the day that is not over yet.
 const HOURS_KEPT: u32 = 8 * 24;
+/// The newest changes, kept beside the file between two saves of it.
+pub const MOST_RECENT_BYTES: usize = 64 * 1024;
 const FIRST_LINE: &str = "alefwall history 3";
 const SECOND: &str = "alefwall history 2";
 const OLDER: &str = "alefwall history 1";
@@ -398,8 +400,67 @@ impl Diary {
         Some(diary)
     }
 
+    /// Only what changed in or after this minute.
+    pub fn since(&self, minute: u64) -> Self {
+        let recent = |page: &Page| Page {
+            path: page.path.clone(),
+            name: page.name.clone(),
+            hours: page.hours.range(hour(minute)..).map(|(&hour, &bits)| (hour, bits)).collect(),
+            days: page.days.range(day(minute)..).map(|(&day, &one)| (day, one)).collect(),
+            companies: page.companies.iter().filter(|(_, days)| days.1 >= day(minute)).map(|(name, &days)| (name.clone(), days)).collect(),
+            old: Vec::new(),
+            ..*page
+        };
+        Self {
+            pages: self.pages.iter().filter(|(_, page)| page.last >= minute).map(|(key, page)| (key.clone(), recent(page))).collect(),
+            open: self.open.range(day(minute)..).map(|(&day, &counted)| (day, counted)).collect(),
+            ..*self
+        }
+    }
+
+    /// Adds what `since` gave. Everything in it only ever grows, so the larger number is
+    /// the newer one, and adding it twice changes nothing.
+    fn add(&mut self, recent: Self) {
+        self.began = self.began.into_iter().chain(recent.began).min();
+        for (day, new) in recent.open {
+            let counted = self.open.entry(day).or_default();
+            counted.minutes = counted.minutes.max(new.minutes);
+            counted.last = counted.last.max(new.last);
+            counted.missed |= new.missed;
+        }
+        for (key, new) in recent.pages {
+            let Some(page) = self.pages.get_mut(&key) else {
+                self.pages.insert(key, new);
+                continue;
+            };
+            (page.path, page.name) = (new.path, new.name);
+            page.last = page.last.max(new.last);
+            for (hour, bits) in new.hours {
+                *page.hours.entry(hour).or_default() |= bits;
+            }
+            for (day, new) in new.days {
+                let one = page.days.entry(day).or_default();
+                *one = Day { links: one.links.max(new.links), sent: one.sent.max(new.sent), received: one.received.max(new.received) };
+            }
+            for (name, days) in new.companies {
+                let known = page.companies.entry(name).or_insert(days);
+                known.1 = known.1.max(days.1);
+            }
+        }
+    }
+
     /// What was kept, or an empty one and whether a damaged file was set aside.
     pub fn load(file: &Path) -> (Self, bool) {
+        let (mut diary, damaged) = Self::load_file(file);
+        let recent = file.with_extension("recent");
+        if fs::metadata(&recent).is_ok_and(|about| about.len() <= MOST_RECENT_BYTES as u64) {
+            let text = fs::read_to_string(recent).ok();
+            text.as_deref().and_then(Self::parse).into_iter().for_each(|recent| diary.add(recent));
+        }
+        (diary, damaged)
+    }
+
+    fn load_file(file: &Path) -> (Self, bool) {
         let bytes = match fs::metadata(file) {
             Ok(about) if about.len() <= 2 * MOST_BYTES as u64 => fs::read(file).unwrap_or_default(),
             Ok(_) => Vec::new(),
@@ -421,7 +482,19 @@ impl Diary {
 
     /// Writes a new file completely before it replaces the old one.
     pub fn save(&self, file: &Path) -> io::Result<()> {
-        replace(file, self.text().as_bytes(), "new")
+        replace(file, self.text().as_bytes(), "new")?;
+        // All of it is in the file now.
+        let _ = fs::remove_file(file.with_extension("recent"));
+        Ok(())
+    }
+
+    /// Saves only what is new since the file was last saved, in or after this minute.
+    pub fn save_recent(&self, file: &Path, minute: u64) -> io::Result<()> {
+        let text = self.since(minute).text();
+        if text.len() > MOST_RECENT_BYTES {
+            return self.save(file);
+        }
+        replace(&file.with_extension("recent"), text.as_bytes(), "recent-new")
     }
 
     /// The packed days, which change once a day at most. To be saved before the rest, so
@@ -433,7 +506,7 @@ impl Diary {
     /// Deletes everything, in memory and on disk, with every older copy.
     pub fn delete(&mut self, file: &Path) -> io::Result<()> {
         self.clear();
-        for old in ["txt", "new", "damaged", "days", "days-new", "days-damaged"] {
+        for old in ["recent", "recent-new", "txt", "new", "damaged", "days", "days-new", "days-damaged"] {
             match fs::remove_file(file.with_extension(old)) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
@@ -537,6 +610,47 @@ mod tests {
         assert!(!diary.text().contains("Two"), "gone after eight days");
         (0..500).for_each(|n| diary.reach("a", &n.to_string(), NOW));
         assert!(diary.text().lines().count() < 80);
+    }
+
+    #[test]
+    fn a_crash_loses_only_what_came_after_the_last_small_save() {
+        let folder = std::env::temp_dir().join(format!("alefwall-recent-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("history.txt");
+        let use_it = |diary: &mut Diary, minute: u64| {
+            for key in ["a", "b"] {
+                diary.mark(key, "p", key, minute);
+                diary.count(key, minute, 10, 20);
+                diary.connect(key, minute, 2, 1);
+                diary.reach(key, &format!("company {}", minute / 7), minute);
+            }
+        };
+        let mut diary = Diary::default();
+        (NOW - 3000..NOW).for_each(|minute| use_it(&mut diary, minute));
+        diary.save(&file).unwrap();
+        // Over midnight, with an app and a missed second that the file does not know.
+        let midnight = (NOW / 1440 + 1) * 1440;
+        for minute in NOW..midnight + 5 {
+            use_it(&mut diary, minute);
+        }
+        diary.mark("new", "p", "New", midnight + 5);
+        diary.miss(midnight + 5);
+        diary.save_recent(&file, NOW).unwrap();
+        assert_eq!(Diary::load(&file), (diary.clone(), false));
+        // As after a crash between the large save and the removal of the small one.
+        let small = fs::read(file.with_extension("recent")).unwrap();
+        diary.save(&file).unwrap();
+        assert!(!file.with_extension("recent").exists());
+        fs::write(file.with_extension("recent"), &small).unwrap();
+        assert_eq!(Diary::load(&file), (diary.clone(), false));
+        // Damage costs only the small file.
+        fs::write(file.with_extension("recent"), &small[..small.len() / 2]).unwrap();
+        assert_eq!(Diary::load(&file).0.apps().count(), 3);
+        fs::write(file.with_extension("recent"), b"\xff\0").unwrap();
+        assert_eq!(Diary::load(&file), (diary.clone(), false));
+        diary.delete(&file).unwrap();
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        fs::remove_dir(folder).unwrap();
     }
 
     #[test]

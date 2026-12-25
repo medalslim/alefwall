@@ -547,8 +547,9 @@ fn keys() -> Result<(), PlatformError> {
             log += &format!("Down, Enter: opened app {} (want 4 in the demo)\n", window.get_open());
             // The question about the VPN: Escape and Enter both keep it on.
             window.set_open(-1);
+            let mullvad = window.get_items().iter().find(|item| item.app.name == crate::sample::MULLVAD).expect("Mullvad").app.id;
             for (name, key) in [("Escape", Key::Escape), ("Enter", Key::Return)] {
-                window.invoke_flip(crate::sample::MULLVAD as i32);
+                window.invoke_flip(mullvad);
                 let asked = window.global::<crate::Theme>().get_asking();
                 window.window().take_snapshot().expect("question");
                 slint::platform::update_timers_and_animations();

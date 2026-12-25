@@ -20,7 +20,7 @@ $System = [Environment]::GetFolderPath('System')
 $env:PSModulePath = Join-Path $System 'WindowsPowerShell\v1.0\Modules'
 $Files = 'alefwall.exe', 'alefwall-counter.exe', 'alefwall-recovery.exe'
 $Session = 'Alefwall data counter'
-$DataFiles = 'history.txt', 'history.days', 'settings.txt', 'settings.new', 'settings-damaged.txt', 'log.txt', 'log-older.txt', 'opening'
+$DataFiles = 'history.txt', 'history.recent', 'history.days', 'settings.txt', 'settings.new', 'settings-damaged.txt', 'log.txt', 'log-older.txt', 'opening'
 # Why it stopped, as exit codes, because the administrator part has no window.
 $Why = @{
     0 = 'Done.'

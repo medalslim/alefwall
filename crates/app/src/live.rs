@@ -61,8 +61,10 @@ pub fn pause() -> Duration {
 const LINGER: f64 = 60.0;
 /// The light in a tube moves this long after its app opened a connection.
 const STIR: f64 = 2.5;
-/// Seconds between two saves of the history.
-const SAVE: f64 = 300.0;
+/// Seconds between two saves of the whole history. In between, a small file takes what is
+/// new, so that a crash costs a minute at most and little is written.
+const SAVE: f64 = 900.0;
+const SAVE_RECENT: f64 = 50.0;
 /// More than this are not told apart. No PC comes close.
 const MOST_APPS: usize = 600;
 
@@ -73,6 +75,8 @@ pub struct Kept {
     /// Something is not on disk yet, and likewise for the packed days.
     unsaved: bool,
     old_unsaved: bool,
+    /// The minute of the last save of everything.
+    saved_at: u64,
 }
 
 pub type History = Arc<Mutex<Kept>>;
@@ -81,7 +85,7 @@ pub type History = Arc<Mutex<Kept>>;
 pub fn history(folder: &Path) -> (History, bool) {
     let file = folder.join("history.txt");
     let (diary, damaged) = Diary::load(&file);
-    (Arc::new(Mutex::new(Kept { diary, file, unsaved: false, old_unsaved: false })), damaged)
+    (Arc::new(Mutex::new(Kept { diary, file, unsaved: false, old_unsaved: false, saved_at: local_minute() })), damaged)
 }
 
 impl Kept {
@@ -93,6 +97,16 @@ impl Kept {
         // First the packed days, so that a day is never missing from both files.
         self.old_unsaved = self.old_unsaved && self.diary.save_old(&self.file).is_err();
         self.unsaved = self.old_unsaved || self.diary.save(&self.file).is_err();
+        if !self.unsaved {
+            self.saved_at = local_minute();
+        }
+    }
+
+    fn save_recent(&mut self) {
+        if self.unsaved {
+            // If it fails, the next one has the same and more. The clock may have been set back.
+            let _ = self.diary.save_recent(&self.file, self.saved_at.min(local_minute()));
+        }
     }
 
     pub fn keep(&self) -> u32 {
@@ -111,6 +125,7 @@ impl Kept {
         let sent = self.diary.today(key, local_minute()).sent;
         self.diary.accept(key, sent);
         self.unsaved = true;
+        self.save();
     }
 
     pub fn delete(&mut self) -> bool {
@@ -629,7 +644,7 @@ pub fn source(history: History, counting: Counting) -> impl FnMut() -> Arc<World
     let mullvad = Mullvad::new(|| WATCHED.load(Ordering::Relaxed));
     let (mut book, mut news) = (Book::default(), News::default());
     let mut cards: Option<(Cards, f64)> = None;
-    let mut saved = 0.0;
+    let (mut saved, mut saved_recent) = (0.0, 0.0);
     let mut before = HashMap::new();
     move || {
         let mut look = Look { time: start.elapsed().as_secs_f64(), minute: local_minute(), ..Look::default() };
@@ -656,8 +671,11 @@ pub fn source(history: History, counting: Counting) -> impl FnMut() -> Arc<World
         let mut kept = locked(&history);
         let world = book.write(&look, &mut kept, |path| files.about(path));
         if look.time - saved > SAVE {
-            saved = look.time;
+            (saved, saved_recent) = (look.time, look.time);
             kept.save();
+        } else if look.time - saved_recent > SAVE_RECENT {
+            saved_recent = look.time;
+            kept.save_recent();
         }
         Arc::new(world)
     }
@@ -725,7 +743,7 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
         };
         Some(About { name: Some(name.into()), signature: Signature::Valid(signed.into()) })
     };
-    let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false };
+    let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false, saved_at: 0 };
     // A week of made-up hours, then this look.
     for (pid, path) in look.paths.iter().filter(|(pid, _)| **pid != 6) {
         for back in (1..7 * 24 * 60u64).filter(|back| (back / 37 + u64::from(*pid) * 5) % (u64::from(*pid) + 2) == 0) {
@@ -844,7 +862,7 @@ mod tests {
 
     #[test]
     fn missed_traffic_is_never_shown_as_complete() {
-        let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false };
+        let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false, saved_at: 0 };
         let mut book = Book::default();
         let counted = |missed| Counted { on: true, missed, seconds: 1, amounts: HashMap::from([(1, Amount { down: 5_000, up: 0 })]) };
         let mut look = Look { minute: 224_000_640, counted: counted(false), ..Look::default() };
@@ -876,7 +894,7 @@ mod tests {
 
     #[test]
     fn a_new_company_is_told_once() {
-        let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false };
+        let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false, saved_at: 0 };
         let mut book = Book::default();
         let link = |remote: &str| Link { pid: 1, local: [10, 0, 0, 1].into(), local_port: 1, remote: remote.parse().unwrap(), port: 443 };
         let mut look = Look { paths: HashMap::from([(1, "C:\\tool.exe".into())]), minute: 224_000_640, ..Look::default() };
@@ -929,7 +947,7 @@ mod tests {
     #[test]
     fn a_row_keeps_its_place_and_lingers() {
         let mut book = Book::default();
-        let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false };
+        let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false, saved_at: 0 };
         let link = |pid, port| Link { pid, local: [10, 0, 0, 1].into(), local_port: port, remote: [203, 0, 113, 1].into(), port: 443 };
         let mut look = Look {
             links: vec![link(1, 1), link(2, 2)],
