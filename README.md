@@ -13,18 +13,19 @@ Alefwall is a personal firewall for Windows 11, written in Rust. It is at an ear
 - Names the company that runs the network an app connects to, from a table inside the program.
 - Keeps a history of when each app was online: 8 days in detail, and daily totals for up to a
   year. It stays on your PC, takes 3 MB at most and can be deleted in Settings.
-- Works alongside VPNs: traffic through a VPN is not counted twice.
+- Can work alongside a VPN without counting its traffic twice. Only one VPN is recognised so far;
+  see [counting](docs/counting.md).
 
 It needs no administrator rights for this, installs nothing and makes no internet connections.
 
 ## What it can't do yet
 
 - Block or allow apps.
-- Count data for each app. **This is built, but has not been tried with real traffic yet.** It has
-  only been tested with made-up numbers. It needs a small helper with administrator rights, which
-  can only be started from a protected folder under Program Files. The scripts that set that up
-  have only been tried on ordinary folders. See [docs/counting.md](docs/counting.md).
-- Say when an app sends more than usual. This is built too, but it needs that counting.
+- Count data for each app without some setting up. **This is early.** It worked in its first
+  5-minute test with real traffic, but amounts may be too low when traffic is very heavy, and
+  uploads need a closer check. It needs a small helper with administrator rights, which can only be
+  started from a protected folder under Program Files. See [docs/counting.md](docs/counting.md).
+- Say when an app sends more than usual. This is built, but it needs that counting.
 - Name the sites that apps connect to.
 - Catch every connection: one that lasts less than a second can be missed.
 
@@ -53,7 +54,7 @@ test.cmd
 | --- | --- |
 | `crates/app` | The window, and the code that looks at this PC. |
 | `crates/core` | Shared parts: signatures, history, ports, fixed names. |
-| `crates/counter` | The small helper that counts data for each app. Not tried with real traffic yet. |
+| `crates/counter` | The small helper that counts data for each app. Early. |
 | `crates/recovery` | The emergency reset, for later versions that can block. |
 | `Add-Alefwall.cmd`, `Remove-Alefwall.cmd` | Put the programs in a protected folder, or [take them away](docs/program-files.md). |
 | `Reset-Alefwall.cmd` | Runs the emergency reset. It removes only Alefwall's own firewall rules. |

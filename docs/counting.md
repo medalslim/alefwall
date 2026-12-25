@@ -3,7 +3,11 @@
 Windows tells only administrators how much each program sends. The window never runs as
 administrator, so a small helper, `alefwall-counter.exe`, does this one thing.
 
-**Not used for real yet.** It has only been tested with made-up events.
+**Early.** In its first test with real traffic, 5 minutes long, it counted 159 MB of downloads
+where Windows' own counters showed about 169 MB. Those also include the headers around the data,
+which probably explains most of the gap. For uploads it counted 4 MB where the network card showed
+9 MB, and that is not explained yet. Windows can drop events when traffic is very heavy, and the
+helper does not notice that yet, so amounts can be too low. Not tried yet: very fast downloads.
 
 - It reads the sizes in Windows' own network events. Those also carry addresses, which it uses
   only to leave out traffic that stays on this PC, and never passes on. Contents are not in them.
@@ -31,8 +35,9 @@ other folder it can't be started from the window at all.
 ## With a VPN
 
 What the VPN's own program sends holds what the other apps sent through it. It is left out, as
-is what Windows itself sends while the VPN is on, so nothing is counted twice. Whether Windows
-reports a tunnel as expected here has to be checked in the first real run.
+is what Windows itself sends while the VPN is on, so nothing is counted twice. That held
+in the first real test, with Mullvad. Other VPNs are not recognised yet, so with them it may count
+the same data twice.
 
 ## Tests
 

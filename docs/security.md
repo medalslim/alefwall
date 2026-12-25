@@ -11,7 +11,7 @@
 - **A port is a hint.** Any program can use any port.
 - **Files of games and anti-cheat are never read**, and no process is opened.
 - **Counting data per app needs a helper with administrator rights.** It can only count, and has
-  not been tried with real traffic yet. See [counting](counting.md).
+  had only one short test with real traffic. See [counting](counting.md).
 - **No data is collected.** History and settings stay in `%LOCALAPPDATA%\Alefwall`.
 
 ## How the reset decides what to remove

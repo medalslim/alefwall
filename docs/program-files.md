@@ -1,7 +1,7 @@
 # The copy under Program Files
 
-Only counting data for each app needs it; see [counting](counting.md). **These scripts have only
-been tried on ordinary folders so far, not under Program Files.**
+Only counting data for each app needs it; see [counting](counting.md). Adding the copy
+has worked under Program Files on one PC. **Taking it away has only been tried on ordinary folders.**
 
 ## What it would be
 
@@ -41,6 +41,6 @@ What Windows itself may remember about any program that ran is Windows' and is n
 
 ## Tests
 
-`tools/test-program-files.ps1`, on folders in `target` only. Not tested before the first real use:
-the question from Windows, setting the owner, and ending a real leftover session, because these need
-administrator rights.
+`tools/test-program-files.ps1`, on folders in `target` only. The question from
+Windows and setting the owner worked in the first real use. Ending a real leftover session has not
+been tested.
