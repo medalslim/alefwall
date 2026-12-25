@@ -1,7 +1,7 @@
 //! Whether an app sends much more today than on its own normal days.
 
 /// Smaller amounts are never worth a note.
-const LEAST: u64 = 200_000_000;
+pub const LEAST: u64 = 200_000_000;
 /// Days of its own history before anything is said.
 pub const LEARNING: usize = 7;
 
@@ -17,8 +17,8 @@ fn middle(mut values: Vec<u64>) -> u64 {
     values.get(values.len() / 2).copied().unwrap_or_default()
 }
 
-/// `days` are the bytes sent on each finished day since the app was first seen, also days
-/// with nothing. `received` is today's. `accepted` is what the person last called normal.
+/// `days` are the bytes sent on finished days that can be compared with today, also days
+/// with nothing: see `Diary::sent`. `received` is today's. `accepted` is what the person last called normal.
 pub fn check(days: &[u64], today: u64, received: u64, accepted: u64) -> Option<Unusual> {
     if days.len() < LEARNING {
         return None;
@@ -26,8 +26,10 @@ pub fn check(days: &[u64], today: u64, received: u64, accepted: u64) -> Option<U
     let normal = middle(days.to_vec());
     // How far its days usually are from the middle one.
     let spread = middle(days.iter().map(|day| day.abs_diff(normal)).collect());
-    let busiest = days.iter().copied().max().unwrap_or_default().max(accepted);
-    let limit = LEAST.max(normal.saturating_mul(4)).max(normal.saturating_add(spread.saturating_mul(8))).max(busiest.saturating_add(busiest / 2));
+    let busiest = days.iter().copied().max().unwrap_or_default();
+    // Three times its busiest day, or half as much again as what the person called normal.
+    let known = busiest.saturating_mul(3).max(accepted.saturating_add(accepted / 2));
+    let limit = LEAST.max(normal.saturating_mul(4)).max(normal.saturating_add(spread.saturating_mul(8))).max(known);
     // A download also sends a little, in proportion.
     (today > limit && today > received / 10).then_some(Unusual { normal, today })
 }

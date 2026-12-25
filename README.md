@@ -22,8 +22,9 @@ It needs no administrator rights for this, installs nothing and makes no interne
 - Block or allow apps.
 - Count data for each app. **This is built, but has not been tried with real traffic yet.** It has
   only been tested with made-up numbers. It needs a small helper with administrator rights, which
-  can only be started from a protected folder under Program Files, and `build.cmd` does not set
-  that up. See [docs/counting.md](docs/counting.md).
+  can only be started from a protected folder under Program Files. The scripts that set that up
+  have only been tried on ordinary folders. See [docs/counting.md](docs/counting.md).
+- Say when an app sends more than usual. This is built too, but it needs that counting.
 - Name the sites that apps connect to.
 - Catch every connection: one that lasts less than a second can be missed.
 
@@ -54,6 +55,7 @@ test.cmd
 | `crates/core` | Shared parts: signatures, history, ports, fixed names. |
 | `crates/counter` | The small helper that counts data for each app. Not tried with real traffic yet. |
 | `crates/recovery` | The emergency reset, for later versions that can block. |
+| `Add-Alefwall.cmd`, `Remove-Alefwall.cmd` | Put the programs in a protected folder, or [take them away](docs/program-files.md). |
 | `Reset-Alefwall.cmd` | Runs the emergency reset. It removes only Alefwall's own firewall rules. |
 | `docs` | [How it works](docs/how-it-works.md), [security limits](docs/security.md), [testing](docs/testing.md), [counting](docs/counting.md), [data sources](docs/data-sources.md). |
 | `tools` | Scripts for measuring, screenshots and the icon. |

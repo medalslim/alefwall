@@ -107,7 +107,7 @@ impl Kept {
 
     /// The person says that what an app sends today is normal.
     pub fn accept(&mut self, key: &str) {
-        let sent = self.diary.sent(key, local_minute()).1;
+        let sent = self.diary.today(key, local_minute()).sent;
         self.diary.accept(key, sent);
         self.unsaved = true;
     }
@@ -525,15 +525,26 @@ fn describe(
 /// Whether it sends more today than on its own normal days. Says nothing for as long as
 /// amounts are not counted, because then there are no days to compare with.
 fn unusual(diary: &Diary, key: &str, minute: u64, group: Group) -> Option<Unusual> {
+    // Most apps end here, so the older days are looked at only now and then.
+    let Day { sent: today, received, .. } = diary.today(key, minute);
+    (today > usual::LEAST).then_some(())?;
     let accepted = diary.apps().find(|(name, _)| *name == key)?.1.accepted;
-    let (days, today, received) = diary.sent(key, minute);
+    let days = diary.sent(key, minute);
     let found = usual::check(&days, today, received, accepted)?;
-    let amount = |bytes: u64| crate::sample::amount(bytes as f64 / 1000.0, 1);
+    // A number and its unit stay on one line.
+    let amount = |bytes: u64| crate::sample::amount(bytes as f64 / 1000.0, 1).replace(' ', "\u{a0}");
     let normal = if found.normal == 0 { "It normally sends nothing.".into() } else { format!("A normal day is about {}.", amount(found.normal)) };
-    let maybe = if group == Group::Work { " It could be a new backup." } else { "" };
+    // What often does this. Nobody can tell from amounts, so it never sounds like a finding.
+    let maybe = match group {
+        Group::Work => "It could be a new backup.",
+        Group::Chat => "A long video call or shared files can do that.",
+        Group::Games => "Sharing a game or a recording can do that.",
+        Group::Browsing => "Uploading photos or videos to a site can do that.",
+        _ => "Backups, syncing and shared files can do that.",
+    };
     let last = days.iter().rev().take(6).rev().chain([&today]);
     Some(Unusual {
-        words: format!("{} sent today. {normal}{maybe}", amount(found.today)),
+        words: format!("{} sent today. {normal} {maybe}", amount(found.today)),
         days: last.map(|&day| (day as f32 / today as f32).min(1.0)).collect(),
     })
 }
@@ -795,7 +806,7 @@ mod tests {
         assert!(world.news(&state, 0).is_empty());
         assert_eq!(world.news(&state, 1), ["First time online: setup_helper", "Sending more than usual today: Microsoft OneDrive"]);
         let unusual = app(&world, "Microsoft OneDrive").unusual.clone().unwrap();
-        assert_eq!(unusual.words, "4.3 GB sent today. A normal day is about 74 MB. It could be a new backup.");
+        assert_eq!(unusual.words.replace('\u{a0}', " "), "4.3 GB sent today. A normal day is about 24 MB. It could be a new backup.");
         assert_eq!((unusual.days.len(), unusual.days[6]), (7, 1.0));
         assert!(world.apps.iter().filter(|app| app.unusual.is_some()).count() == 1);
         state.hidden.extend(0..world.apps.len());
@@ -852,6 +863,24 @@ mod tests {
         look.minute += 1440;
         let world = book.write(&look, &mut kept, |_| None);
         assert!(world.reached[0].is_empty() && world.reached[1].len() == 1);
+    }
+
+    #[test]
+    fn a_note_on_uploads_is_calm() {
+        let mut diary = Diary::default();
+        for day in 0..9 {
+            diary.mark("a", "", "A", 224_000_640 + day * 1440);
+            diary.count("a", 224_000_640 + day * 1440, if day == 8 { 2_100_000_000 } else { 60_000_000 }, 0);
+        }
+        for group in Group::ALL {
+            let words = unusual(&diary, "a", 224_000_640 + 8 * 1440, group).expect("a note").words.replace('\u{a0}', " ");
+            let text = words.to_lowercase();
+            for word in ["steal", "stol", "theft", "leak", "malware", "virus", "attack", "suspicious", "danger", "warning", "risk", "safe", "hack", "alert", "!"] {
+                assert!(!text.contains(word), "{words}");
+            }
+            assert!(words.starts_with("2.1 GB sent today. A normal day is about 60 MB. ") && words.len() < 110, "{words}");
+            assert!(words.contains(" can do that.") || words.contains(" could be "), "never a finding: {words}");
+        }
     }
 
     #[test]

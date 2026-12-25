@@ -67,6 +67,11 @@ conflict card. Only sample data has switches to block with.
   never be used to allow anything.**
 - **Conflicts** (`conflicts`). One card at a time, most serious first, at most two choices. One
   that was set aside stays quiet until it goes away and happens again.
+- **Sending more than usual** (`usual`). A line on Today and a note in the details, never a pop-up.
+  Today is compared with the app's own days that were counted for about as long, at least 7 of the
+  last 60. It takes over 200 MB, four times a normal day and three times the busiest one, and it
+  must not be a download. It says how much, and what often does that, never what it means.
+  "This is normal" raises the bar. `crates/core/tests/uploads.rs` tries it on made-up weeks.
 - **Ports** (`ports`). Usual use in plain words. A program can use any port, so it is a hint.
 
 ## How the app looks after itself

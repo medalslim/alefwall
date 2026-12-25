@@ -62,13 +62,20 @@ pub struct Page {
     pub accepted: u64,
 }
 
+/// For how many minutes of a day bytes were counted, and the last of these minutes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Counted {
+    minutes: u32,
+    last: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Diary {
     pages: BTreeMap<String, Page>,
     /// The first minute of this history.
     began: Option<u64>,
-    /// Days on which Alefwall was open, and whether bytes were counted then.
-    open: BTreeMap<u32, bool>,
+    /// Days on which Alefwall was open, and how long bytes were counted then.
+    open: BTreeMap<u32, Counted>,
     /// For how many days totals are kept, once chosen.
     keep: Option<u32>,
 }
@@ -77,6 +84,9 @@ pub struct Diary {
 const DAYS_TO_KNOW: u32 = 3;
 /// More are not told apart. It is enough for any app but a browser.
 const MOST_COMPANIES: usize = 60;
+/// How far back days are looked for that are like today, and how many are enough.
+const DAYS_BACK: u32 = 60;
+const DAYS_ALIKE: usize = 28;
 /// Days of amounts before today.
 const DAYS_COUNTED: u32 = HOURS_KEPT / 24 - 1;
 
@@ -116,7 +126,10 @@ impl Diary {
 
     /// Notes that Alefwall is open, and whether bytes are being counted.
     pub fn open(&mut self, minute: u64, counting: bool) {
-        *self.open.entry(day(minute)).or_default() |= counting;
+        let today = self.open.entry(day(minute)).or_default();
+        if counting && (today.minutes == 0 || minute > today.last) {
+            *today = Counted { minutes: today.minutes + 1, last: minute };
+        }
     }
 
     /// Adds bytes sent and received by an app that is already here.
@@ -150,7 +163,7 @@ impl Diary {
         let mut recorded = vec![false; points];
         for (&then, &count) in &self.open {
             if let Some(at) = point(day(now), then, points, step) {
-                recorded[at] |= count || !counted;
+                recorded[at] |= count.minutes > 0 || !counted;
             }
         }
         recorded
@@ -195,15 +208,23 @@ impl Diary {
         }
     }
 
-    /// What it sent on each finished day on which that was counted, a week at most, and what
-    /// it sent and received today. A day is left out if nothing was counted then.
-    pub fn sent(&self, key: &str, now: u64) -> (Vec<u64>, u64, u64) {
-        let (Some(page), today) = (self.pages.get(key), day(now)) else { return Default::default() };
-        let on = |day| page.days.get(&day).copied().unwrap_or_default();
-        let counted = |day: &u32| self.open.get(day) == Some(&true);
-        let first = page.days.keys().copied().find(counted).unwrap_or(today);
-        let from = first.max(today.saturating_sub(DAYS_COUNTED));
-        ((from..today).filter(counted).map(|day| on(day).sent).collect(), on(today).sent, on(today).received)
+    pub fn today(&self, key: &str, now: u64) -> Day {
+        self.pages.get(key).and_then(|page| page.days.get(&day(now))).copied().unwrap_or_default()
+    }
+
+    /// What it sent on finished days that can be compared with today, the newest last. A day
+    /// counts if bytes were counted for three quarters as long as today, so that an evening
+    /// is not held against a whole day. Days before the app was there are left out.
+    pub fn sent(&self, key: &str, now: u64) -> Vec<u64> {
+        let (Some(page), today) = (self.pages.get(key), day(now)) else { return Vec::new() };
+        let mut sent: BTreeMap<u32, u64> = years::days(&page.old).chain(page.days.iter().map(|(&day, &one)| (day, one))).map(|(day, one)| (day, one.sent)).collect();
+        let counted = |day| self.open.get(&day).map_or(0, |counted| counted.minutes);
+        let Some(first) = sent.keys().copied().find(|&day| counted(day) > 0) else { return Vec::new() };
+        let from = first.max(today.saturating_sub(DAYS_BACK));
+        let alike = (from..today).rev().filter(|&day| counted(day) > 0 && counted(day) * 4 >= counted(today) * 3);
+        let mut all: Vec<u64> = alike.take(DAYS_ALIKE).map(|day| sent.remove(&day).unwrap_or_default()).collect();
+        all.reverse();
+        all
     }
 
     pub fn apps(&self) -> impl Iterator<Item = (&str, &Page)> {
@@ -277,7 +298,7 @@ impl Diary {
     pub fn text(&self) -> String {
         let mut text = format!("{FIRST_LINE}\nbegan {:x}\nkeep {:x}\n", self.began.unwrap_or_default(), self.keep.unwrap_or_default());
         for (day, counted) in &self.open {
-            text += &format!("open {day:x} {:x}\n", u8::from(*counted));
+            text += &format!("open {day:x} {:x} {:x}\n", counted.minutes, counted.last);
         }
         for (key, page) in &self.pages {
             text += &format!("app\t{key}\t{}\t{}\t{:x}\t{:x}\t{:x}\n", page.path, page.name, page.first, page.last, page.accepted);
@@ -326,8 +347,12 @@ impl Diary {
                 let days = (day()?, day()?);
                 page.as_mut()?.companies.insert(parts.next()?.into(), days);
             } else if let Some(open) = line.strip_prefix("open ") {
-                let (day, counted) = open.split_once(' ')?;
-                diary.open.insert(u32::from_str_radix(day, 16).ok()?, counted == "1");
+                let mut parts = open.split(' ').map(number);
+                let (day, minutes) = (u32::try_from(parts.next()??).ok()?, u32::try_from(parts.next()??).ok()?);
+                // Files from before this was kept say only whether there was any counting.
+                let last = parts.next().unwrap_or(Some(0))?;
+                parts.next().is_none().then_some(())?;
+                diary.open.insert(day, Counted { minutes, last });
             } else if let Some(day) = line.strip_prefix("day ") {
                 let mut parts = day.split(' ').map(number);
                 let (day, sent, received) = (parts.next()??, parts.next()??, parts.next()??);
@@ -353,7 +378,7 @@ impl Diary {
             // Nor on which days it was open: at least on those when an app was online.
             let hours = diary.pages.values().flat_map(|page| page.hours.keys());
             let open: BTreeSet<_> = hours.map(|hour| hour / 24).collect();
-            diary.open = open.into_iter().map(|day| (day, false)).collect();
+            diary.open = open.into_iter().map(|day| (day, Counted::default())).collect();
         }
         Some(diary)
     }
@@ -509,7 +534,8 @@ mod tests {
         diary.count("a", NOW, 5, 50);
         diary.count("a", NOW, 5, 0);
         diary.count("a", NOW + 2 * DAY, 7, 1);
-        assert_eq!(diary.sent("a", NOW + 2 * DAY), (vec![10], 7, 1), "a day without counting is left out");
+        assert_eq!(diary.sent("a", NOW + 2 * DAY), [10], "a day without counting is left out");
+        assert_eq!(diary.today("a", NOW + 2 * DAY), Day { links: 0, sent: 7, received: 1 });
         let all = diary.sums("a", NOW + 2 * DAY, 1, 3)[0];
         assert_eq!((all.sent, all.received), (17, 51));
         diary.accept("a", 99);
@@ -519,7 +545,9 @@ mod tests {
         }
         diary.mark("a", "", "A", NOW + 29 * DAY);
         diary.trim(NOW + 29 * DAY, MOST_BYTES);
-        assert_eq!(diary.sent("a", NOW + 29 * DAY).0.len(), 7);
+        assert_eq!(diary.sent("a", NOW + 29 * DAY).len(), DAYS_ALIKE);
+        let older = diary.text().lines().map(|line| if line.starts_with("open ") { line.rsplit_once(' ').unwrap().0 } else { line }).collect::<Vec<_>>().join("\n");
+        assert_eq!(Diary::parse(&older).unwrap().sent("a", NOW + 29 * DAY).len(), 7, "a file from before, without its packed days");
     }
 
     #[test]
