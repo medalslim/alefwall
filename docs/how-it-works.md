@@ -24,7 +24,8 @@ In `crates/app/src/live.rs` and `crates/app/src/live/`. No administrator rights,
 - **History** (`diary.rs` and `years.rs` in `crates/core`): which app was online in which minute,
   8 days and 1 MB at most, in `history.txt`, and one total a day for up to a year, 2 MB at most,
   in `history.days`. The daily totals hold no addresses and no companies. Days when Alefwall was
-  not open are "not recorded", not zero. Settings has "Delete history".
+  not open are "not recorded", not zero. What is new is saved about once a minute in
+  `history.recent`, 64 KB at most, so a crash costs a minute at most. Settings has "Delete history".
 
 `crates/app/tests/only_watches.rs` fails if the program or its code contains anything that could
 filter, trace or open other programs. The one thing that can ask for administrator rights is the

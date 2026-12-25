@@ -6,8 +6,13 @@ administrator, so a small helper, `alefwall-counter.exe`, does this one thing.
 **Early.** In its first test with real traffic, 5 minutes long, it counted 159 MB of downloads
 where Windows' own counters showed about 169 MB. Those also include the headers around the data,
 which probably explains most of the gap. For uploads it counted 4 MB where the network card showed
-9 MB, and that is not explained yet. Windows can drop events when traffic is very heavy, and the
-helper does not notice that yet, so amounts can be too low. Not tried yet: very fast downloads.
+9 MB. About 3 MB of the difference were probably the short replies that confirm a download: they
+came to 2% of what was downloaded, and there is no data in them. The rest was probably headers and
+the VPN's own wrapping. So the amounts are what apps sent, and a provider's meter shows more.
+
+Windows can drop events when traffic is very heavy. The helper asks each second how many were
+dropped. If any were, the window says that amounts are too low, and the history marks that day.
+That was tested with made-up numbers only. Not tried yet: very fast downloads.
 
 - It reads the sizes in Windows' own network events. Those also carry addresses, which it uses
   only to leave out traffic that stays on this PC, and never passes on. Contents are not in them.
