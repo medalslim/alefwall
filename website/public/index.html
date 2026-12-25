@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Alefwall</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Alefwall shows which apps on your Windows 11 PC go online, where they connect, and what it's probably for. In development.">
+<meta name="theme-color" content="#070708">
+<link rel="icon" href="favicon.ico" sizes="32x32">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="alef" viewBox="185 166 656 692"><path d="M185 166L395 166L841 858L631 858ZM700 367L602 367L602 166L833 166L833 469L734.7 627.9L667.5 523.7L700 471ZM326 657L424 657L424 858L193 858L193 555L291.3 396.1L358.5 500.3L326 553Z"/></symbol></svg>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <a class="brand" href="#top" aria-label="Alefwall, top of page"><svg aria-hidden="true"><use href="#alef"/></svg><span>Alefwall</span></a>
+  <nav aria-label="Main">
+    <a href="#app">The app</a>
+    <a href="#privacy">Privacy</a>
+    <a href="#questions">Questions</a>
+    <a href="https://github.com/medalslim/alefwall">GitHub</a>
+    <a class="cut small" href="#download">Download</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero" id="top">
+  <canvas id="glass" aria-hidden="true"></canvas>
+  <div class="intro">
+    <h1>See every app that goes online</h1>
+    <p>Alefwall is a light, private firewall for Windows&nbsp;11. It’s being built now.</p>
+    <div class="acts"><a class="cut" href="#app">See it work</a><a class="plain" href="#download">See what’s done</a></div>
+  </div>
+  <div class="stage" id="stage"><svg aria-hidden="true"><use href="#alef"/></svg></div>
+  <div class="feeds" id="feeds" role="group" aria-label="Sample apps. Switch one off to stop its light at the wall."></div>
+  <div class="ends" id="ends" aria-hidden="true"></div>
+</section>
+
+<section class="demo" id="app">
+  <div class="head">
+    <h2>Block something</h2>
+    <p>Flip a switch and the tube splits. Click a name to read what the app is doing.</p>
+  </div>
+  <div class="window">
+    <aside class="pane side">
+      <div class="mini"><svg aria-hidden="true"><use href="#alef"/></svg>Alefwall</div>
+      <div class="tip"><h3>Did you know?</h3><p id="tip"></p><button id="next" type="button">Another one</button></div>
+      <button class="vpn" id="vpn" type="button" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 18 18"><path d="M9 1.8 15 4v4.600c0 3.600-2.500 6.300-6 7.600-3.500-1.300-6-4-6-7.600V4Z"/><path class="tick" d="M6 9 8.200 11.200 12 7"/></svg><span><b id="vpnA"></b><small id="vpnB"></small></span></button>
+    </aside>
+    <div class="pane list">
+      <div class="listhead"><div><h3 id="count" aria-live="polite"></h3><p id="most"></p></div><button id="reset" type="button">Reset</button></div>
+      <div id="rows"></div>
+    </div>
+  </div>
+  <p class="note">Shown with sample data. Blocking isn’t in the current build yet.</p>
+</section>
+
+<section class="read" id="reading">
+  <div class="wrap">
+    <h2><span>What Windows records</span><span>What you read</span></h2>
+    <ol>
+      <li style="--i:0"><code>steam.exe<br>TCP 203.0.113.24:443</code><p>Steam is downloading from Valve in Germany.</p></li>
+      <li style="--i:1"><code>svchost.exe -k netsvcs<br>TCP 198.51.100.7:443</code><p>Windows Update is checking for updates.</p></li>
+      <li style="--i:2"><code>Discord.exe<br>UDP 192.0.2.61:50004</code><p>Discord is probably in a voice chat.</p></li>
+      <li style="--i:3"><code>setup_helper.exe<br>TCP 203.0.113.90:8081</code><p>An unsigned app keeps trying to go online. Purpose unknown.</p></li>
+    </ol>
+    <p class="note">Example lines. When Alefwall is working something out, it says “probably”. When it can’t tell, it says so.</p>
+  </div>
+</section>
+
+<section class="weight" id="weight">
+  <div class="head"><h2>It should weigh almost nothing</h2>
+  <p>We built the same trial window twice: once drawn natively, once on web technology like many desktop apps. We kept the small one.</p></div>
+  <div class="scale" role="img" aria-label="Memory used, drawn to scale: 10 megabytes for the native window, about 163 megabytes for the web one">
+    <div class="big"><b>163 MB</b><span>Web version, dropped</span></div>
+    <div class="tiny"></div><div class="tinyt"><b>10 MB</b><span>Native version, kept</span></div>
+  </div>
+  <dl>
+    <div><dt>About 15 MB</dt><dd>memory today, with the glass look added</dd></div>
+    <div><dt>0.03%</dt><dd>of one processor core while hidden</dd></div>
+    <div><dt>0.03 s</dt><dd>for the trial window to open, against 0.44 s</dd></div>
+  </dl>
+  <p class="note">Measured on one Windows 11 PC in December 2026, at 100% display scaling, using sample data. Real monitoring will add to this, and we’ll publish the new figures.</p>
+</section>
+
+<section class="seen" id="privacy">
+  <div class="head"><h2>Who can see what you do online?</h2>
+  <p>More people than you might think, and each sees something different. No single tool covers all of them, so here’s who sees what, and what helps.</p></div>
+  <ul>
+    <li><div><h3>App makers</h3><small>Such as the company behind a game or a chat app</small></div><p>What you do in their app, plus anything the app sends home in the background.</p><div class="helps yes"><b>Alefwall helps</b><small>You see when an app connects, and choose whether it may.</small></div></li>
+    <li><div><h3>Microsoft</h3><small>The maker of Windows</small></div><p>Basic details about your PC and how well it’s running. More, if optional reporting is switched on.</p><div class="helps some"><b>Alefwall helps a little</b><small>It’s planned to cut the optional extras. Windows still sends some basics.</small></div></li>
+    <li><div><h3>Websites</h3><small>Any site you open</small></div><p>What you do on their site and roughly where you are. If you sign in, they know it’s you.</p><div class="helps no"><b>Browser settings help</b><small>A firewall lets your browser through, so this one is up to the browser.</small></div></li>
+    <li><div><h3>Your internet provider</h3><small>The company you pay for internet</small></div><p>Which sites you visit and when. Usually not what you read or type there.</p><div class="helps no"><b>A VPN helps</b><small>It hides the sites you visit from your provider.</small></div></li>
+    <li><div><h3>Your VPN provider</h3><small>If you use one</small></div><p>Much of what your internet provider would have seen instead.</p><div class="helps no"><b>Choosing well helps</b><small>Pick one you trust that says clearly what it keeps.</small></div></li>
+    <li><div><h3>People on the same Wi-Fi</h3><small>At a café, hotel or airport</small></div><p>Usually very little, because most sites and apps now scramble what you send.</p><div class="helps no"><b>You’re mostly covered</b><small>A VPN adds another layer if you’d like one.</small></div></li>
+    <li><div><h3>Us</h3><small>The people making Alefwall</small></div><p>Nothing. The app has no account and sends us no information.</p><div class="helps us"><b>It stays on your PC</b><small>Your history is yours to keep or delete.</small></div></li>
+  </ul>
+</section>
+
+<section class="rules" id="promises">
+  <div><h2>What you can expect</h2>
+    <ul>
+      <li><b>It keeps to itself</b>No account, no ads and no tracking.</li>
+      <li><b>It’s easy on your PC</b>It uses tools Windows already has, so there’s nothing heavy to install.</li>
+      <li><b>It gets along with others</b>Your VPN and antivirus keep working the way you set them.</li>
+      <li><b>It won’t leave you stuck</b>If Alefwall ever stops, your internet carries on.</li>
+    </ul>
+  </div>
+  <div><h2>What it can’t do</h2>
+    <ul>
+      <li><b>Read your messages</b>It sees that an app is connecting, never what’s inside.</li>
+      <li><b>Stop every leak</b>A blocked app may still ask another app to go online for it.</li>
+      <li><b>Make Windows fully private</b>It can help you share less, but not nothing.</li>
+      <li><b>Replace your antivirus</b>They do different jobs. Keep both.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="get" id="download">
+  <div class="head"><h2>There’s no download yet</h2>
+  <p>It will be free and open source. This is where the build stands.</p></div>
+  <ol class="steps">
+    <li class="done"><i>Done</i><b>Safety net</b><span>An emergency reset, built before anything that could block.</span></li>
+    <li class="done"><i>Done</i><b>The window</b><span>Native, light and smooth, running on sample data.</span></li>
+    <li class="now"><i>Being built</i><b>Watching</b><span>Your real apps, where they connect and how much they move.</span></li>
+    <li><i>Not started</i><b>Blocking</b><span>Only after every recovery test passes.</span></li>
+  </ol>
+  <!-- First release: add the download button, version, size, checksum and the "Made with Slint" badge here. -->
+  <p class="note">It will need Windows 11. Want to help? <a href="https://github.com/medalslim/alefwall">Contribute on GitHub</a>.</p>
+</section>
+
+<section class="ask" id="questions">
+  <h2>Good questions</h2>
+  <div class="topic"><h3>The basics</h3><div>
+    <details open><summary>What does a firewall actually do?</summary><p>It decides which connections may go in and out of your PC. Think of a front desk: it knows who’s coming and going, and can turn someone away.</p></details>
+    <details><summary>Doesn’t Windows already have one?</summary><p>Yes, and it’s good at keeping strangers out. But it normally lets the apps already on your PC connect to anything, without telling you. Alefwall shows you that side. Keep the Windows one on.</p></details>
+    <details><summary>Do I need to be good with computers?</summary><p>No. Everything is written in everyday words, and the technical details stay out of the way until you ask for them.</p></details>
+    <details><summary>Is it free?</summary><p>Yes. It will also be open source, which means anyone can read the code and check what it does.</p></details>
+  </div></div>
+  <div class="topic"><h3>Your privacy</h3><div>
+    <details><summary>Can Alefwall see my messages, passwords or files?</summary><p>No. It sees which app connected, where to, and how much was sent. It’s like seeing the outside of an envelope, not the letter.</p></details>
+    <details><summary>Does it send my information anywhere?</summary><p>No. What it learns stays on your PC, and you’ll be able to delete it.</p></details>
+    <details><summary>Will it hide what I do from my employer or school?</summary><p>No. If they manage your PC or the network you’re on, they may still see what you do. A firewall doesn’t change that.</p></details>
+    <details><summary>Does it stop ads and trackers?</summary><p>Not on websites. An ad blocker in your browser is the better tool for that. Alefwall is about the apps on your PC.</p></details>
+  </div></div>
+  <div class="topic"><h3>Common mix-ups</h3><div>
+    <details><summary>“A firewall makes me anonymous.”</summary><p>It doesn’t. It controls which apps connect, not who you appear to be. A VPN hides your address from websites, but they’ll still know you if you sign in.</p></details>
+    <details><summary>“A firewall stops viruses.”</summary><p>Not by itself. It may stop a bad app from going online, but antivirus is what finds and removes it.</p></details>
+    <details><summary>“If an app connects, it must be spying.”</summary><p>Usually not. Most connections are ordinary, such as checking for updates, signing in or saving your work. Alefwall helps you spot the ones that don’t fit.</p></details>
+    <details><summary>“The padlock means a website is safe.”</summary><p>It means others can’t easily read what you send. It doesn’t mean the site is honest. Scam sites can have a padlock too.</p></details>
+    <details><summary>“The more I block, the safer I am.”</summary><p>Not always. Blocking security updates, for example, makes your PC less safe. It’s better to block a few things on purpose.</p></details>
+  </div></div>
+  <div class="topic"><h3>Using it</h3><div>
+    <details><summary>What if I block the wrong thing?</summary><p>You’ll be able to undo any change with one click, and you’ll get a warning before blocking something important. If all else fails, a separate reset tool puts things back.</p></details>
+    <details><summary>Will it slow down my PC or internet?</summary><p>It’s made to be very light, and we publish what we measure. We’ll test its effect on internet speed before blocking is released, and share that too.</p></details>
+    <details><summary>Does it work with a VPN?</summary><p>It’s built to sit beside one. It will show whether your VPN is on and point out any app that skips it.</p></details>
+    <details><summary>Will it work with my games?</summary><p>That’s the aim. It doesn’t read or change your games, which avoids the most common problems. Nobody can promise that every anti-cheat system will be happy, so we’ll test games one at a time and share the results.</p></details>
+    <details><summary>How does it work under the hood?</summary><p>Blocking will use the Windows Filtering Platform, with no driver of our own, on both IPv4 and IPv6. Rules live in a session that Windows clears if the service stops, which is why a crash can’t leave you offline.</p></details>
+  </div></div>
+</section>
+</main>
+
+<footer>
+  <svg aria-hidden="true"><use href="#alef"/></svg>
+  <p>This site sets no cookies and loads no trackers.</p>
+  <p>App names shown here belong to their owners.</p>
+  <a href="#top">Back to top</a>
+</footer>
+<script src="glass.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

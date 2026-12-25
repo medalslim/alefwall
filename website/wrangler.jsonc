@@ -1,0 +1,11 @@
+{
+  "name": "alefwall",
+  "compatibility_date": "2026-12-17",
+  "assets": { "directory": "./public" },
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "alefwall.com", "custom_domain": true },
+    { "pattern": "www.alefwall.com", "custom_domain": true }
+  ]
+}
