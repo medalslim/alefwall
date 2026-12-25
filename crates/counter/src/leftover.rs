@@ -88,7 +88,9 @@ mod tests {
     #[test]
     fn the_real_code_ends_a_session_only_by_our_name() {
         let code = include_str!("events.rs");
-        assert_eq!(code.matches("ControlTraceW(").count(), 1);
+        assert_eq!(code.matches("EVENT_TRACE_CONTROL_STOP)").count(), 1);
+        assert_eq!(code.matches("ControlTraceW(").count(), 2, "the other one only asks");
+        assert!(code.contains("&raw mut now.of, EVENT_TRACE_CONTROL_QUERY)"));
         assert!(code.contains("ControlTraceW(CONTROLTRACE_HANDLE::default(), &HSTRING::from(NAME), "));
         assert!(!code.contains("QueryAllTraces") && !code.contains("StopTrace"));
     }

@@ -157,6 +157,8 @@ struct Look {
 #[derive(Default)]
 struct Book {
     known: Vec<Known>,
+    /// When some traffic was last missed.
+    missed_at: Option<f64>,
 }
 
 const WINDOWS_ITSELF: &str = "windows itself";
@@ -230,6 +232,14 @@ impl Book {
             known.rate = (even(known.rate.0, now.down), even(known.rate.1, now.up));
         }
         kept.diary.open(look.minute, look.counted.on);
+        if look.counted.missed {
+            kept.diary.miss(look.minute);
+            kept.unsaved = true;
+            self.missed_at = Some(look.time);
+        }
+        let missed = |days| kept.diary.missed(look.minute, days);
+        let just_now = self.missed_at.is_some_and(|then| look.time - then < LINGER);
+        let missed = [look.counted.on && just_now, missed(1), missed(7), missed(MONTH.0 as u32 * MONTH.1), missed(YEAR.0 as u32 * YEAR.1)];
         let udp: HashSet<_> = look.udp.iter().filter_map(|&pid| place(self, pid)).collect();
         // Apps from earlier days that have not been seen yet today.
         let earlier: Vec<_> = kept.diary.apps().map(|(key, page)| (key.to_string(), page.path.clone(), page.name.clone())).collect();
@@ -269,7 +279,7 @@ impl Book {
             world.apps.iter().enumerate().filter_map(new).collect()
         });
         let online = (0..self.known.len()).filter(|at| links.contains_key(at) || amounts.contains_key(at)).count();
-        world.live = Some(Live { vpn: look.status.vpn, total: look.total.clone(), online, counting: look.counted.on, data: long.data });
+        world.live = Some(Live { vpn: look.status.vpn, total: look.total.clone(), online, counting: look.counted.on, missed, data: long.data });
         world
     }
 }
@@ -742,7 +752,7 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
     let mut book = Book::default();
     if counting {
         // Two looks, because speeds are evened out. What the VPN carries comes on top.
-        look.counted = Counted { on: true, seconds: 1, amounts: HashMap::new() };
+        look.counted = Counted { on: true, seconds: 1, ..Counted::default() };
         for (pid, down, up) in [(1, 12_400_000, 40_000), (2, 9_000, 7_000), (3, 60_000, 55_000), (5, 30_000, 12_000), (10, 9_000, 3_100_000), (8, 9_000_000, 9_000_000), (4, 7_000_000, 7_000_000)] {
             look.counted.amounts.insert(pid, Amount { down, up });
         }
@@ -829,6 +839,23 @@ mod tests {
         // Without the VPN, what Windows itself moves is its own.
         assert!(app(&pretend(Vpn::Off, true), "Windows itself").rate.is_some());
         assert!(world.mostly(&State::default()).is_some());
+    }
+
+    #[test]
+    fn missed_traffic_is_never_shown_as_complete() {
+        let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false };
+        let mut book = Book::default();
+        let counted = |missed| Counted { on: true, missed, seconds: 1, amounts: HashMap::from([(1, Amount { down: 5_000, up: 0 })]) };
+        let mut look = Look { minute: 224_000_640, counted: counted(false), ..Look::default() };
+        let mut missed = |look: &Look| book.write(look, &mut kept, |_| None).live.unwrap().missed;
+        assert_eq!(missed(&look), [false; 5]);
+        look.counted = counted(true);
+        assert_eq!(missed(&look), [true; 5]);
+        // The speed is right again soon, but the day stays marked.
+        (look.time, look.counted) = (2.0 * LINGER, counted(false));
+        assert_eq!(missed(&look), [false, true, true, true, true]);
+        look.minute += 3 * 1440;
+        assert_eq!(missed(&look), [false, false, true, true, true]);
     }
 
     #[test]

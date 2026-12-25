@@ -9,7 +9,7 @@ use std::{
 
 use alefwall_core::counting::{Counter, PROVIDER, read_record};
 use alefwall_counter::{
-    ended,
+    Dropped, ended,
     leftover::{NAME, begin_anew},
 };
 use windows::{
@@ -17,12 +17,12 @@ use windows::{
         Foundation::{ERROR_ACCESS_DENIED, ERROR_SUCCESS, WIN32_ERROR},
         System::Diagnostics::Etw::{
             CONTROLTRACE_HANDLE, CloseTrace, ControlTraceW, EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_RECORD,
-            EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_LOGFILEW, EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2,
+            EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_LOGFILEW, EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2,
             OpenTraceW, PROCESS_TRACE_MODE_EVENT_RECORD, PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE, ProcessTrace,
             StartTraceW, TRACE_LEVEL_INFORMATION, WNODE_FLAG_TRACED_GUID,
         },
     },
-    core::{HSTRING, PWSTR},
+    core::{HSTRING, PCWSTR, PWSTR},
 };
 
 /// Events about IPv4 and IPv6.
@@ -62,6 +62,8 @@ unsafe extern "system" fn event(record: *mut EVENT_RECORD) {
 }
 
 pub struct Events {
+    session: CONTROLTRACE_HANDLE,
+    dropped: Dropped,
     reading: Option<(PROCESSTRACE_HANDLE, JoinHandle<()>)>,
 }
 
@@ -77,7 +79,7 @@ impl Events {
         let answer = begin_anew(begin, stop, || std::thread::sleep(Duration::from_millis(200)));
         worked(WIN32_ERROR(answer))?;
         // From here on, dropping this ends the session.
-        let mut events = Self { reading: None };
+        let mut events = Self { session, dropped: Dropped::default(), reading: None };
         // SAFETY: plain call.
         worked(unsafe { EnableTraceEx2(session, &PROVIDER, EVENT_CONTROL_CODE_ENABLE_PROVIDER.0, TRACE_LEVEL_INFORMATION as u8, BOTH, 0, 0, None) })?;
         let mut from = EVENT_TRACE_LOGFILEW { LoggerName: PWSTR(name.as_ptr().cast_mut()), ..Default::default() };
@@ -102,9 +104,18 @@ impl Events {
         self.reading.as_ref().is_some_and(|(_, thread)| !thread.is_finished())
     }
 
-    pub fn message(&self, number: u32) -> Vec<u8> {
+    /// Windows drops events when they come faster than they are read.
+    fn dropped_so_far(&self) -> Option<u32> {
+        let mut now = properties();
+        // SAFETY: the properties are as long as they say.
+        let answer = unsafe { ControlTraceW(self.session, PCWSTR::null(), &raw mut now.of, EVENT_TRACE_CONTROL_QUERY) };
+        (answer == ERROR_SUCCESS).then(|| now.of.EventsLost.saturating_add(now.of.RealTimeBuffersLost))
+    }
+
+    pub fn message(&mut self, number: u32) -> Vec<u8> {
         let amounts: HashMap<_, _> = COUNTER.lock().unwrap_or_else(PoisonError::into_inner).take();
-        crate::message(number, &amounts)
+        let missed = self.dropped.since_last(self.dropped_so_far());
+        crate::message(number, &amounts, missed)
     }
 }
 

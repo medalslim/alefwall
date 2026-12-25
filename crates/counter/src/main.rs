@@ -45,7 +45,7 @@ fn run() -> i32 {
         return ended::NOT_FROM_A_WINDOW;
     }
     let Some((pipe, window)) = reach(window, once) else { return ended::WRONG_WINDOW };
-    let events = match events::Events::start() {
+    let mut events = match events::Events::start() {
         Ok(events) => events,
         Err(code) => return code,
     };
@@ -89,6 +89,6 @@ fn reach(window: u32, once: &str) -> Option<(HANDLE, HANDLE)> {
     }
 }
 
-fn message(number: u32, amounts: &HashMap<u32, Amount>) -> Vec<u8> {
-    wire::write(number, amounts)
+fn message(number: u32, amounts: &HashMap<u32, Amount>, missed: u32) -> Vec<u8> {
+    wire::write(number, amounts, missed)
 }

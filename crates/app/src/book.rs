@@ -101,6 +101,9 @@ pub struct Live {
     pub online: usize,
     /// Bytes are being counted.
     pub counting: bool,
+    /// Some traffic was missed just now, today, this week, this month or this year, so the
+    /// amounts are too low.
+    pub missed: [bool; 5],
     /// Amounts are shown for today, this week, this month and this year.
     pub data: [bool; 4],
 }

@@ -16,6 +16,7 @@ use alefwall_core::counting::Amount;
 use alefwall_counter::{
     ended, pipe_name,
     window::{self, Helper, Trouble},
+    wire::Message,
 };
 
 const HELPER: &str = env!("CARGO_BIN_EXE_alefwall-counter");
@@ -43,7 +44,7 @@ fn start(how: &str) -> Result<Helper, Trouble> {
 }
 
 /// Reads until there is trouble or `most` messages have come.
-fn listen(helper: &mut Helper, most: usize) -> Result<Vec<Vec<(u32, Amount)>>, Trouble> {
+fn listen(helper: &mut Helper, most: usize) -> Result<Vec<Message>, Trouble> {
     let (mut all, begin) = (Vec::new(), Instant::now());
     while all.len() < most && begin.elapsed() < 2 * SOON {
         all.extend(helper.news()?);
@@ -57,9 +58,18 @@ fn numbers_arrive_and_closing_ends_it() {
     let _one = alone();
     let mut helper = start("").unwrap();
     for message in listen(&mut helper, 2).unwrap() {
-        assert_eq!(message, [(102, Amount { down: 3_000, up: 0 }), (101, Amount { down: 1_500, up: 200 })]);
+        assert_eq!(message.missed, 0);
+        assert_eq!(message.amounts, [(102, Amount { down: 3_000, up: 0 }), (101, Amount { down: 1_500, up: 200 })]);
     }
     assert!(helper.ends_within(SOON));
+}
+
+#[test]
+fn dropped_events_are_told() {
+    let _one = alone();
+    let mut helper = start("drops").unwrap();
+    let missed: Vec<_> = listen(&mut helper, 3).unwrap().iter().take(3).map(|message| message.missed).collect();
+    assert_eq!(missed, [0, 40, 0]);
 }
 
 #[test]
@@ -71,7 +81,7 @@ fn wrong_messages_end_it() {
         assert!(helper.ends_within(SOON), "{how}");
     }
     let mut helper = start("full").unwrap();
-    assert_eq!(listen(&mut helper, 1).unwrap()[0].len(), 501);
+    assert_eq!(listen(&mut helper, 1).unwrap()[0].amounts.len(), 501);
 }
 
 #[test]

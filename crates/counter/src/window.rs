@@ -8,7 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alefwall_core::counting::Amount;
 use windows::{
     Win32::{
         Foundation::{ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0},
@@ -144,7 +143,7 @@ fn why(process: &OwnedHandle) -> Trouble {
 
 impl Helper {
     /// All messages that have come since the last time. Never waits for one.
-    pub fn news(&mut self) -> Result<Vec<Vec<(u32, Amount)>>, Trouble> {
+    pub fn news(&mut self) -> Result<Vec<wire::Message>, Trouble> {
         let mut news = Vec::new();
         loop {
             let (mut all, mut this) = (0, 0);

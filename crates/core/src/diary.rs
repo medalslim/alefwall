@@ -67,6 +67,8 @@ pub struct Page {
 struct Counted {
     minutes: u32,
     last: u64,
+    /// Some traffic was missed, so the amounts of this day are too low.
+    missed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -128,8 +130,18 @@ impl Diary {
     pub fn open(&mut self, minute: u64, counting: bool) {
         let today = self.open.entry(day(minute)).or_default();
         if counting && (today.minutes == 0 || minute > today.last) {
-            *today = Counted { minutes: today.minutes + 1, last: minute };
+            (today.minutes, today.last) = (today.minutes + 1, minute);
         }
+    }
+
+    /// Notes that some traffic of this day was missed.
+    pub fn miss(&mut self, minute: u64) {
+        self.open.entry(day(minute)).or_default().missed = true;
+    }
+
+    /// Whether some traffic was missed today or on one of the days before, `days` in all.
+    pub fn missed(&self, now: u64, days: u32) -> bool {
+        self.open.range((day(now) + 1).saturating_sub(days)..=day(now)).any(|(_, counted)| counted.missed)
     }
 
     /// Adds bytes sent and received by an app that is already here.
@@ -214,14 +226,16 @@ impl Diary {
 
     /// What it sent on finished days that can be compared with today, the newest last. A day
     /// counts if bytes were counted for three quarters as long as today, so that an evening
-    /// is not held against a whole day. Days before the app was there are left out.
+    /// is not held against a whole day. Days before the app was there are left out, and
+    /// those on which some traffic was missed.
     pub fn sent(&self, key: &str, now: u64) -> Vec<u64> {
         let (Some(page), today) = (self.pages.get(key), day(now)) else { return Vec::new() };
         let mut sent: BTreeMap<u32, u64> = years::days(&page.old).chain(page.days.iter().map(|(&day, &one)| (day, one))).map(|(day, one)| (day, one.sent)).collect();
         let counted = |day| self.open.get(&day).map_or(0, |counted| counted.minutes);
         let Some(first) = sent.keys().copied().find(|&day| counted(day) > 0) else { return Vec::new() };
         let from = first.max(today.saturating_sub(DAYS_BACK));
-        let alike = (from..today).rev().filter(|&day| counted(day) > 0 && counted(day) * 4 >= counted(today) * 3);
+        let whole = |day| self.open.get(&day).is_some_and(|counted| !counted.missed);
+        let alike = (from..today).rev().filter(|&day| whole(day) && counted(day) > 0 && counted(day) * 4 >= counted(today) * 3);
         let mut all: Vec<u64> = alike.take(DAYS_ALIKE).map(|day| sent.remove(&day).unwrap_or_default()).collect();
         all.reverse();
         all
@@ -298,7 +312,7 @@ impl Diary {
     pub fn text(&self) -> String {
         let mut text = format!("{FIRST_LINE}\nbegan {:x}\nkeep {:x}\n", self.began.unwrap_or_default(), self.keep.unwrap_or_default());
         for (day, counted) in &self.open {
-            text += &format!("open {day:x} {:x} {:x}\n", counted.minutes, counted.last);
+            text += &format!("open {day:x} {:x} {:x}{}\n", counted.minutes, counted.last, if counted.missed { " 1" } else { "" });
         }
         for (key, page) in &self.pages {
             text += &format!("app\t{key}\t{}\t{}\t{:x}\t{:x}\t{:x}\n", page.path, page.name, page.first, page.last, page.accepted);
@@ -351,8 +365,9 @@ impl Diary {
                 let (day, minutes) = (u32::try_from(parts.next()??).ok()?, u32::try_from(parts.next()??).ok()?);
                 // Files from before this was kept say only whether there was any counting.
                 let last = parts.next().unwrap_or(Some(0))?;
+                let missed = parts.next().unwrap_or(Some(0))? > 0;
                 parts.next().is_none().then_some(())?;
-                diary.open.insert(day, Counted { minutes, last });
+                diary.open.insert(day, Counted { minutes, last, missed });
             } else if let Some(day) = line.strip_prefix("day ") {
                 let mut parts = day.split(' ').map(number);
                 let (day, sent, received) = (parts.next()??, parts.next()??, parts.next()??);
@@ -522,6 +537,21 @@ mod tests {
         assert!(!diary.text().contains("Two"), "gone after eight days");
         (0..500).for_each(|n| diary.reach("a", &n.to_string(), NOW));
         assert!(diary.text().lines().count() < 80);
+    }
+
+    #[test]
+    fn a_day_with_missed_traffic_is_marked_and_not_compared() {
+        const DAY: u64 = 24 * 60;
+        let mut diary = Diary::default();
+        for day in 0..5 {
+            diary.mark("a", "", "A", NOW + day * DAY);
+            diary.count("a", NOW + day * DAY, 100 + day, 0);
+        }
+        diary.miss(NOW + 2 * DAY);
+        let diary = Diary::parse(&diary.text()).unwrap();
+        assert_eq!(diary.sent("a", NOW + 4 * DAY), [100, 101, 103]);
+        assert!(!diary.missed(NOW + 4 * DAY, 2) && diary.missed(NOW + 4 * DAY, 3));
+        assert!(diary.missed(NOW + 2 * DAY, 1) && !diary.missed(NOW + DAY, 366));
     }
 
     #[test]

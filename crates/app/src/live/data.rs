@@ -50,6 +50,8 @@ pub struct Counting(Arc<Mutex<State>>);
 #[derive(Default)]
 pub struct Counted {
     pub on: bool,
+    /// Windows dropped some events, so the amounts are too low.
+    pub missed: bool,
     pub seconds: usize,
     pub amounts: HashMap<u32, Amount>,
 }
@@ -109,7 +111,8 @@ impl Counting {
         match helper.news() {
             Ok(messages) => {
                 let mut counted = Counted { on: true, seconds: messages.len(), ..Counted::default() };
-                for (pid, amount) in messages.into_iter().flatten() {
+                counted.missed = messages.iter().any(|message| message.missed > 0);
+                for (pid, amount) in messages.into_iter().flat_map(|message| message.amounts) {
                     let sum = counted.amounts.entry(pid).or_default();
                     sum.down = sum.down.saturating_add(amount.down);
                     sum.up = sum.up.saturating_add(amount.up);

@@ -693,10 +693,12 @@ fn fill(
     window.set_headline(world.headline(range, state).into());
 
     let line = match (&world.live, world.mostly(state)) {
+        (Some(live), _) if range > 0 && live.data[range - 1] && live.missed[range] => "Some traffic was missed, so amounts are too low".into(),
         (Some(live), _) if range > 0 && live.data[range - 1] => "Data counted by Alefwall. Gaps weren't recorded".into(),
         (Some(_), _) if range > 2 => "Connections each app opened. Gaps weren't recorded".into(),
         (Some(_), _) if range > 0 => "How long each app was online".into(),
         (Some(live), _) if live.total.is_empty() => "Looking at your PC".into(),
+        (Some(live), _) if live.missed[0] => format!("Some traffic was missed. Whole PC: {}", live.total),
         (Some(live), Some(mostly)) => format!("{mostly}. Whole PC: {}", live.total),
         (Some(live), None) => format!("Whole PC: {}", live.total),
         (None, Some(mostly)) if range == 0 => mostly,

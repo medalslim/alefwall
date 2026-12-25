@@ -17,6 +17,19 @@ pub fn pipe_name(window: u32, once: &str) -> String {
     format!(r"\\.\pipe\alefwall-count-{window}-{once}")
 }
 
+/// Windows gives a running total of the events it dropped. This tells how many are new.
+#[derive(Default)]
+pub struct Dropped(u32);
+
+impl Dropped {
+    /// No answer counts as one, because then nobody knows whether all came through.
+    pub fn since_last(&mut self, total: Option<u32>) -> u32 {
+        let Some(total) = total else { return 1 };
+        let before = std::mem::replace(&mut self.0, total);
+        total.saturating_sub(before)
+    }
+}
+
 /// Why the helper ended, as its exit code.
 pub mod ended {
     pub const NORMALLY: i32 = 0;
@@ -24,4 +37,16 @@ pub mod ended {
     pub const WRONG_WINDOW: i32 = 3;
     pub const NOT_ALLOWED: i32 = 4;
     pub const NO_EVENTS: i32 = 5;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_events_are_told_once() {
+        let mut dropped = Dropped::default();
+        let told: Vec<_> = [Some(0), Some(7), Some(7), None, Some(9)].map(|total| dropped.since_last(total)).into();
+        assert_eq!(told, [0, 7, 0, 1, 2]);
+    }
 }
