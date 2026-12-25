@@ -3,8 +3,9 @@ fn main() {
     slint_build::compile_with_config("ui/main.slint", config)
         .expect("the interface did not compile");
     println!("cargo:rerun-if-changed=ui/icon.ico");
+    println!("cargo:rerun-if-changed=alefwall.manifest");
     embed_resource::compile("alefwall.rc", embed_resource::NONE)
-        .manifest_optional()
+        .manifest_required()
         .expect("the icon was not added");
     // Every library comes from Windows' own folder, never from beside the program.
     println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");

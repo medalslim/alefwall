@@ -8,6 +8,7 @@ mod icons;
 mod live;
 mod mark;
 mod motion;
+mod place;
 mod safety;
 mod sample;
 mod tips;
@@ -52,10 +53,17 @@ fn main() -> Result<(), PlatformError> {
 
 #[cfg_attr(feature = "trial", allow(dead_code))]
 fn launch(folder: PathBuf) -> Result<(), PlatformError> {
-    let (opening, unfinished) = Opening::begin(&folder);
-    safety::log_faults(folder.clone());
     // The demo is made up and says so. Everything else is this PC.
     let demo = std::env::args().any(|arg| arg.starts_with("--sample"));
+    // The demo may lie beside the real window.
+    let _only = if demo { None } else {
+        match place::only() {
+            Some(only) => Some(only),
+            None => return Ok(()),
+        }
+    };
+    let (opening, unfinished) = Opening::begin(&folder);
+    safety::log_faults(folder.clone());
     let from = if demo { From::Sample } else { From::Here(live::history(&folder)) };
     let history = match &from {
         From::Here((history, _)) => Some(history.clone()),
@@ -127,7 +135,12 @@ fn prepare(
     window.invoke_refresh();
 
     let folder = folder.to_owned();
+    place::restore(window.window(), &folder);
+    let weak = window.as_weak();
     window.window().on_close_requested(move || {
+        if let Some(window) = weak.upgrade() {
+            place::save(window.window(), &folder);
+        }
         safety::must_close_soon(folder.clone());
         CloseRequestResponse::HideWindow
     });

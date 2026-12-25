@@ -116,6 +116,21 @@ public static class TestDesktop {
     return p.WaitForExit(8000) ? w.Elapsed.TotalMilliseconds : -1;
   }
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int how);
+  [StructLayout(LayoutKind.Sequential)] struct RECT { public int l, t, r, b; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr h);
+  [DllImport("user32.dll")] static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
+  [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr h, int m, IntPtr w, ref RECT l, uint flags, uint ms, out IntPtr answer);
+  [DllImport("ntdll.dll")] static extern int NtSuspendProcess(IntPtr p);
+  // Place, size and state of the window, or "none".
+  public static string Where(int pid) { return OnTestDesktop(() => { var h = Find(pid); RECT r; if (h == IntPtr.Zero || !GetWindowRect(h, out r)) return "none"; return r.l + " " + r.t + " " + (r.r - r.l) + " " + (r.b - r.t) + (IsIconic(h) ? " minimised" : IsZoomed(h) ? " maximised" : " normal"); }); }
+  public static bool PerMonitorV2(int pid) { return OnTestDesktop(() => AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(Find(pid)), new IntPtr(-4))); }
+  // What Windows says when the window reaches a screen with another scaling.
+  public static void Rescale(int pid, int dpi, int x, int y, int w, int t) { OnTestDesktop(() => { var r = new RECT { l = x, t = y, r = x + w, b = y + t }; IntPtr a; SendMessageTimeoutW(Find(pid), 0x2E0, new IntPtr(dpi | dpi << 16), ref r, 2, 3000, out a); return 0; }); }
+  // Only for a program that was started here.
+  public static void Freeze(int pid) { if (Array.IndexOf(Pids(), pid) < 0) throw new Exception("not ours"); using (var p = Process.GetProcessById(pid)) NtSuspendProcess(p.Handle); }
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint flags);
   public static void Show(int pid, int how) { OnTestDesktop(() => ShowWindow(Find(pid), how)); }
   // Puts one window exactly on top of the other.
