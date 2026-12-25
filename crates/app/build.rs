@@ -6,6 +6,8 @@ fn main() {
     embed_resource::compile("alefwall.rc", embed_resource::NONE)
         .manifest_optional()
         .expect("the icon was not added");
+    // Every library comes from Windows' own folder, never from beside the program.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     // Only the copy that reads files needs these, so the window does without them.
     for library in ["wintrust", "crypt32", "version"] {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}.dll");

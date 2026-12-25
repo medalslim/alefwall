@@ -31,10 +31,14 @@ use slint::{
     SharedString, Timer, TimerMode, VecModel,
 };
 use traffic::Traffic;
+use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
 
 slint::include_modules!();
 
 fn main() -> Result<(), PlatformError> {
+    // The same for libraries that are loaded later. The link setting covers the others.
+    // SAFETY: only narrows where this program looks.
+    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
     if std::env::args().nth(1).as_deref() == Some(live::READ_FILES) {
         live::read_for_window();
         return Ok(());
