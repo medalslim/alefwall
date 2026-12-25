@@ -22,6 +22,9 @@ all in one transaction. If a sublayer or the provider is still used by something
 else, it is left in place and reported. Never change the keys once a version that
 creates rules has been used.
 
+It runs the copy under Program Files if there is one that works and that only administrators
+can change. Otherwise it says so and uses the files beside it.
+
 It stops a service only by its exact name: `Alefwall`, or one of its two earlier names. For the
 earlier names, the service's program must also be in one of Alefwall's own folders, because
 other programs have similar names.

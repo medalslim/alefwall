@@ -91,7 +91,7 @@ mod tests {
     fn reset_explains_itself_before_windows_asks() {
         let script = include_str!("../../../Reset-Alefwall.cmd");
         let explained = script
-            .find("as administrator, because")
+            .find("Windows asks for permission to run this as administrator")
             .expect("explanation");
         let waits = explained + script[explained..].find("pause").expect("pause");
         assert!(waits < script.find("-Verb RunAs").expect("prompt"));

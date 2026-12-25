@@ -5,21 +5,33 @@ set "SYS=%SystemRoot%\System32"
 set "SELF=%~f0"
 set "TOOL=%~dp0alefwall-recovery.exe"
 set "PROBLEM="
+set "SAFE=%ProgramFiles%\Alefwall"
+set "RUN=%SELF%"
 
 echo Alefwall emergency reset
 echo ------------------------
 echo This removes only Alefwall's own firewall rules.
 echo It does not change Windows Firewall, your VPN or any other program.
 echo.
+call :protected
+if errorlevel 1 (
+  echo There is no protected copy of Alefwall, so this uses the files in this folder.
+) else (
+  set "RUN=%SAFE%\Reset-Alefwall.cmd"
+  set "TOOL=%SAFE%\alefwall-recovery.exe"
+  echo This uses the protected copy in %SAFE%.
+)
+echo.
 
 "%SYS%\fltmc.exe" >nul 2>&1
 if not errorlevel 1 goto admin
-echo Next, Windows asks for permission to run this same file, Reset-Alefwall.cmd,
-echo as administrator, because only an administrator can remove firewall rules.
+echo Next, Windows asks for permission to run this as administrator:
+echo   %RUN%
+echo Only an administrator can remove firewall rules.
 echo Windows may call it "Windows Command Processor". Choose No to change nothing.
 echo.
 pause
-"%SYS%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "try { Start-Process -FilePath $env:SELF -Verb RunAs -ErrorAction Stop } catch { exit 1 }"
+"%SYS%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "try { Start-Process -FilePath ($env:SYS + '\cmd.exe') -ArgumentList ('/d /s /c \"\"' + $env:RUN + '\"\"') -Verb RunAs -ErrorAction Stop } catch { exit 1 }"
 if errorlevel 1 (
   echo.
   echo NOT DONE: approval was not given, so nothing was changed.
@@ -56,6 +68,28 @@ if defined PROBLEM (
 echo SUCCESS: no Alefwall firewall rules are left.
 pause
 exit /b 0
+
+rem Whether Program Files holds a copy that works and that only Windows and
+rem administrators can change. Anything unclear counts as no, and the reset
+rem then goes on with the files in this folder.
+:protected
+set "CHECK=$ErrorActionPreference = 'Stop'; try { $safe = [IO.Path]::Combine([Environment]::GetFolderPath('ProgramFiles'), 'Alefwall');"
+set "CHECK=%CHECK% if ($safe -ne $env:SAFE) { exit 1 }"
+set "CHECK=%CHECK% $trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464';"
+set "CHECK=%CHECK% foreach ($one in $safe, ($safe + '\Reset-Alefwall.cmd'), ($safe + '\alefwall-recovery.exe')) {"
+set "CHECK=%CHECK%   if (([int][IO.File]::GetAttributes($one) -band 0x400) -ne 0) { exit 1 }"
+set "CHECK=%CHECK%   $rights = if ($one -eq $safe) { [IO.Directory]::GetAccessControl($one) } else { [IO.File]::GetAccessControl($one) };"
+set "CHECK=%CHECK%   $sid = [Security.Principal.SecurityIdentifier];"
+set "CHECK=%CHECK%   if ($trusted -notcontains $rights.GetOwner($sid).Value) { exit 1 }"
+set "CHECK=%CHECK%   foreach ($rule in $rights.GetAccessRules($true, $true, $sid)) {"
+set "CHECK=%CHECK%     if ([int]$rule.AccessControlType -eq 0 -and ([int]$rule.PropagationFlags -band 2) -eq 0 -and ([int]$rule.FileSystemRights -band 0x500D0156) -ne 0 -and $trusted -notcontains $rule.IdentityReference.Value) { exit 1 } } }"
+set "CHECK=%CHECK% exit 0 } catch { exit 1 }"
+"%SYS%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "& ([scriptblock]::Create($env:CHECK))" >nul 2>&1
+if errorlevel 1 exit /b 1
+rem Its help ends with 2, so that shows whether the program runs at all.
+"%SAFE%\alefwall-recovery.exe" --help >nul 2>&1
+if "%ERRORLEVEL%"=="2" exit /b 0
+exit /b 1
 
 rem Turns off one service, but only after checking that it is ours.
 :service

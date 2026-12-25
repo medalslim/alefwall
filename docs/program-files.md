@@ -1,18 +1,19 @@
 # The copy under Program Files
 
-Only counting data for each app needs it; see [counting](counting.md). Adding the copy
+Counting data for each app needs it; see [counting](counting.md). The emergency reset uses it
+if it is there. Adding the copy
 has worked under Program Files on one PC. **Taking it away has only been tried on ordinary folders.**
 
 ## What it would be
 
-One folder, `C:\Program Files\Alefwall`, with three files: `alefwall.exe`,
-`alefwall-counter.exe` and `alefwall-recovery.exe`. No service, no scheduled task, no start with
+One folder, `C:\Program Files\Alefwall`, with four files: `alefwall.exe`,
+`alefwall-counter.exe`, `alefwall-recovery.exe` and `Reset-Alefwall.cmd`. No service, no scheduled task, no start with
 Windows, no firewall rule, no registry entry, no change to PATH. No entry in the Start menu
 either. It takes one question from Windows to put it there, and one to take it away.
 
 ## Putting it there: `Add-Alefwall.cmd`
 
-`build.cmd` puts the three programs and a list of their hashes in `dist/for-program-files`.
+`build.cmd` puts these files and a list of their hashes in `dist/for-program-files`.
 `tools/program-files.ps1` then does this:
 
 1. As the person: look at everything first, so that Windows does not ask for nothing.
@@ -32,7 +33,7 @@ that could change the script and its list before the start.
 
 - Stops if a program in the folder is still open. It ends nothing by force.
 - Ends a leftover counting session, by its exact name only. "Not found" is the usual answer.
-- The folder must be a real one, not a link. The three files go by name, then the folder if it is
+- The folder must be a real one, not a link. The four files go by name, then the folder if it is
   empty. Anything else in it stays and is named.
 - History and settings in `%LOCALAPPDATA%\Alefwall` stay, because every copy of Alefwall uses the
   same ones. They go only if the person types "yes", and then by name too.

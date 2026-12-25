@@ -1,4 +1,4 @@
-<# Puts Alefwall's three programs in one folder under Program Files, or takes them away.
+<# Puts Alefwall's programs and its emergency reset in one folder under Program Files, or takes them away.
 Counting data for each app needs that, because a program that is started as administrator
 must not lie where ordinary programs can swap it. See docs/program-files.md.
 
@@ -18,9 +18,9 @@ $ErrorActionPreference = 'Stop'
 # Only Windows' own tools and modules, never ones a person's own settings point to.
 $System = [Environment]::GetFolderPath('System')
 $env:PSModulePath = Join-Path $System 'WindowsPowerShell\v1.0\Modules'
-$Files = 'alefwall.exe', 'alefwall-counter.exe', 'alefwall-recovery.exe'
+$Files = 'alefwall.exe', 'alefwall-counter.exe', 'alefwall-recovery.exe', 'Reset-Alefwall.cmd'
 $Session = 'Alefwall data counter'
-$DataFiles = 'history.txt', 'history.recent', 'history.days', 'settings.txt', 'settings.new', 'settings-damaged.txt', 'log.txt', 'log-older.txt', 'opening'
+$DataFiles = 'history.txt', 'history.recent', 'history.days', 'groups.txt', 'settings.txt', 'settings.new', 'settings-damaged.txt', 'log.txt', 'log-older.txt', 'opening'
 # Why it stopped, as exit codes, because the administrator part has no window.
 $Why = @{
     0 = 'Done.'
@@ -74,7 +74,7 @@ function Copy-One([string]$Source, [string]$To) {
         try { $in.CopyTo($out); $out.Flush($true) } finally { $out.Dispose() }
     } finally { $in.Dispose() }
 }
-# Our three files by name, then the folder if nothing else is in it. Returns whether it is gone.
+# Our files by name, then the folder if nothing else is in it. Returns whether it is gone.
 function Remove-Ours([string]$Path) {
     if (-not (Test-There $Path)) { return $true }
     Assert-Real $Path
@@ -214,7 +214,7 @@ function Start-Work([string]$What, [string]$Path, [string]$Source, [string]$Scri
     } catch { $code = Get-Code $_; if (-not $code) { $code = 5 } }
     if (-not $code) {
         if ($real) {
-            Write-Host "$(if ($What -eq 'Add') { 'This copies three programs to' } else { 'This removes three programs from' }) $Path"
+            Write-Host "$(if ($What -eq 'Add') { 'This copies Alefwall and its emergency reset to' } else { 'This removes Alefwall and its emergency reset from' }) $Path"
             Write-Host 'Windows now asks for permission for "Windows PowerShell". Choose No to change nothing.'
         }
         $code = Invoke-Order (Get-Order $Script $What $Path $Source $expected) $real
@@ -224,7 +224,7 @@ function Start-Work([string]$What, [string]$Path, [string]$Source, [string]$Scri
     if (-not $code -and $What -eq 'Add') {
         # Looked at again from here, without administrator rights.
         for ($i = 0; $i -lt $Files.Count; $i++) { if ((Get-Hash (Join-Path $Path $Files[$i])) -ne $expected[$i]) { Write-Host 'But a copied file differs.'; return 5 } }
-        Write-Host 'All three copies are the tested programs.'
+        Write-Host 'All copies are the tested files.'
         $changers = @(Get-AllChangers $Path)
         Write-Host $(if ($changers.Count) { 'This is a practice folder: ordinary programs can change it.' } else { 'Only Windows and administrators can change them.' })
         if ($real -and $changers.Count) { return 7 }

@@ -32,9 +32,11 @@ try {
     New-Source 'one'
     Check 'removing nothing' (Run Remove) 0
     Check 'adding' (Run Add) 0
-    Check 'the copies are the tested programs' ($said -contains 'All three copies are the tested programs.') $true
+    Check 'the copies are the tested programs' ($said -contains 'All copies are the tested files.') $true
     Check 'an ordinary folder is seen as open to changes' ($said -match 'practice folder').Count 1
     Check 'only our folder is there' "$(Get-Text) $(Get-Rest)" 'one Alefwall'
+    # A copy from before the emergency reset was part of it.
+    [IO.File]::Delete("$to\Reset-Alefwall.cmd")
     New-Source 'two'
     Check 'adding a newer version' "$(Run Add) $(Get-Text) $(Get-Rest)" '0 two Alefwall'
 
@@ -43,8 +45,8 @@ try {
     Check 'a changed file is refused before anything' "$(Run Add) $(Get-Text) $(Get-Rest)" '5 two Alefwall'
     Check 'and again while copying' "$(Part Add) $(Get-Text) $(Get-Rest)" '5 two Alefwall'
     New-Source 'three'
-    $order = Get-Order $script 'Add' $to $from @('a', 'b', 'c')
-    $changed = "$root\changed.ps1"; Copy-Item $script $changed; $other = Get-Order $changed 'Add' $to $from @('a', 'b', 'c'); [IO.File]::AppendAllText($changed, "`n# x")
+    $order = Get-Order $script 'Add' $to $from @('a', 'b', 'c', 'd')
+    $changed = "$root\changed.ps1"; Copy-Item $script $changed; $other = Get-Order $changed 'Add' $to $from @('a', 'b', 'c', 'd'); [IO.File]::AppendAllText($changed, "`n# x")
     Check 'wrong hashes copy nothing' "$(Invoke-Order $order $false) $(Get-Text) $(Get-Rest)" '5 two Alefwall'
     Check 'a changed script does not run' "$(Invoke-Order $other $false) $(Get-Text)" '5 two'
 
@@ -85,8 +87,8 @@ try {
     $open = Start-Process "$to\alefwall-counter.exe" -ArgumentList '-n', '60', '127.0.0.1' -PassThru -WindowStyle Hidden
     try {
         Start-Sleep -Milliseconds 500
-        Check 'not removed while open' "$(Run Remove) $(@([IO.Directory]::GetFiles($to)).Count)" '2 3'
-        Check 'not replaced while open' "$(Run Add) $(@([IO.Directory]::GetFiles($to)).Count) $(Get-Rest)" '2 3 Alefwall'
+        Check 'not removed while open' "$(Run Remove) $(@([IO.Directory]::GetFiles($to)).Count)" '2 4'
+        Check 'not replaced while open' "$(Run Add) $(@([IO.Directory]::GetFiles($to)).Count) $(Get-Rest)" '2 4 Alefwall'
         Check 'and it was not ended' $open.HasExited $false
     } finally { if (-not $open.HasExited) { $open.Kill(); $open.WaitForExit() } }
     Check 'removed once closed' "$(Run Remove) $(Get-Rest)" '0 '
@@ -108,7 +110,7 @@ try {
         $place = [IO.Path]::GetFileName($where)
         Check "a link as $place is refused when adding" (Part Add) 3
         Check "a link as $place is refused when removing" (Run Remove) 3
-        Check "and nothing behind it changes" ((($Files | ForEach-Object { [IO.File]::ReadAllText("$else\$_") }) -join ',') + " $(@([IO.Directory]::GetFileSystemEntries($else)).Count)") 'keep,keep,keep 3'
+        Check "and nothing behind it changes" ((($Files | ForEach-Object { [IO.File]::ReadAllText("$else\$_") }) -join ',') + " $(@([IO.Directory]::GetFileSystemEntries($else)).Count)") 'keep,keep,keep,keep 4'
         [IO.Directory]::Delete($where)
     }
     [IO.File]::WriteAllText($to, 'a file')
