@@ -70,4 +70,18 @@ mod tests {
         // 0 stands for 256.
         assert_eq!(sides, [16, 20, 24, 32, 40, 48, 64, 128, 0]);
     }
+    /// Windows shows these in each file's details.
+    #[test]
+    fn every_program_says_its_real_version() {
+        let version = env!("CARGO_PKG_VERSION");
+        let numbers = format!("{},0", version.replace('.', ","));
+        for file in [
+            include_str!("../alefwall.rc"),
+            include_str!("../../recovery/recovery.rc"),
+            include_str!("../../counter/counter.rc"),
+        ] {
+            assert_eq!(file.matches(&format!("\"{version}\"")).count(), 2);
+            assert_eq!(file.matches(&format!("VERSION {numbers}")).count(), 2);
+        }
+    }
 }
