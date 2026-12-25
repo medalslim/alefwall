@@ -92,15 +92,19 @@ pub fn history(folder: &Path) -> (History, bool) {
 
 impl Kept {
     pub fn save(&mut self) {
+        self.save_at(local_minute());
+    }
+
+    fn save_at(&mut self, now: u64) {
         if !self.unsaved {
             return;
         }
-        self.old_unsaved |= self.diary.trim(local_minute(), MOST_BYTES);
+        self.old_unsaved |= self.diary.trim(now, MOST_BYTES);
         // First the packed days, so that a day is never missing from both files.
         self.old_unsaved = self.old_unsaved && self.diary.save_old(&self.file).is_err();
         self.unsaved = self.old_unsaved || self.diary.save(&self.file).is_err();
         if !self.unsaved {
-            self.saved_at = local_minute();
+            self.saved_at = now;
         }
     }
 

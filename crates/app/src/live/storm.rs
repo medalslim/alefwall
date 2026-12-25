@@ -48,9 +48,11 @@ impl Storm {
             Some(About { name: Some(name), signature: Signature::None })
         };
         let world = self.book.write(&look, &mut self.kept, about);
-        match self.turn % 15 {
-            0 => self.kept.save(),
-            _ => _ = self.kept.diary.save_recent(&self.kept.file, look.minute - self.turn % 15),
+        // Seldom, because hours pass here in seconds, and all of it goes to the disk.
+        if self.turn % 120 == 0 {
+            self.kept.save_at(look.minute);
+        } else if self.turn % 5 == 0 && self.apps <= 100 {
+            let _ = self.kept.diary.save_recent(&self.kept.file, self.kept.saved_at.max(224_000_000));
         }
         world
     }
