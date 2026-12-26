@@ -105,6 +105,10 @@ impl Traffic {
         }
     }
 
+    pub fn hurry(&self) {
+        self.feed.hurry();
+    }
+
     pub fn health(&self) -> Health {
         self.feed.health()
     }
@@ -205,7 +209,7 @@ impl Traffic {
     }
 
     /// Picks up new amounts, if any are ready.
-    fn listen(&mut self) {
+    pub fn listen(&mut self) {
         let Some(new) = self.feed.newest() else { return };
         for (i, app) in new.apps.iter().enumerate() {
             match self.flows.get_mut(i) {

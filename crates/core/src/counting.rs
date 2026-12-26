@@ -18,7 +18,7 @@ pub struct Piece {
     pub bytes: u32,
     pub down: bool,
     pub udp: bool,
-    /// As the event has them: the other end first, then ours. See `ours_last`.
+    /// As the event has them: the other end first, then ours. See `ports`.
     pub ends: [IpAddr; 2],
     pub ports: [u16; 2],
 }

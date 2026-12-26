@@ -1,0 +1,364 @@
+//! Every connection, ready for the List view. Only made while someone looks at it, only in
+//! memory, and never written down.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    net::IpAddr,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use alefwall_core::{
+    companies::{self, Company},
+    counting::Amount,
+    verified::Signature,
+};
+use alefwall_service::wire::Links;
+use alefwall_watch::{
+    apps::{LOST, SERVICES, WINDOWS_ITSELF, hands_off, is_mullvad, key},
+    flows::{Ends, Flows, Listed, MOST, State},
+    net::is_nearby,
+};
+
+use super::{About, Look, identity, names};
+use crate::book::{Route, Vpn, World};
+
+/// Whether the List view is on screen. Nobody asks for connections otherwise.
+static LISTING: AtomicBool = AtomicBool::new(false);
+
+pub fn listing(on: bool) {
+    LISTING.store(on, Ordering::Relaxed);
+}
+
+pub fn is_listing() -> bool {
+    LISTING.load(Ordering::Relaxed)
+}
+
+/// Seconds that a row stays after its connection ended.
+const STAYS: f64 = 60.0;
+/// Seconds between two questions about which services run in which process.
+const ASK_SERVICES: f64 = 5.0;
+
+/// The program behind a connection, shared by all its rows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Who {
+    /// The app it belongs to in the other view.
+    pub key: String,
+    pub name: String,
+    pub icon: String,
+    pub maker: String,
+    pub path: String,
+    pub signed: &'static str,
+    /// The Windows services that share this process.
+    pub services: Vec<String>,
+    /// Why it can't be told what this is. Empty if it can.
+    pub doubt: &'static str,
+    /// The name and all else that a search looks through, in small letters.
+    pub sort: String,
+    pub words: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub id: u32,
+    pub ends: Ends,
+    pub inward: Option<bool>,
+    /// The minute on this PC's clock.
+    pub began: u64,
+    pub seen_begin: bool,
+    pub state: State,
+    /// None as long as nothing counts them.
+    pub amount: Option<Amount>,
+    pub who: Arc<Who>,
+    pub company: Option<Company>,
+    /// It stays in the person's own network.
+    pub near: bool,
+    pub route: Route,
+}
+
+const NO_OWNER: &str = "The owner of this address isn't in Alefwall's own list, and Alefwall doesn't look it up online.";
+
+impl Line {
+    /// Why this can't be fully identified, in full sentences. Empty if it can.
+    pub fn doubts(&self) -> Vec<&'static str> {
+        let no_owner = if self.company.is_none() && !self.near { NO_OWNER } else { "" };
+        [self.who.doubt, no_owner].into_iter().filter(|why| !why.is_empty()).collect()
+    }
+
+    pub fn known(&self) -> bool {
+        self.who.doubt.is_empty() && (self.near || self.company.is_some())
+    }
+
+    pub fn ended(&self) -> bool {
+        self.state == State::Ended
+    }
+}
+
+/// All connections of one look.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lines {
+    pub all: Vec<Arc<Line>>,
+    /// Connections that there was no room for.
+    pub lost: u64,
+    /// Windows dropped some events, so something may be missing.
+    pub missed: bool,
+    /// UDP and amounts are in it. They need the service.
+    pub whole: bool,
+}
+
+struct Raw {
+    id: u32,
+    ends: Ends,
+    inward: Option<bool>,
+    began: u64,
+    seen_begin: bool,
+    state: State,
+    amount: Amount,
+    path: Option<Arc<str>>,
+    ended: f64,
+    route: Option<Route>,
+    line: Option<Arc<Line>>,
+}
+
+/// Collects the rows, from the service or, without one, from Windows' own list.
+#[derive(Default)]
+pub struct Table {
+    rows: BTreeMap<u32, Raw>,
+    pub since: (u64, u32),
+    whos: HashMap<(u32, Option<Arc<str>>), Arc<Who>>,
+    services: HashMap<u32, Vec<String>>,
+    asked: Option<f64>,
+    own: Flows,
+    lost: u64,
+    missed: bool,
+    whole: bool,
+}
+
+impl Table {
+    /// A part of what the service has.
+    pub(super) fn take(&mut self, links: Links, look: &Look) {
+        (self.since, self.lost, self.whole) = (links.upto, links.lost, links.counting);
+        self.missed |= links.missed;
+        let paths: Vec<Arc<str>> = links.paths.iter().map(|path| path.as_str().into()).collect();
+        for row in links.rows {
+            let path = row.path.and_then(|at| paths.get(usize::from(at)).cloned());
+            let began = look.minute.saturating_sub(links.now.saturating_sub(row.began) / 60);
+            self.put(Raw { id: row.id, ends: row.ends, inward: row.inward, began, seen_begin: row.seen_begin, state: row.state, amount: row.amount, path, ended: look.time, route: None, line: None });
+        }
+    }
+
+    /// Without a service: what Windows lists right now. It has no UDP and no amounts.
+    pub(super) fn look(&mut self, listed: Option<&Listed>, look: &Look) {
+        let time = look.time as u64;
+        self.own.write(time, &HashMap::new(), listed);
+        self.own.name(&look.paths, &HashMap::new());
+        let new = |row: &&alefwall_watch::flows::Flow| (row.changed, row.id) > self.since;
+        let mut rows: Vec<_> = self.own.rows().filter(new).cloned().collect();
+        rows.sort_unstable_by_key(|row| (row.changed, row.id));
+        (self.lost, self.whole) = (self.own.lost, false);
+        for row in rows {
+            self.since = (row.changed, row.id);
+            let path = row.path.map(|path| path.to_string_lossy().into());
+            let began = look.minute.saturating_sub(time.saturating_sub(row.began) / 60);
+            self.put(Raw { id: row.id, ends: row.ends, inward: row.inward, began, seen_begin: row.seen_begin, state: row.state, amount: row.amount, path, ended: look.time, route: None, line: None });
+        }
+    }
+
+    fn put(&mut self, new: Raw) {
+        match self.rows.get_mut(&new.id) {
+            // What stays is kept, so that the minute it began never moves.
+            Some(old) if old.ends == new.ends => {
+                if old.state != State::Ended {
+                    old.ended = new.ended;
+                }
+                (old.inward, old.state, old.amount) = (new.inward, new.state, new.amount);
+                old.path = new.path.or(old.path.take());
+            }
+            _ => _ = self.rows.insert(new.id, new),
+        }
+    }
+
+    pub(super) fn write(&mut self, look: &Look, world: &World, about: impl Fn(&Path) -> Option<About>) -> Lines {
+        self.rows.retain(|_, row| row.state != State::Ended || look.time - row.ended <= STAYS);
+        // The service has dropped as many of these to make room.
+        let over = self.rows.len().saturating_sub(MOST);
+        let first: Vec<_> = self.rows.values().filter(|row| row.state == State::Ended).map(|row| row.id).take(over).collect();
+        first.iter().for_each(|id| _ = self.rows.remove(id));
+        for row in self.rows.values_mut().filter(|row| row.path.is_none() && row.state != State::Ended) {
+            row.path = look.paths.get(&row.ends.pid).map(|path| path.to_string_lossy().into());
+        }
+        let host = |row: &Raw| row.path.as_ref().is_some_and(|path| key(Some(&PathBuf::from(&**path)), row.ends.pid) == SERVICES);
+        let nameless = self.rows.values().any(|row| row.state != State::Ended && host(row) && !self.services.contains_key(&row.ends.pid));
+        if nameless && self.asked.is_none_or(|then| look.time - then >= ASK_SERVICES) {
+            self.services = names::services();
+            self.asked = Some(look.time);
+        }
+
+        let places: HashMap<&str, usize> = world.apps.iter().enumerate().map(|(at, app)| (app.key.as_str(), at)).collect();
+        let mut old = std::mem::take(&mut self.whos);
+        let (mut whos, mut lines) = (HashMap::new(), Vec::with_capacity(self.rows.len()));
+        for row in self.rows.values_mut() {
+            let pid = row.ends.pid;
+            let who = whos.entry((pid, row.path.clone())).or_insert_with_key(|name| {
+                let before = old.remove(name);
+                let path = row.path.as_deref().map(PathBuf::from);
+                let key = key(path.as_ref(), pid);
+                let app = places.get(key.as_str()).map(|&at| world.apps[at].name.as_str());
+                // They ended with their process, but their names still hold.
+                let services = match self.services.get(&pid) {
+                    _ if key != SERVICES => Vec::new(),
+                    None => before.as_ref().map(|who| who.services.clone()).unwrap_or_default(),
+                    Some(names) => names.clone(),
+                };
+                let new = who(key, path.as_deref(), app, services, &about);
+                before.filter(|before| **before == new).unwrap_or_else(|| Arc::new(new))
+            });
+            if row.state != State::Ended || row.route.is_none() {
+                row.route = Some(route(&row.ends, &who.path, look));
+            }
+            let near = is_nearby(row.ends.remote);
+            let line = Line {
+                id: row.id,
+                ends: row.ends,
+                inward: row.inward,
+                began: row.began,
+                seen_begin: row.seen_begin,
+                state: row.state,
+                amount: self.whole.then_some(row.amount),
+                who: who.clone(),
+                company: match &row.line {
+                    Some(line) => line.company,
+                    None if near => None,
+                    None => companies::of(row.ends.remote),
+                },
+                near,
+                route: row.route.unwrap_or_default(),
+            };
+            if row.line.as_deref() != Some(&line) {
+                row.line = Some(Arc::new(line));
+            }
+            lines.extend(row.line.clone());
+        }
+        self.whos = whos;
+        Lines { all: lines, lost: self.lost, missed: self.missed, whole: self.whole }
+    }
+
+    /// Programs whose files are needed for the names.
+    pub fn pids(&self) -> HashSet<u32> {
+        self.rows.values().filter(|row| row.path.is_none() && row.state != State::Ended).map(|row| row.ends.pid).collect()
+    }
+}
+
+fn who(key: String, path: Option<&Path>, app: Option<&str>, services: Vec<String>, about: &impl Fn(&Path) -> Option<About>) -> Who {
+    let text = path.map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
+    let about = path.map(about);
+    let checking = matches!(about, Some(None));
+    let about = about.flatten();
+    let (name, maker, signature) = identity(&key, &text, about.as_ref(), checking, app);
+    let own = path.is_some_and(hands_off);
+    let doubt = match signature {
+        _ if key == WINDOWS_ITSELF || checking || own => "",
+        _ if key == LOST => "Windows didn't say which program this is. It may have ended too quickly.",
+        Signature::None => "The program isn't signed, so nobody vouches for who made it.",
+        Signature::Bad => "The program's signature isn't valid. The file may have been changed.",
+        Signature::Unknown => "The program's file couldn't be checked.",
+        Signature::Valid(_) => "",
+    };
+    // The real services say more than "Windows services".
+    let name = match &services[..] {
+        [] => name,
+        [one] => one.clone(),
+        [one, more @ ..] => format!("{one} and {} more", more.len()),
+    };
+    let signed = match signature {
+        _ if key == WINDOWS_ITSELF => "Part of Windows",
+        _ if own => "Not checked, because game files are left alone",
+        _ if checking => "Checking",
+        Signature::Valid(_) => "Verified",
+        Signature::Bad => "Not valid",
+        Signature::None => "Not signed",
+        Signature::Unknown => "Not checked",
+    };
+    let icon = match key.as_str() {
+        WINDOWS_ITSELF | SERVICES => "Windows Update".into(),
+        _ if own => String::new(),
+        _ => text.clone(),
+    };
+    let sort = name.to_lowercase();
+    let words = [name.as_str(), &maker, &text, signed, &services.join(" "), if key == SERVICES { "Windows services" } else { "" }].join(" ").to_lowercase();
+    Who { key, name, icon, maker, path: text, signed, services, doubt, sort, words }
+}
+
+/// How one connection goes. Its own address tells whether the VPN carries it.
+fn route(ends: &Ends, path: &str, look: &Look) -> Route {
+    let near = is_nearby(ends.remote);
+    let inside = |address: &IpAddr| look.tunnel.contains(address);
+    match look.status.vpn {
+        Vpn::On if inside(&ends.local) => Route::Through,
+        _ if near => Route::Near,
+        Vpn::Missing | Vpn::Off => Route::Open,
+        // Mullvad's own packets are sent by Windows itself or by Mullvad's program.
+        Vpn::On if is_mullvad(path) || ends.pid == 4 && ends.udp => Route::Itself,
+        Vpn::On if !look.tunnel.is_empty() => Route::Around,
+        _ => Route::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alefwall_core::counting::Amount;
+    use alefwall_service::wire::Row;
+
+    fn row(id: u32, pid: u32, state: State) -> Row {
+        let ends = Ends { pid, udp: false, local: [10, 64, 0, 2].into(), local_port: id as u16, remote: [142, 250, 1, 1].into(), port: 443 };
+        Row { id, ends, inward: Some(false), began: 5, seen_begin: true, state, amount: Amount { down: 7, up: 1 }, path: Some(0) }
+    }
+
+    fn write(table: &mut Table, look: &Look) -> Lines {
+        table.write(look, &World::default(), |_| Some(About { name: Some("App".into()), signature: Signature::Valid("Maker".into()), tool: false }))
+    }
+
+    #[test]
+    fn rows_come_change_and_go_a_minute_after_they_end() {
+        let look = |time| Look { time, minute: 100, tunnel: vec![[10, 64, 0, 2].into()], status: super::super::Status { vpn: Vpn::On, ..Default::default() }, ..Look::default() };
+        let links = |rows| Links { now: 65, counting: true, paths: vec!["C:\\a.exe".into()], rows, ..Links::default() };
+        let mut table = Table::default();
+        table.take(links(vec![row(1, 8, State::Open), row(2, 8, State::Open)]), &look(1.0));
+        let first = write(&mut table, &look(1.0));
+        assert_eq!((first.all.len(), first.all[0].began, first.all[0].route), (2, 99, Route::Through));
+        assert!(Arc::ptr_eq(&first.all[0].who, &first.all[1].who), "said once for both");
+        // The VPN goes off, and the first one ends before that is noticed.
+        table.take(links(vec![row(1, 8, State::Ended)]), &look(2.0));
+        let mut off = look(3.0);
+        (off.status.vpn, off.tunnel) = (Vpn::Off, Vec::new());
+        let second = write(&mut table, &off);
+        assert!(second.all[0].ended());
+        assert_eq!((second.all[0].route, second.all[1].route), (Route::Through, Route::Open), "what has ended keeps its words");
+        assert_eq!(write(&mut table, &look(61.0)).all.len(), 2);
+        assert_eq!(write(&mut table, &look(63.0)).all.len(), 1);
+    }
+
+    #[test]
+    fn a_program_without_a_name_gets_its_own_honest_row() {
+        let mut table = Table::default();
+        table.take(Links { rows: vec![Row { path: None, ..row(1, 9, State::Open) }], ..Links::default() }, &Look::default());
+        assert_eq!(table.pids(), [9].into());
+        let lines = write(&mut table, &Look::default());
+        assert_eq!(lines.all[0].who.name, "Unknown program");
+        assert!(!lines.all[0].known() && lines.all[0].doubts()[0].contains("Windows didn't say"));
+    }
+
+    #[test]
+    fn without_a_service_windows_own_list_is_shown() {
+        let ends = row(1, 9, State::Open).ends;
+        let listed = Listed { links: vec![(ends, State::Open)], ..Listed::default() };
+        let mut table = Table::default();
+        table.look(Some(&listed), &Look::default());
+        let lines = write(&mut table, &Look::default());
+        assert_eq!((lines.all.len(), lines.all[0].amount, lines.whole), (1, None, false));
+    }
+}

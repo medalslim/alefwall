@@ -1,20 +1,30 @@
 //! Made-up data for the demo, `alefwall.exe --sample`. Nothing here is measured.
 
 use std::{
+    net::IpAddr,
     sync::{Arc, LazyLock},
     time::Duration,
 };
 
 use alefwall_core::{
+    companies::Company,
     conflicts::Conflict,
+    counting::Amount,
     explain::{Facts, explain},
     groups,
     history::History,
     ports,
     verified::Signature,
 };
+use alefwall_watch::{
+    flows::{Ends, State as Conn},
+    kept::local_minute,
+};
 
-use crate::book::{self, Route, State, World};
+use crate::{
+    book::{self, Route, State, World},
+    live::lines::{self, Line, Lines, Who},
+};
 
 #[derive(Clone, Copy)]
 struct App {
@@ -173,7 +183,62 @@ fn world(kb: &[f64]) -> World {
         }
     };
     let apps: Vec<_> = apps().iter().zip(kb).map(app).collect();
-    World { order: (0..apps.len()).collect(), apps, ..World::default() }
+    let lines = lines::is_listing().then(lines);
+    World { order: (0..apps.len()).collect(), apps, lines, ..World::default() }
+}
+
+/// Made-up connections of the same apps, always the same ones.
+fn lines() -> Arc<Lines> {
+    static ALL: LazyLock<Arc<Lines>> = LazyLock::new(|| {
+        let now = local_minute();
+        let mut all = Vec::new();
+        for (at, app) in APPS.iter().enumerate() {
+            let known = app.signed_by.is_some();
+            let service = app.file.starts_with("svchost");
+            let services: Vec<String> = if service { vec!["Windows Update".into()] } else { Vec::new() };
+            let path = format!("C:\\Example\\{}", app.file.split(" (").next().unwrap_or(app.file));
+            let who = Arc::new(Who {
+                key: app.name.into(),
+                name: app.name.into(),
+                icon: app.name.into(),
+                maker: app.maker.into(),
+                signed: if known { "Verified" } else { "Not signed" },
+                doubt: if known { "" } else { "The program isn't signed, so nobody vouches for who made it." },
+                sort: app.name.to_lowercase(),
+                words: format!("{} {} {path}", app.name, app.maker).to_lowercase(),
+                path,
+                services,
+            });
+            for (which, place) in app.places.iter().enumerate() {
+                for turn in 0..(1.0 + place.2 * 5.0) as u16 {
+                    let n = all.len() as u16;
+                    // From the ranges kept for examples.
+                    let v6 = n % 7 == 3;
+                    let end = |last: u16| if v6 { IpAddr::from([0x2001, 0xdb8, 0, 0, 0, 0, 0, last]) } else { [203, 0, 113, last as u8].into() };
+                    let bytes = (app.use_kb[1] * f64::from(place.2) * 1000.0 / f64::from(turn + 1).powi(2)) as u64;
+                    let vpn = app.name == MULLVAD;
+                    let land = place.1.rsplit(", ").next().and_then(|land| Some(match land {
+                        "Germany" => "DE", "Netherlands" => "NL", "Ireland" => "IE", "Australia" => "AU", "USA" => "US", "Sweden" => "SE", _ => return None,
+                    }));
+                    all.push(Arc::new(Line {
+                        id: 1 + u32::from(n),
+                        ends: Ends { pid: 4000 + at as u32 * 316, udp: vpn || place.3 > 5000 && place.3 != 27020, local: [192, 0, 2, 10].into(), local_port: 50_000 + n, remote: end(10 + n), port: place.3 },
+                        inward: Some(false),
+                        began: now.saturating_sub(u64::from(n) * 7),
+                        seen_begin: true,
+                        state: if n % 9 == 4 { Conn::Ended } else { Conn::Open },
+                        amount: Some(if app.incoming { Amount { down: bytes, up: bytes / 19 } } else { Amount { down: bytes / 2, up: bytes / 2 } }),
+                        who: who.clone(),
+                        company: known.then_some(Company { name: app.maker, land: land.or((which > 0).then_some("US")) }),
+                        near: false,
+                        route: if vpn { Route::Itself } else if app.skips_vpn { Route::Around } else { Route::Through },
+                    }));
+                }
+            }
+        }
+        Arc::new(Lines { all, whole: true, ..Lines::default() })
+    });
+    ALL.clone()
 }
 
 /// The unknown program is blocked from the start.

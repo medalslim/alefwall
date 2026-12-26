@@ -30,7 +30,7 @@ use crate::{From, MainWindow, open, safety};
 pub fn run() -> Result<(), PlatformError> {
     let check = env::var("ALEFWALL_TRIAL").unwrap_or_default();
     #[cfg(feature = "software")]
-    if ["shots", "keys", "safe", "stuck", "bench", "long", "look"].contains(&check.as_str()) {
+    if ["shots", "keys", "safe", "stuck", "bench", "long", "look", "rows"].contains(&check.as_str()) {
         headless::start();
         return match check.as_str() {
             "shots" => shots(),
@@ -38,6 +38,7 @@ pub fn run() -> Result<(), PlatformError> {
             "bench" => bench(),
             "long" => long(),
             "look" => look(),
+            "rows" => rows(),
             "safe" => safe(),
             _ => stuck(),
         };
@@ -152,6 +153,15 @@ fn look() -> Result<(), PlatformError> {
     log += &format!("history {kept} bytes; deleted {gone}\n");
     fs::write(folder().join("look.txt"), log).unwrap();
     Ok(())
+}
+
+thread_local! {
+    static COPIED: RefCell<String> = RefCell::default();
+}
+
+/// Takes what would have gone to the clipboard.
+pub fn copied(text: String) {
+    COPIED.set(text);
 }
 
 /// A number from the environment.
@@ -285,7 +295,7 @@ fn folder() -> PathBuf {
 #[cfg(feature = "software")]
 type Screen = (&'static str, fn(&MainWindow));
 #[cfg(feature = "software")]
-const SCREENS: [Screen; 23] = [
+const SCREENS: [Screen; 27] = [
     ("activity", |w| {
         w.set_tech(false);
         w.set_range(0);
@@ -380,6 +390,18 @@ const SCREENS: [Screen; 23] = [
         let scroll = slint::platform::WindowEvent::PointerScrolled { position, delta_x, delta_y };
         let _ = w.window().dispatch_event_with_result(scroll);
     }),
+    ("list", |w| {
+        w.set_open(-1);
+        w.set_range(0);
+        w.set_toast("".into());
+        w.invoke_show_list(true);
+    }),
+    ("list-sorted", |w| w.invoke_sort_links(7)),
+    ("list-unknown", |w| {
+        w.invoke_sort_links(1);
+        w.set_unknown_only(true);
+    }),
+    ("list-details", |w| w.invoke_choose_link(0)),
 ];
 
 /// Every screen at every width in ALEFWALL_TRIAL_WIDTHS, at one scaling.
@@ -426,6 +448,7 @@ fn shoot(
     let Some((width, (name, change))) = turns.pop_front() else {
         // Last, a tube on its way to blocked and back, at a few moments.
         window.invoke_undo();
+        window.invoke_show_list(false);
         window.set_open(-1);
         window.set_range(0);
         window.invoke_refresh();
@@ -435,6 +458,8 @@ fn shoot(
     };
     if name == SCREENS[0].0 {
         window.set_open(-1);
+        window.set_unknown_only(false);
+        window.invoke_show_list(false);
         fake(Default::default());
         if !window.get_toast().is_empty() {
             window.invoke_undo();
@@ -553,7 +578,7 @@ fn keys() -> Result<(), PlatformError> {
         let tab = || press(Key::Tab.into());
         let enter = || press(Key::Return.into());
         let mut log = String::new();
-        // Order: Activity, Settings, search, All, Blocked, Hidden, Hide verified,
+        // Order: Activity, Settings, Apps, List, search, All, Blocked, Hidden, Hide verified,
         // Now, Today, This week, first heading, first app, its switch, and so on.
         tab();
         tab();
@@ -562,7 +587,7 @@ fn keys() -> Result<(), PlatformError> {
         press(Key::Backtab.into());
         enter();
         log += &format!("Shift+Tab, Enter: view {} (want 0)\n", window.get_view());
-        (0..2).for_each(|_| tab());
+        (0..4).for_each(|_| tab());
         press("st".into());
         log += &format!("typed in search: '{}' (want 'st')\n", window.get_query());
         press(Key::Escape.into());
@@ -621,6 +646,74 @@ fn keys() -> Result<(), PlatformError> {
     slint::run_event_loop()
 }
 
+/// The List view with the keyboard and the pointer alone.
+#[cfg(feature = "software")]
+fn rows() -> Result<(), PlatformError> {
+    use slint::{LogicalPosition, SharedString, platform::{Key, PointerEventButton, WindowEvent}};
+    let (window, _) = open(false, 10, from(), Some(&folder()))?;
+    window.show()?;
+    window.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    window.invoke_show_list(true);
+    Timer::single_shot(Duration::from_millis(1500), move || {
+        let draw = || {
+            window.window().take_snapshot().expect("drawing");
+            slint::platform::update_timers_and_animations();
+            window.window().take_snapshot().expect("drawing");
+        };
+        let press = |text: SharedString| {
+            window.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window.window().dispatch_event(WindowEvent::KeyReleased { text });
+            draw();
+        };
+        draw();
+        let mut log = format!("{}, {}\n", window.get_headline(), window.get_subline());
+        // Every row that is there is in the list, wherever it is scrolled to.
+        let count = window.get_link_count();
+        let in_view = || {
+            let mut rows: Vec<_> = window.get_links().iter().map(|link| link.index).filter(|&index| index >= 0).collect();
+            rows.sort();
+            rows
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for top in (0..=count * 28).step_by(200) {
+            window.set_link_scrolled(-(top as f32).min((count * 28) as f32 - window.get_link_seen()).max(0.0));
+            draw();
+            seen.extend(in_view());
+        }
+        window.set_link_scrolled(0.0);
+        draw();
+        log += &format!("rows seen while scrolling: {} of {count}\n", seen.len());
+        // Tab: two pages, view, search, two filters, eleven headings at most, then the rows.
+        for _ in 0..30 {
+            press(Key::Tab.into());
+            press(Key::End.into());
+            if window.get_link_scrolled() < 0.0 { break; }
+        }
+        log += &format!("End: last row in view {}\n", in_view().last() == Some(&(count - 1)));
+        press(Key::Return.into());
+        log += &format!("Enter: details open {}\n", window.get_link_open() >= 0);
+        press(Key::Return.into());
+        log += &format!("Enter again: details closed {}\n", window.get_link_open() < 0);
+        window.invoke_copy_link(0);
+        let text = COPIED.take();
+        log += &format!("copied {} facts, message '{}'\n", text.lines().count(), window.get_toast());
+        // Pointing at the list holds the order, and leaving lets it go.
+        let position = LogicalPosition::new(600.0, 400.0);
+        window.window().dispatch_event(WindowEvent::PointerMoved { position });
+        draw();
+        log += &format!("held {}\n", window.get_subline().contains("order waits"));
+        window.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        window.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        draw();
+        log += &format!("click: details open {}\n", window.get_link_open() >= 0);
+        window.invoke_show_app_of_link();
+        log += &format!("show the app: list {}, app {}\n", window.get_listing(), window.get_open() >= 0);
+        fs::write(folder().join("rows.txt"), log).unwrap();
+        slint::quit_event_loop().unwrap();
+    });
+    slint::run_event_loop()
+}
+
 /// Goes down a long list with the arrow keys and with Tab, and back up. Rows are made
 /// only when they come into view, and the keyboard must not get lost on the way.
 #[cfg(feature = "software")]
@@ -630,7 +723,7 @@ fn long() -> Result<(), PlatformError> {
     window.show()?;
     window.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
     let tabs = |n: usize| vec![Key::Tab; n];
-    let mut keys = tabs(14);
+    let mut keys = tabs(16);
     keys.extend(vec![Key::DownArrow; 40]);
     keys.push(Key::Return);
     // Each app has two stops: the row and its switch.
@@ -655,7 +748,7 @@ fn long() -> Result<(), PlatformError> {
         window.window().dispatch_event(WindowEvent::KeyReleased { text });
         if key == Key::Return {
             let (open, first) = (window.get_open(), -window.get_scrolled());
-            log += &format!("opened app {open} with the list at {first} (want 50, 170, 36)\n");
+            log += &format!("opened app {open} with the list at {first} (want 56, 176, 44)\n");
         }
     });
     slint::run_event_loop()

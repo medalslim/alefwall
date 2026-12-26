@@ -47,7 +47,7 @@ pub struct Feed<T> {
     slot: Arc<Slot<T>>,
     seen: u64,
     /// Dropped with the feed, which ends the thread. Nobody waits for that.
-    _open: Sender<()>,
+    open: Sender<()>,
 }
 
 impl<T: Clone + PartialEq + Send + 'static> Feed<T> {
@@ -74,7 +74,8 @@ impl<T: Clone + PartialEq + Send + 'static> Feed<T> {
                     return mine.set_health(Health::Stopped);
                 }
                 mine.set_health(if faults.is_empty() { Health::Fine } else { Health::Shaky });
-                if closed.recv_timeout(each()) != Err(RecvTimeoutError::Timeout) {
+                // A word from the window means: look again now.
+                if closed.recv_timeout(each()) == Err(RecvTimeoutError::Disconnected) {
                     return;
                 }
             }
@@ -83,7 +84,12 @@ impl<T: Clone + PartialEq + Send + 'static> Feed<T> {
         if thread::Builder::new().name("data".into()).stack_size(256 * 1024).spawn(run).is_err() {
             slot.set_health(Health::Stopped);
         }
-        Self { slot, seen: 0, _open: open }
+        Self { slot, seen: 0, open }
+    }
+
+    /// Looks again without the usual pause.
+    pub fn hurry(&self) {
+        let _ = self.open.send(());
     }
 
     pub fn health(&self) -> Health {

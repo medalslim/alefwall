@@ -9,16 +9,20 @@ pub struct Storm {
     news: News,
     kept: Kept,
     turn: u64,
+    flows: Flows,
+    table: Table,
 }
 
 /// New connections in every look. Each stays open for three.
 pub const OPENING: u64 = 400;
+/// Connections that stay for as long as it runs.
+pub const STAYING: u32 = 3_000;
 
 impl Storm {
     pub fn new(apps: u32, folder: &Path) -> Self {
         let (diary, _) = Diary::load(&folder.join("history.txt"));
         let kept = Kept::new(diary, folder.join("history.txt"), 224_000_000);
-        Self { apps, book: Book::default(), news: News::default(), kept, turn: 0 }
+        Self { apps, book: Book::default(), news: News::default(), kept, turn: 0, flows: Flows::default(), table: Table::default() }
     }
 
     pub fn look(&mut self) -> World {
@@ -38,6 +42,15 @@ impl Storm {
             look.links.push(place(pid, u64::from(app)));
             look.counted.amounts.insert(pid, Amount { down: (u64::from(app) * 7919 + self.turn * 104_729) % 3_000_000, up: 2_000 });
         }
+        if lines::is_listing() {
+            look.links.extend((0..STAYING).map(|n| Link {
+                pid: 100 + n % self.apps * 4,
+                local: [192, 168, 1, 5].into(),
+                local_port: 1024 + n as u16,
+                remote: [52, (n / 200) as u8, 7, (n % 200) as u8 + 1].into(),
+                port: 443,
+            }));
+        }
         for n in self.turn.saturating_sub(2) * OPENING..(self.turn + 1) * OPENING {
             look.links.push(place(100 + (n * 31 % u64::from(self.apps)) as u32 * 4, 1000 + n));
         }
@@ -47,7 +60,11 @@ impl Storm {
             let name = file_name(&path.to_string_lossy()).trim_end_matches(".exe").to_string();
             Some(About { name: Some(name), signature: Signature::None, tool: false })
         };
-        let world = self.book.write(&look, &mut self.kept, about);
+        let mut world = self.book.write(&look, &mut self.kept, about);
+        if lines::is_listing() {
+            heard(&mut self.flows, &mut self.table, &look, true);
+            world.lines = Some(Arc::new(self.table.write(&look, &world, about)));
+        }
         // Seldom, because hours pass here in seconds, and all of it goes to the disk.
         if self.turn % 120 == 0 {
             self.kept.save_at(look.minute);
@@ -87,6 +104,30 @@ mod tests {
         let world = other.look();
         let hidden = world.shown("", Filter::Hidden, false, &state, 0);
         assert_eq!(hidden.iter().map(|&i| world.apps[i].name.as_str()).collect::<Vec<_>>(), ["example250"]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn thousands_of_connections_are_all_in_the_list() {
+        let folder = std::env::temp_dir().join(format!("alefwall-storm-list-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        lines::listing(true);
+        let mut storm = Storm::new(500, &folder);
+        let mut slowest = Duration::ZERO;
+        for _ in 0..70 {
+            let start = Instant::now();
+            let world = storm.look();
+            slowest = slowest.max(start.elapsed());
+            let lines = world.lines.unwrap();
+            let open = lines.all.iter().filter(|line| !line.ended()).count();
+            // One for each app, those that stay, and the last three lots.
+            let wanted = 500 + STAYING as usize + OPENING as usize * storm.turn.min(3).max(1) as usize;
+            assert!((wanted..=wanted + OPENING as usize).contains(&open), "{open} of {wanted}");
+            assert!(lines.all.len() <= alefwall_watch::flows::MOST);
+            assert_eq!(lines.lost, 0);
+        }
+        lines::listing(false);
+        assert!(slowest < Duration::from_millis(700), "{slowest:?}");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

@@ -3,7 +3,9 @@
 
 mod data;
 mod files;
+pub mod lines;
 mod mullvad;
+mod names;
 mod service;
 #[cfg(any(test, feature = "trial"))]
 pub mod storm;
@@ -39,6 +41,7 @@ pub use data::{Counting, can_start};
 use data::Counted;
 pub use service::{Health, Service};
 use service::Talk;
+use lines::Table;
 pub use alefwall_watch::{apps::hands_off, kept::{History, Kept, history}, net::program};
 pub use files::{READ_FILES, read_for_window};
 use files::{About, Files};
@@ -47,6 +50,12 @@ use alefwall_watch::{
     apps::{LOST, SERVICES, WINDOWS_ITSELF, is_mullvad, key},
     kept::local_minute,
     net::{self, Cards, Link, News, Paths},
+};
+
+#[cfg(any(test, feature = "trial"))]
+use {
+    alefwall_service::wire::{Links, Row},
+    alefwall_watch::flows::{Ends, Flows, Heard, Listed, State},
 };
 
 use crate::safety::locked;
@@ -262,6 +271,31 @@ fn file_name(path: &str) -> &str {
     path.rsplit('\\').next().unwrap_or(path)
 }
 
+/// The name of a program, who made it, and its signature.
+fn identity(key: &str, path: &str, about: Option<&About>, checking: bool, earlier: Option<&str>) -> (String, String, Signature) {
+    let file = file_name(path);
+    let signature = about.map_or(Signature::Unknown, |a| a.signature.clone());
+    let name = match key {
+        WINDOWS_ITSELF => "Windows itself",
+        SERVICES => "Windows services",
+        LOST => "Unknown program",
+        _ => match (about, earlier) {
+            (Some(About { name: Some(name), .. }), _) => name,
+            (None, Some(name)) => name,
+            _ => file.rsplit_once('.').map_or(file, |(name, _)| name),
+        },
+    };
+    let maker = match &signature {
+        _ if key == WINDOWS_ITSELF => "Microsoft".into(),
+        Signature::Valid(publisher) => publisher.clone(),
+        Signature::Bad => "Signature is not valid".into(),
+        _ if checking => "Checking who made it".into(),
+        Signature::None => "Publisher not known".into(),
+        Signature::Unknown => "Not checked".into(),
+    };
+    (name.into(), maker, signature)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn describe(
     known: &Known,
@@ -281,26 +315,7 @@ fn describe(
     let about = (!path.is_empty()).then(|| about(Path::new(path)));
     let checking = matches!(about, Some(None));
     let about = about.flatten();
-    let signature = about.as_ref().map_or(Signature::Unknown, |a| a.signature.clone());
-    let plain = file.rsplit_once('.').map_or(file, |(name, _)| name);
-    let name = match known.key.as_str() {
-        WINDOWS_ITSELF => "Windows itself".into(),
-        SERVICES => "Windows services".into(),
-        LOST => "Unknown program".into(),
-        _ => match (about.as_ref(), earlier) {
-            (Some(About { name: Some(name), .. }), _) => name.clone(),
-            (None, Some(name)) => name.clone(),
-            _ => plain.to_string(),
-        },
-    };
-    let maker = match &signature {
-        _ if known.key == WINDOWS_ITSELF => "Microsoft".into(),
-        Signature::Valid(publisher) => publisher.clone(),
-        Signature::Bad => "Signature is not valid".into(),
-        _ if checking => "Checking who made it".into(),
-        Signature::None => "Publisher not known".into(),
-        Signature::Unknown => "Not checked".into(),
-    };
+    let (name, maker, signature) = identity(&known.key, path, about.as_ref(), checking, earlier.map(String::as_str));
 
     let moved = moved.copied().unwrap_or_default();
     if (!links.is_empty() || moved != Amount::default()) && kept.diary.mark(&known.key, path, &name, look.minute) {
@@ -526,7 +541,7 @@ fn places(links: &[&Link]) -> Vec<Place> {
 }
 
 /// The name of a country in the language of Windows, or its two letters.
-fn land(code: &str) -> String {
+pub fn land(code: &str) -> String {
     let mut name = [0u16; 128];
     // SAFETY: the buffer is as long as stated, and Windows ends it with a zero.
     let length = unsafe { GetGeoInfoEx(&HSTRING::from(code), GEO_FRIENDLYNAME, Some(&mut name)) };
@@ -578,6 +593,7 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
     let (mut saved, mut saved_recent) = (0.0, 0.0);
     let mut before = HashMap::new();
     let mut unfinished = false;
+    let mut table: Option<Table> = None;
     move || {
         let mut look = Look { time: start.elapsed().as_secs_f64(), minute: local_minute(), ..Look::default() };
         look.status = mullvad.newest();
@@ -595,9 +611,20 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
         } else {
             look.counted = counting.take();
         }
+        let listed = if lines::is_listing() {
+            let table = table.get_or_insert_default();
+            match &mut talk {
+                Some(talk) => talk.links(table, &look),
+                None => table.look(net::listed().as_ref(), &look),
+            }
+            table.pids()
+        } else {
+            table = None;
+            HashSet::new()
+        };
         // The look before failed, and the bytes it had were lost with it.
         look.counted.missed |= std::mem::replace(&mut unfinished, true);
-        let pids: HashSet<_> = look.links.iter().map(|l| l.pid).chain(look.udp.iter().copied()).chain(look.counted.amounts.keys().copied()).collect();
+        let pids: HashSet<_> = look.links.iter().map(|l| l.pid).chain(look.udp.iter().copied()).chain(look.counted.amounts.keys().copied()).chain(listed).collect();
         // Asked anew each time, because Windows uses process numbers again.
         // One that has just ended is still known from the look before.
         look.paths = pids.into_iter().filter_map(|pid| Some((pid, paths.of(pid).or_else(|| before.remove(&pid)).or_else(|| ended.remove(&pid))?))).collect();
@@ -613,7 +640,10 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
             cards = Some((now, look.time));
         }
         let mut kept = locked(&history);
-        let world = book.write(&look, &mut kept, |path| files.about(path));
+        let mut world = book.write(&look, &mut kept, |path| files.about(path));
+        if let Some(table) = &mut table {
+            world.lines = Some(Arc::new(table.write(&look, &world, |path| files.about(path))));
+        }
         if look.time - saved > SAVE {
             (saved, saved_recent) = (look.time, look.time);
             kept.save();
@@ -643,6 +673,7 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
             program(9, "C:\\Windows\\System32\\spoolsv.exe"),
             program(10, "C:\\Program Files\\Microsoft OneDrive\\OneDrive.exe"),
             program(11, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+            program(12, &format!("{home}Spotify\\Spotify.exe")),
         ]),
         udp: vec![4, 7, 8, 1, 77],
         opened: HashMap::from([(1, 2)]),
@@ -675,11 +706,13 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
     add(7, 2, 443, true);
     add(10, 1, 443, true);
     add(11, 1, 443, true);
+    look.links.push(Link { pid: 12, local: [10, 64, 0, 2].into(), local_port: 6, remote: [35, 186, 224, 25].into(), port: 4070 });
     look.links.push(Link { pid: 9, local: [192, 168, 1, 5].into(), local_port: 5, remote: [192, 168, 1, 20].into(), port: 9100 });
     let about = |path: &Path| {
         let (name, signed) = match file_name(&path.to_string_lossy()) {
             "chrome.exe" => ("Google Chrome", "Google LLC"),
             "steam.exe" => ("Steam", "Valve Corp."),
+            "Spotify.exe" => ("Spotify", "Spotify AB"),
             "Discord.exe" => ("Discord", "Discord Inc."),
             "svchost.exe" => ("Host Process", "Microsoft Windows Publisher"),
             "mullvad-daemon.exe" => ("Mullvad VPN", "Mullvad VPN AB"),
@@ -725,7 +758,36 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
         }
         (0..12).for_each(|_| _ = book.write(&look, &mut kept, about));
     }
-    book.write(&look, &mut kept, about)
+    let mut world = book.write(&look, &mut kept, about);
+    let (mut flows, mut table) = (Flows::default(), Table::default());
+    heard(&mut flows, &mut table, &look, counting);
+    world.lines = Some(Arc::new(table.write(&look, &world, about)));
+    world
+}
+
+/// Made-up connections, told as the service tells them.
+#[cfg(any(test, feature = "trial"))]
+fn heard(flows: &mut Flows, table: &mut Table, look: &Look, counting: bool) {
+    let ends = |link: &Link| Ends { pid: link.pid, udp: false, local: link.local, local_port: link.local_port, remote: link.remote, port: link.port };
+    let listed = Listed { links: look.links.iter().map(|link| (ends(link), State::Open)).collect(), ..Listed::default() };
+    let amount = |link: &Link| Amount { down: u64::from(link.local_port) * 977 % 90_000_000, up: u64::from(link.port) * 31 };
+    let news = look.links.iter().filter(|link| counting && link.local_port % 2 == 0).map(|link| (ends(link), Heard { amount: amount(link), ..Heard::default() }));
+    flows.write(look.time as u64, &news.collect(), Some(&listed));
+    flows.name(&look.paths, &HashMap::new());
+    let mut links = Links { now: look.time as u64, counting, lost: flows.lost, upto: table.since, ..Links::default() };
+    let mut paths: HashMap<String, u16> = HashMap::new();
+    for row in flows.rows().filter(|row| (row.changed, row.id) > table.since) {
+        links.upto = links.upto.max((row.changed, row.id));
+        let path = row.path.as_ref().map(|path| {
+            let next = paths.len() as u16;
+            *paths.entry(path.to_string_lossy().into()).or_insert_with_key(|path| {
+                links.paths.push(path.clone());
+                next
+            })
+        });
+        links.rows.push(Row { id: row.id, ends: row.ends, inward: row.inward, began: row.began, seen_begin: row.seen_begin, state: row.state, amount: row.amount, path });
+    }
+    table.take(links, look);
 }
 
 #[cfg(test)]
@@ -757,7 +819,7 @@ mod tests {
         assert_eq!(app(&world, "Spooler SubSystem App").to, "Your network");
         assert_eq!(app(&world, "Mullvad VPN").doing, "Your VPN, connected");
         assert_eq!(app(&world, "Unknown program").doing, "May be online");
-        assert_eq!(world.headline(0, &State::default()), "9 apps online");
+        assert_eq!(world.headline(0, &State::default()), "10 apps online");
         assert_eq!(helper.explained.what, "Purpose unknown.");
         assert_eq!(app(&world, "Spooler SubSystem App").doing, "Probably your printer");
         assert_eq!(world.mostly(&State::default()), None, "nothing is measured");
@@ -792,9 +854,9 @@ mod tests {
     fn online_first_then_by_name() {
         let world = pretend(Vpn::On, false);
         let names: Vec<_> = world.shown("", Filter::All, false, &State::default(), 0).into_iter().map(|i| world.apps[i].name.as_str()).collect();
-        assert_eq!(names, ["setup_helper", "Unknown program", "League of Legends", "Steam", "Google Chrome", "Discord", "Microsoft OneDrive", "Mullvad VPN", "Spooler SubSystem App", "Windows PowerShell", "Windows services", "Windows itself"]);
+        assert_eq!(names, ["setup_helper", "Unknown program", "League of Legends", "Steam", "Spotify", "Google Chrome", "Discord", "Microsoft OneDrive", "Mullvad VPN", "Spooler SubSystem App", "Windows PowerShell", "Windows services", "Windows itself"]);
         let left: Vec<_> = world.shown("", Filter::All, true, &State::default(), 0);
-        assert_eq!(left.len(), 5, "unsigned, unread and unknown ones stay, and tools that attackers misuse");
+        assert_eq!(left.len(), 6, "unsigned, unread and unknown ones stay, and tools that attackers misuse");
     }
 
     #[test]
@@ -858,7 +920,7 @@ mod tests {
         assert!(steam.levels[3].iter().all(|level| *level == -1.0 || (0.0..=1.0).contains(level)));
         assert!(steam.shown_in[3] && steam.shown_in[4] && steam.amount[4].ends_with(" k"));
         assert!(!app(&world, "Unknown program").shown_in[4]);
-        assert_eq!(world.headline(4, &State::default()), "10 apps online this year");
+        assert_eq!(world.headline(4, &State::default()), "11 apps online this year");
     }
 
     #[test]

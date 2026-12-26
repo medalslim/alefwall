@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod book;
+mod connections;
 mod feed;
 mod glass;
 mod groups;
 mod icons;
+mod list;
 mod live;
 mod mark;
 mod motion;
@@ -25,6 +27,7 @@ use alefwall_core::{
     misused::Tool,
 };
 use book::{App, Entry, Filter, Route, State, Vpn, World, toggle};
+use connections::Connections;
 use feed::{Feed, Health};
 use glass::{Rounded, Tone};
 use safety::{Opening, Settings, locked};
@@ -97,6 +100,7 @@ fn launch(folder: PathBuf) -> Result<(), PlatformError> {
         hide_verified: window.get_hide_verified(),
         tips: window.get_tips(),
         tip,
+        list: window.get_listing(),
     }
     .save(&folder);
     Ok(())
@@ -116,6 +120,9 @@ fn prepare(
     window.set_tips(settings.tips);
     window.set_range(settings.range);
     window.set_hide_verified(settings.hide_verified);
+    if settings.list {
+        window.invoke_show_list(true);
+    }
     if unfinished {
         window.set_notice("Alefwall didn't open properly last time, so app icons are off.".into());
         safety::note(
@@ -309,10 +316,11 @@ impl Choices {
     /// Makes a change and offers to undo it.
     fn change(&mut self, window: &MainWindow, text: String, to: State) {
         self.before = Some(std::mem::replace(&mut self.now, to));
+        window.set_toast_undo(true);
         window.set_toast(text.into());
         let weak = window.as_weak();
         self.fade.start(TimerMode::SingleShot, Duration::from_secs(8), move || {
-            if let Some(window) = weak.upgrade() {
+            if let Some(window) = weak.upgrade().filter(|window| window.get_toast_undo()) {
                 window.set_toast("".into());
             }
         });
@@ -351,7 +359,7 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
         // The details panel's larger one is read along with a row's, so that it is there
         // when the panel opens.
         let scale = window2.upgrade().map_or(1.0, |w| w.window().scale_factor());
-        if size < 30.0 * scale {
+        if (20.0 * scale..30.0 * scale).contains(&size) {
             find(48.0 * 0.7 * scale);
         }
         find(size)
@@ -436,8 +444,10 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
         window.set_tray_on(alefwall_tray::start::is_on(tray));
     });
 
+    let connections = Connections::new(&window);
     let weak = window.as_weak();
     let refresh = {
+        let connections = connections.clone();
         let (words, counting) = (words.clone(), counting.clone());
         let (choices, conflicts) = (choices.clone(), conflicts.clone());
         let (traffic, folded) = (traffic.clone(), folded.clone());
@@ -467,11 +477,18 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
                 }
             }
             show_vpn(&window, &conflicts.borrow(), &state, &world);
-            fill(&window, &rows, &state, &folded.borrow(), &traffic, &world);
+            if window.get_listing() {
+                connections.borrow_mut().show(&window, &world);
+            } else {
+                fill(&window, &rows, &state, &folded.borrow(), &traffic, &world);
+            }
         }
     };
     refresh();
     window.on_refresh(refresh.clone());
+    let chosen = choices.clone();
+    let group = move |world: &World, app| world.group(app, &chosen.borrow().now).name();
+    connections::answer(&window, &connections, &traffic, group, refresh.clone());
 
     let remember = {
         let (choices, folded) = (choices.clone(), folded.clone());
@@ -643,7 +660,7 @@ fn tone(app: &App, group: Group, route: Route) -> Tone {
         _ if group == Group::Unsure => Tone::Look,
         _ if app.unusual.is_some() || app.tool.is_some() && app.reaches_out => Tone::Look,
         Route::Unknown => Tone::Unknown,
-        Route::Open => Tone::Open,
+        Route::Open | Route::Near => Tone::Open,
         Route::Through | Route::Itself => Tone::Through,
         Route::Around => Tone::Around,
     }
@@ -688,7 +705,7 @@ fn fill(
             route_ink: match route {
                 Route::Through | Route::Itself => theme.get_good(),
                 Route::Around => theme.get_around(),
-                Route::Open | Route::Unknown => theme.get_unknown(),
+                Route::Open | Route::Near | Route::Unknown => theme.get_unknown(),
             },
             file: app.file.as_str().into(),
             signature: app.signature_text().into(),

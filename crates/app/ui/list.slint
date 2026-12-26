@@ -1,0 +1,297 @@
+// Every connection in a row of its own, and all that is known about one of them.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Glass, Press, Label, Soft, AppIcon, Button } from "parts.slint";
+
+export struct LinkRow {
+    // Its place in the list. Below 0 there is none.
+    index: int,
+    id: int,
+    icon: string,
+    app: string,
+    // 0 out, 1 in, 2 not known
+    way: int,
+    to: string,
+    address: string,
+    port: string,
+    type: string,
+    vpn: string,
+    vpn-ink: color,
+    down: string,
+    up: string,
+    began: string,
+    state: string,
+    ended: bool,
+    unknown: bool,
+    spoken: string,
+}
+
+export struct LinkFact { name: string, value: string }
+
+// Which columns fit, and how wide they are. 0 leaves one out.
+struct LinkColumns { app: length, address: length, port: length, type: length, vpn: length, amount: length, began: length, state: length }
+
+component Number inherits Label {
+    font-family: "Cascadia Mono";
+    font-size: 12px;
+}
+
+component LinkCells inherits HorizontalLayout {
+    in property <LinkRow> link;
+    in property <LinkColumns> columns;
+    property <color> ink: root.link.ended ? Theme.unknown : Theme.text;
+    padding-left: 8px;
+    padding-right: 34px;
+    spacing: 10px;
+    VerticalLayout {
+        width: 14px;
+        alignment: center;
+        Text { text: root.link.way == 1 ? "\u{E74B}" : root.link.way == 0 ? "\u{E74A}" : ""; font-family: "Segoe Fluent Icons"; font-size: 11px; color: Theme.dim; horizontal-alignment: center; }
+    }
+    HorizontalLayout {
+        width: root.columns.app;
+        spacing: 8px;
+        VerticalLayout { alignment: center; AppIcon { size: 23px; app: root.link.icon; opacity: root.link.ended ? 0.6 : 1; } }
+        Label { text: root.link.app; font-size: 13px; font-weight: 600; color: root.ink; horizontal-stretch: 1; }
+        if root.link.unknown: VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: @image-url("look.svg"); } }
+    }
+    Label { text: root.link.to; font-size: 13px; color: root.ink; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+    if root.columns.address > 0px: Number { width: root.columns.address; text: root.link.address; color: root.ink; }
+    if root.columns.port > 0px: Number { width: root.columns.port; text: root.link.port; color: root.link.ended ? Theme.unknown : Theme.soft; }
+    if root.columns.type > 0px: Number { width: root.columns.type; text: root.link.type; color: Theme.dim; }
+    if root.columns.vpn > 0px: Label { width: root.columns.vpn; text: root.link.vpn; font-size: 12px; color: root.link.ended ? Theme.unknown : root.link.vpn-ink; }
+    if root.columns.amount > 0px: Number { width: root.columns.amount; text: root.link.down; color: root.ink; horizontal-alignment: right; }
+    if root.columns.amount > 0px: Number { width: root.columns.amount; text: root.link.up; color: root.ink; horizontal-alignment: right; }
+    if root.columns.began > 0px: Number { width: root.columns.began; text: root.link.began; color: Theme.dim; horizontal-alignment: right; }
+    if root.columns.state > 0px: Label { width: root.columns.state; text: root.link.state; font-size: 12px; color: root.link.ended ? Theme.unknown : Theme.soft; }
+}
+
+component ColumnName inherits Press {
+    in property <string> text;
+    in property <bool> right;
+    in property <bool> down;
+    radius: 6px;
+    label: root.text + (root.chosen ? (root.down ? ", sorted down" : ", sorted up") : "");
+    hint: "Sorts the list";
+    Text {
+        x: root.right ? parent.width - self.width : 0px;
+        text: (root.chosen && root.right ? (root.down ? "\u{2193} " : "\u{2191} ") : "") + root.text + (root.chosen && !root.right ? (root.down ? " \u{2193}" : " \u{2191}") : "");
+        font-size: 12px;
+        color: root.chosen ? Theme.text : Theme.dim;
+        vertical-alignment: center;
+        height: parent.height;
+    }
+}
+
+export component LinkList inherits Rectangle {
+    // The rows in view. Each stays in its place while the list goes by.
+    in property <[LinkRow]> rows;
+    in property <int> count;
+    in property <int> sorted;
+    in property <bool> down;
+    in property <int> open;
+    in property <string> empty;
+    in-out property <length> scrolled;
+    out property <length> seen;
+    // Someone points at it or uses the keys, so the order must hold still.
+    out property <bool> held: area-over || keys.has-focus;
+    property <bool> area-over: over.has-hover;
+    callback sort(column: int);
+    callback look();
+    callback choose(index: int);
+    callback copy(index: int);
+    property <int> cursor: 0;
+
+    // From the window, because its own width depends on what is in it.
+    in property <length> space;
+    property <length> room: root.space - 42px;
+    property <LinkColumns> columns: {
+        app: root.room < 560px ? 132px : 168px,
+        address: root.room >= 640px ? 122px : 0px,
+        port: root.room >= 460px ? 112px : 0px,
+        type: root.room >= 1060px ? 28px : 0px,
+        vpn: root.room >= 340px ? 84px : 0px,
+        amount: root.room >= 760px ? 62px : 0px,
+        began: root.room >= 1130px ? 74px : 0px,
+        state: root.room >= 900px ? 66px : 0px,
+    };
+
+    function go(to: int) {
+        root.cursor = clamp(to, 0, max(0, root.count - 1));
+        if (root.cursor * 28px + root.scrolled < 0px) {
+            root.scrolled = -root.cursor * 28px;
+        } else if ((root.cursor + 1) * 28px + root.scrolled > root.seen) {
+            root.scrolled = root.seen - (root.cursor + 1) * 28px;
+        }
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.space;
+        height: root.height;
+        HorizontalLayout {
+            height: 28px;
+            padding-left: 8px;
+            padding-right: 34px;
+            spacing: 10px;
+            ColumnName { width: 14px; text: ""; label: "Direction"; chosen: root.sorted == 0; down: root.down; activated => { root.sort(0); } }
+            ColumnName { width: root.columns.app; text: "App"; chosen: root.sorted == 1; down: root.down; activated => { root.sort(1); } }
+            ColumnName { horizontal-stretch: 1; text: "To"; chosen: root.sorted == 2; down: root.down; activated => { root.sort(2); } }
+            if root.columns.address > 0px: ColumnName { width: root.columns.address; text: "Address"; chosen: root.sorted == 3; down: root.down; activated => { root.sort(3); } }
+            if root.columns.port > 0px: ColumnName { width: root.columns.port; text: "Port"; chosen: root.sorted == 4; down: root.down; activated => { root.sort(4); } }
+            if root.columns.type > 0px: ColumnName { width: root.columns.type; text: "Type"; chosen: root.sorted == 5; down: root.down; activated => { root.sort(5); } }
+            if root.columns.vpn > 0px: ColumnName { width: root.columns.vpn; text: "VPN"; chosen: root.sorted == 6; down: root.down; activated => { root.sort(6); } }
+            if root.columns.amount > 0px: ColumnName { width: root.columns.amount; text: "Down"; right: true; chosen: root.sorted == 7; down: root.down; activated => { root.sort(7); } }
+            if root.columns.amount > 0px: ColumnName { width: root.columns.amount; text: "Up"; right: true; chosen: root.sorted == 8; down: root.down; activated => { root.sort(8); } }
+            if root.columns.began > 0px: ColumnName { width: root.columns.began; text: "Started"; right: true; chosen: root.sorted == 9; down: root.down; activated => { root.sort(9); } }
+            if root.columns.state > 0px: ColumnName { width: root.columns.state; text: "State"; chosen: root.sorted == 10; down: root.down; activated => { root.sort(10); } }
+        }
+        over := TouchArea {
+            vertical-stretch: 1;
+            keys := FocusScope {
+                focus-on-click: false;
+                enabled: !Theme.asking;
+                key-pressed(event) => {
+                    if (event.text == Key.DownArrow) { root.go(root.cursor + 1); return accept; }
+                    if (event.text == Key.UpArrow) { root.go(root.cursor - 1); return accept; }
+                    if (event.text == Key.PageDown) { root.go(root.cursor + floor(root.seen / 28px)); return accept; }
+                    if (event.text == Key.PageUp) { root.go(root.cursor - floor(root.seen / 28px)); return accept; }
+                    if (event.text == Key.Home) { root.go(0); return accept; }
+                    if (event.text == Key.End) { root.go(root.count - 1); return accept; }
+                    if (event.text == Key.Return || event.text == Key.Space) { root.choose(root.cursor); return accept; }
+                    if (event.text == "c" && event.modifiers.control) { root.copy(root.cursor); return accept; }
+                    reject
+                }
+                list := ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: root.count * 28px;
+                    content-y <=> root.scrolled;
+                    accessible-role: AccessibleRole.list;
+                    accessible-label: "Connections";
+                    accessible-item-count: root.count;
+                    property <length> height-seen: self.visible-height;
+                    changed height-seen => { root.seen = self.height-seen; root.look(); }
+                    init => { root.seen = self.height-seen; root.look(); }
+                    property <length> at: root.scrolled;
+                    changed at => { root.look(); }
+                    property <length> furthest: min(0px, self.visible-height - root.count * 28px);
+                    changed furthest => { root.scrolled = max(self.furthest, root.scrolled); }
+                    // One area for all rows. It knows which one is under the pointer.
+                    touch := TouchArea {
+                        property <int> hit: self.has-hover ? floor(self.mouse-y / 28px) : -1;
+                        width: list.visible-width;
+                        height: max(root.count * 28px, list.visible-height);
+                        clicked => { if (self.hit >= 0 && self.hit < root.count) { root.choose(self.hit); } }
+                        if touch.hit >= 0 && touch.hit < root.count: Rectangle {
+                            y: touch.hit * 28px;
+                            height: 28px;
+                            border-radius: 8px;
+                            background: Theme.hover;
+                        }
+                        if keys.has-focus && root.count > 0: Rectangle {
+                            y: root.cursor * 28px;
+                            height: 28px;
+                            border-radius: 8px;
+                            border-width: 2px;
+                            border-color: #FFFFFF;
+                        }
+                        for row in root.rows: Rectangle {
+                            y: max(0, row.index) * 28px;
+                            height: 28px;
+                            visible: row.index >= 0;
+                            border-radius: 8px;
+                            background: row.id == root.open && row.index >= 0 ? Theme.selected : transparent;
+                            accessible-role: list-item;
+                            accessible-label: row.spoken;
+                            accessible-item-index: row.index;
+                            accessible-item-selected: row.id == root.open;
+                            accessible-action-default => { root.choose(row.index); }
+                            LinkCells { width: parent.width; height: 28px; link: row; columns: root.columns; }
+                        }
+                        if touch.hit >= 0 && touch.hit < root.count: Press {
+                            x: parent.width - 32px;
+                            y: touch.hit * 28px;
+                            width: 28px;
+                            height: 28px;
+                            radius: 8px;
+                            label: "Copy details";
+                            over: Theme.selected;
+                            activated => { root.copy(touch.hit); }
+                            Text { text: "\u{E8C8}"; font-family: "Segoe Fluent Icons"; font-size: 13px; color: Theme.soft; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if root.count == 0: Soft { x: 8px; y: 36px; text: root.empty; font-size: 14px; }
+}
+
+export component LinkDetails inherits Rectangle {
+    in property <string> icon;
+    in property <string> name;
+    in property <string> maker;
+    // Why it can't be identified, or nothing.
+    in property <string> doubt;
+    in property <[LinkFact]> facts;
+    in property <bool> has-app;
+    callback close();
+    callback copy();
+    callback show-app();
+    accessible-role: groupbox;
+    accessible-label: root.name + " connection";
+    ScrollView {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        content-width: self.visible-width;
+        horizontal-scrollbar-policy: always-off;
+        VerticalLayout {
+            padding: 24px;
+            alignment: start;
+            HorizontalLayout {
+                spacing: 14px;
+                padding-right: -12px;
+                AppIcon { size: 48px; app: root.icon; }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Label { text: root.name; font-size: 17px; font-weight: 600; }
+                    Soft { text: root.maker; font-size: 14px; }
+                }
+                Press {
+                    width: 44px;
+                    height: 44px;
+                    label: "Close details";
+                    over: Theme.selected;
+                    activated => { root.close(); }
+                    Text { text: "\u{E711}"; font-family: "Segoe Fluent Icons"; font-size: 14px; color: Theme.soft; }
+                }
+            }
+            Rectangle { height: 16px; }
+            if root.doubt != "": VerticalLayout {
+                padding-bottom: 16px;
+                spacing: 6px;
+                Text { text: "Not identified"; color: Theme.look; font-size: 15px; font-weight: 600; accessible-role: text; }
+                Text { text: root.doubt; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+            }
+            for fact in root.facts: HorizontalLayout {
+                padding-top: 5px;
+                padding-bottom: 5px;
+                spacing: 12px;
+                accessible-role: text;
+                accessible-label: fact.name + ": " + fact.value;
+                Text { width: 104px; text: fact.name; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+                Text { horizontal-stretch: 1; text: fact.value; color: Theme.text; font-size: 13px; wrap: word-wrap; }
+            }
+            Rectangle { height: 16px; }
+            Button { text: "Copy details"; solid: true; activated => { root.copy(); } }
+            Rectangle { height: 8px; }
+            if root.has-app: Button { text: "Show the app"; activated => { root.show-app(); } }
+        }
+    }
+}

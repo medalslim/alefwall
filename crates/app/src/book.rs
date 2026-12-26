@@ -1,7 +1,7 @@
 //! What the window shows: the apps, and what the person chose. The numbers come from
 //! `live.rs`, or from `sample.rs` when the made-up demo is asked for.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use alefwall_core::{
     explain::Explanation,
@@ -9,6 +9,8 @@ use alefwall_core::{
     misused::Tool,
     verified::{Facts, Signature, is_verified},
 };
+
+use crate::live::lines::Lines;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
@@ -96,6 +98,8 @@ pub enum Route {
     Around,
     /// It is the VPN.
     Itself,
+    /// It stays in the person's own network. Only told of single connections.
+    Near,
 }
 
 impl Route {
@@ -106,6 +110,7 @@ impl Route {
             Self::Through => "Through VPN",
             Self::Around => "Around VPN",
             Self::Itself => "Your VPN",
+            Self::Near => "Own network",
         }
     }
 }
@@ -151,6 +156,8 @@ pub struct World {
     pub reached: [Vec<(usize, String)>; 2],
     /// None in the demo.
     pub live: Option<Live>,
+    /// Every connection, while the List view is open.
+    pub lines: Option<Arc<Lines>>,
 }
 
 /// What the person has chosen. Kept before each change, so it can be undone.

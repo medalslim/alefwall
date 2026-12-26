@@ -54,6 +54,8 @@ pub struct Settings {
     pub tips: bool,
     /// The tip shown last.
     pub tip: usize,
+    /// The List view was open.
+    pub list: bool,
 }
 
 impl Default for Settings {
@@ -63,6 +65,7 @@ impl Default for Settings {
             hide_verified: false,
             tips: true,
             tip: 0,
+            list: false,
         }
     }
 }
@@ -79,6 +82,10 @@ impl Settings {
         if let Some(tips) = lines.next() {
             settings.tips = tips.strip_prefix("tips=")?.parse().ok()?;
             settings.tip = lines.next()?.strip_prefix("tip=")?.parse().ok()?;
+        }
+        // And these are from before there was a List view.
+        if let Some(list) = lines.next() {
+            settings.list = list.strip_prefix("list=")?.parse().ok()?;
         }
         ((0..=4).contains(&settings.range) && lines.next().is_none()).then_some(settings)
     }
@@ -109,8 +116,8 @@ impl Settings {
         let mut file = fs::File::create(&new)?;
         write!(
             file,
-            "range={}\nhide_verified={}\ntips={}\ntip={}\n",
-            self.range, self.hide_verified, self.tips, self.tip
+            "range={}\nhide_verified={}\ntips={}\ntip={}\nlist={}\n",
+            self.range, self.hide_verified, self.tips, self.tip, self.list
         )?;
         file.sync_all()?;
         drop(file);
@@ -279,6 +286,7 @@ mod tests {
             hide_verified: true,
             tips: false,
             tip: 7,
+            list: true,
         };
         wanted.save(&folder).unwrap();
         wanted.save(&folder).unwrap(); // replaces an existing file
@@ -293,8 +301,12 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(Settings::load(&folder), (older, false));
+        // And by one without the List view.
+        fs::write(folder.join("settings.txt"), "range=1\nhide_verified=true\ntips=true\ntip=0\n").unwrap();
+        assert_eq!(Settings::load(&folder), (older, false));
         for damaged in [
-            &b"range=9\nhide_verified=true\n"[..],
+            &b"range=1\nhide_verified=true\ntips=true\ntip=1\nlist=maybe\n"[..],
+            b"range=9\nhide_verified=true\n",
             b"range=1\n",
             b"range=1\nhide_verified=true\ntips=perhaps\ntip=1\n",
             b"",

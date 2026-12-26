@@ -122,9 +122,10 @@ impl CustomApplicationHandler for Watcher {
                 theme.set_asking(false);
             }
             // While scrolling, it may land beside a switch and open the details.
-            if window.get_open() >= 0 {
+            if window.get_open() >= 0 || window.get_link_open() >= 0 {
                 message = "opened".into();
                 window.set_open(-1);
+                window.set_link_open(-1);
                 window.invoke_refresh();
             }
             if message != log.message.as_str() {
@@ -145,6 +146,9 @@ pub fn run() -> Result<(), PlatformError> {
     let (window, traffic, _) = prepare(&folder(), false, super::from())?;
     let _beat = motion::start(&window, traffic);
     window.show()?;
+    if number::<u8>("ALEFWALL_TRIAL_LIST").is_some() {
+        window.invoke_show_list(true);
+    }
     LOG.with_borrow_mut(|log| log.window = window.as_weak());
     let weak = window.as_weak();
     // Another thread plays the person, so that it never waits for the window.

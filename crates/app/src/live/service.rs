@@ -22,7 +22,7 @@ use alefwall_service::{
 };
 use alefwall_watch::kept::{History, Kept, Order as Wish};
 
-use super::data::Counted;
+use super::{Look, data::Counted, lines::Table};
 use crate::safety::locked;
 
 /// How the service is doing, for Settings.
@@ -193,6 +193,25 @@ impl Talk {
             }
         }
         Some((counted, opened, paths))
+    }
+
+    /// All connections that changed since the last time. It asks again until it has them all.
+    pub fn links(&mut self, table: &mut Table, look: &Look) {
+        // A full table takes seven.
+        for _ in 0..12 {
+            let Some(link) = &mut self.link else { return *table = Table::default() };
+            match link.links(table.since) {
+                Ok(links) => {
+                    let more = links.more;
+                    table.take(links, look);
+                    if !more { return; }
+                }
+                Err(trouble) => {
+                    (self.link, self.tried) = (None, None);
+                    self.fail(trouble);
+                }
+            }
+        }
     }
 
     fn fail(&self, trouble: Trouble) {
