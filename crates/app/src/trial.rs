@@ -73,12 +73,30 @@ pub fn run() -> Result<(), PlatformError> {
 fn from() -> From {
     match env::var("ALEFWALL_TRIAL_LIVE").as_deref() {
         Ok("here") => From::Here(here()),
+        Ok("new") => From::Pretend(crate::book::Vpn::Missing, true),
         Ok("off") => From::Pretend(crate::book::Vpn::Off, false),
         Ok("storm") => From::Storm(number("ALEFWALL_TRIAL_APPS").unwrap_or(500)),
         Ok("counting") => From::Pretend(crate::book::Vpn::On, true),
         Ok(_) => From::Pretend(crate::book::Vpn::On, false),
         Err(_) => From::Sample,
     }
+}
+
+/// The same apps with other speeds, as ordinary traffic has them from one second to the next.
+pub fn other_amounts(world: &crate::book::World, turn: u32) -> crate::book::World {
+    let mut world = world.clone();
+    for (at, app) in world.apps.iter_mut().enumerate() {
+        let Some((down, up)) = &mut app.rate else { continue };
+        let part = |salt: u32| 0.6 + f64::from((turn * 37 + at as u32 * 53 + salt) % 80) / 100.0;
+        (*down, *up) = (*down * part(0), *up * part(29));
+        let (down, up) = (*down / 1000.0, *up / 1000.0);
+        app.power = [down, up].map(crate::sample::power);
+        app.both[0] = Some([down, up].map(|amount| crate::sample::some(amount, 0)));
+        if down + up > 0.0 {
+            app.amount[0] = crate::sample::amount(down + up, 0);
+        }
+    }
+    world
 }
 
 thread_local! {

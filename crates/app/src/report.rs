@@ -170,11 +170,8 @@ fn unidentified(page: &mut String, lines: &Lines) {
         }
     }
     let _ = writeln!(page, "<p>{open} connections, {count} not identified.</p>");
-    if lines.lost > 0 {
-        let _ = writeln!(page, "<p>The list was full, so {} more are missing.</p>", lines.lost);
-    }
-    if lines.missed {
-        *page += "<p>Windows dropped some events, so a few may be missing.</p>\n";
+    if let Some(gap) = lines.gap() {
+        let _ = writeln!(page, "<p>{gap}.</p>");
     }
     if count > 0 {
         let many = |n: usize| if n == 1 { "1 connection".to_string() } else { format!("{n} connections") };

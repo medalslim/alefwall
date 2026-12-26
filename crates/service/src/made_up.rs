@@ -11,9 +11,9 @@ use alefwall_core::counting::Amount;
 use alefwall_watch::flows::{self, Ends, Listed, State};
 
 /// Nothing of what this PC really does belongs in a test.
-pub fn listed() -> Option<Listed> {
+pub fn listed() -> Listed {
     let many = env::var("ALEFWALL_SERVICE_LINKS").ok().and_then(|many| many.parse().ok()).unwrap_or(0);
-    Some(Listed { links: (0..many).map(|n| (ends(n), State::Open)).collect(), ..Listed::default() })
+    Listed { links: (0..many).map(|n| (ends(n), State::Open)).collect(), ..Listed::default() }
 }
 
 fn ends(n: u16) -> Ends {
@@ -29,7 +29,7 @@ pub struct Events {
     looks: u32,
 }
 
-pub type Taken = (HashMap<u32, Amount>, Vec<(u32, IpAddr)>, HashMap<Ends, flows::Heard>, bool);
+pub type Taken = (HashMap<u32, Amount>, Vec<(u32, IpAddr)>, HashMap<Ends, flows::Heard>, bool, bool);
 
 impl Events {
     pub fn start() -> Option<Self> {
@@ -53,6 +53,6 @@ impl Events {
         // A new one each second, and one that stays.
         let flows = [(ends(60_000), self.looks == 1), (ends(50_000 + self.looks as u16 % 9_000), true)];
         let flows = flows.map(|(ends, new)| (ends, flows::Heard { amount, opened: new.then_some(false), closed: ends.local_port < 60_000 }));
-        (HashMap::from([(me, amount)]), opened, flows.into(), self.how == "drops")
+        (HashMap::from([(me, amount)]), opened, flows.into(), self.how == "drops", false)
     }
 }

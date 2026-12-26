@@ -11,6 +11,7 @@ use std::{
 use alefwall_core::ports::usual;
 use alefwall_watch::{
     apps::{SERVICES, key},
+    flows::Unread,
     net::Door,
 };
 
@@ -73,6 +74,8 @@ pub struct Ports {
     /// Open to this PC only.
     pub here: Vec<Opener>,
     pub used: Vec<Used>,
+    /// What couldn't be read of the open ports, and of the connections.
+    pub unread: [Unread; 2],
 }
 
 #[derive(Default)]
@@ -82,14 +85,14 @@ pub struct Reader {
 }
 
 impl Reader {
-    pub(super) fn read(&mut self, doors: &[Door], look: &Look, world: &World, about: impl Fn(&Path) -> Option<About>) -> Ports {
+    pub(super) fn read(&mut self, doors: &[Door], unread: Unread, look: &Look, world: &World, about: impl Fn(&Path) -> Option<About>) -> Ports {
         let host = |pid: &u32| key(look.paths.get(pid), *pid) == SERVICES;
         let nameless = doors.iter().any(|door| host(&door.pid) && !self.services.contains_key(&door.pid));
         if nameless && self.asked.is_none_or(|then| look.time - then >= ASK_SERVICES) {
             self.services = names::services();
             self.asked = Some(look.time);
         }
-        put_together(doors, look, world, &self.services, about)
+        Ports { unread: [unread, look.unread], ..put_together(doors, look, world, &self.services, about) }
     }
 }
 
@@ -147,7 +150,7 @@ pub(super) fn put_together(doors: &[Door], look: &Look, world: &World, services:
     used.retain(|port, _| !inward.contains(port) || outward.contains(port));
     let mut used: Vec<_> = used.into_iter().map(|(number, apps)| Used { number, apps: apps.len() }).collect();
     used.sort_by_key(|used| (usize::MAX - used.apps, used.number));
-    Ports { network, here, used }
+    Ports { network, here, used, unread: Default::default() }
 }
 
 #[cfg(test)]

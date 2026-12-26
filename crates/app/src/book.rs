@@ -1,6 +1,7 @@
 //! What the window shows: the apps, and what the person chose. The numbers come from
 //! `live.rs`, or from `sample.rs` when the made-up demo is asked for.
 
+use alefwall_watch::flows::Unread;
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use alefwall_core::{
@@ -133,6 +134,8 @@ pub struct Live {
     pub online: usize,
     /// Bytes are being counted.
     pub counting: bool,
+    /// What of Windows' lists of connections couldn't be read.
+    pub unread: Unread,
     /// Some traffic was missed just now, today, this week, this month or this year, so the
     /// amounts are too low.
     pub missed: [bool; 5],

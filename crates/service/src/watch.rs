@@ -83,8 +83,8 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
         let mut seen = Seen { minute: local_minute(), time, seconds: (time - last) as u32, counting: events.is_some(), ..Seen::default() };
         last = time;
         if let Some(events) = &mut events {
-            let (amounts, opened, flows, dropped) = events.take(&mine);
-            (seen.amounts, seen.opened, seen.flows, seen.missed) = (amounts, opened, flows, dropped || missed);
+            let (amounts, opened, flows, dropped, crowded) = events.take(&mine);
+            (seen.amounts, seen.opened, seen.flows, seen.missed, seen.crowded) = (amounts, opened, flows, dropped || missed, crowded);
         }
         // As often as the amounts come, so that nothing is counted for the wrong one for long.
         let vpn = looker.look();
@@ -92,10 +92,13 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
         if listed.is_none_or(|then| time >= then + each) {
             listed = Some(time);
             mine = windows::mine();
-            seen.listed = windows::listed();
-            let open = seen.listed.iter().flat_map(|listed| &listed.links).filter(|(_, state)| *state == State::Open);
+            let now = windows::listed();
+            let whole = now.failed == [false; 2];
+            let open = now.links.iter().filter(|(_, state)| *state == State::Open);
             seen.links = open.map(|(ends, _)| Link { pid: ends.pid, local: ends.local, local_port: ends.local_port, remote: ends.remote, port: ends.port }).collect();
-            let new = news.since(&seen.links);
+            seen.listed = Some(now);
+            // After half a list, the other half would seem new.
+            let new = if whole { news.since(&seen.links) } else { HashMap::new() };
             if events.is_none() {
                 // Without events, what is new in the list has to do.
                 let place = |pid: u32| seen.links.iter().find(|link| link.pid == pid).map(|link| (pid, link.remote));

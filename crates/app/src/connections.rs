@@ -1,5 +1,6 @@
 //! Connects the List view with what `list.rs` arranges.
 
+use alefwall_watch::flows::Unread;
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
 use alefwall_watch::kept::local_minute;
@@ -49,7 +50,11 @@ impl Connections {
         window.set_link_empty(match () {
             _ if !window.get_query().trim().is_empty() => "Nothing matches.",
             _ if window.get_unknown_only() => "Everything is identified.",
-            _ => "No connections right now.",
+            _ => match self.list.lines().unread {
+                Unread::Nothing => "No connections right now.",
+                Unread::Some => "None found. Only part of the list could be read.",
+                Unread::All => "Windows couldn't list the connections.",
+            },
         }.into());
         self.rows(window);
         self.words(window);
@@ -62,8 +67,7 @@ impl Connections {
         let unknown = window.get_unknown_count();
         let line = match () {
             _ if self.list.paused() => format!("{unknown} not identified. The order waits while you point at the list"),
-            _ if lines.lost > 0 => format!("{unknown} not identified. The list is full, so {} are missing", lines.lost),
-            _ if lines.missed => format!("{unknown} not identified. Windows dropped some events, so a few may be missing"),
+            _ if let Some(gap) = lines.gap() => format!("{unknown} not identified. {gap}"),
             _ if !lines.whole => format!("{unknown} not identified. UDP and data need the Alefwall service"),
             _ => format!("{unknown} not identified"),
         };

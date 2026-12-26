@@ -2,7 +2,7 @@
 //! memory, with a fixed limit, and gone when the program ends. Nothing here is written down.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -71,12 +71,44 @@ pub struct Heard {
     pub closed: bool,
 }
 
+/// Whether something that Windows was asked for could be read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Unread {
+    #[default]
+    Nothing,
+    Some,
+    All,
+}
+
+impl Unread {
+    pub const ALL: [Self; 3] = [Self::Nothing, Self::Some, Self::All];
+
+    pub fn of(failed: &[bool]) -> Self {
+        match failed.iter().filter(|failed| **failed).count() {
+            0 => Self::Nothing,
+            all if all == failed.len() => Self::All,
+            _ => Self::Some,
+        }
+    }
+}
+
 /// One look at Windows' own list.
 #[derive(Clone, Debug, Default)]
 pub struct Listed {
     pub links: Vec<(Ends, State)>,
     /// Programs that wait for others at a port.
     pub waiting: HashSet<(u32, u16)>,
+    /// The list of old-style addresses couldn't be read, or the one of new-style ones.
+    pub failed: [bool; 2],
+}
+
+impl Listed {
+    /// Whether this may be open although it isn't in the list. The list of new-style addresses
+    /// has old-style ones as well.
+    fn may_hide(&self, ends: &Ends) -> bool {
+        self.failed[1] || self.failed[0] && ends.local.is_ipv4()
+    }
 }
 
 #[derive(Default)]
@@ -86,8 +118,12 @@ pub struct Flows {
     newest: HashMap<Ends, u32>,
     next: u32,
     turn: u64,
-    /// Rows for which there was no room.
-    pub lost: u64,
+    /// Connections for which there is no room, since the last look at the whole list.
+    refused: HashSet<Ends>,
+    /// Rows that may go for new ones, the oldest first. Looked for once in each turn at most.
+    spare: Option<VecDeque<u32>>,
+    #[cfg(test)]
+    looked_for_room: u32,
     /// The first look has been taken, so what comes after it is new.
     looked: bool,
 }
@@ -96,6 +132,10 @@ impl Flows {
     /// Takes in what was heard and, every now and then, the whole list.
     pub fn write(&mut self, time: u64, heard: &HashMap<Ends, Heard>, listed: Option<&Listed>) {
         self.turn += 1;
+        self.spare = None;
+        if listed.is_some() {
+            self.refused.clear();
+        }
         for (ends, news) in heard {
             let known = self.newest.get(ends).copied();
             let live = known.is_some_and(|id| self.rows[&id].state != State::Ended);
@@ -122,7 +162,11 @@ impl Flows {
             }
             if news.closed && row.state != State::Ended {
                 (row.state, row.ended) = (State::Ended, time);
+                self.spare.iter_mut().for_each(|spare| spare.push_back(id));
             }
+        }
+        for (ends, _) in heard.iter().filter(|(_, news)| news.closed) {
+            self.refused.remove(ends);
         }
         if let Some(listed) = listed {
             self.compare(time, listed, heard);
@@ -137,7 +181,8 @@ impl Flows {
             }
         }
         gone.into_iter().for_each(|id| self.remove(id));
-        self.looked = true;
+        // After half a list, much of the next one would seem new.
+        self.looked |= listed.is_none_or(|listed| listed.failed == [false; 2]);
     }
 
     fn compare(&mut self, time: u64, listed: &Listed, heard: &HashMap<Ends, Heard>) {
@@ -155,15 +200,17 @@ impl Flows {
                 row.seen_begin = self.looked;
             }
             if row.inward.is_none() {
-                row.inward = Some(listed.waiting.contains(&(ends.pid, ends.local_port)));
-                row.changed = self.turn;
+                let waits = listed.waiting.contains(&(ends.pid, ends.local_port));
+                if waits || listed.failed == [false; 2] {
+                    (row.inward, row.changed) = (Some(waits), self.turn);
+                }
             }
             if row.state != *state {
                 (row.state, row.changed) = (*state, self.turn);
             }
         }
         for row in self.rows.values_mut() {
-            if !row.ends.udp && row.state != State::Ended && !there.contains(&row.ends) && !heard.contains_key(&row.ends) {
+            if !row.ends.udp && row.state != State::Ended && !there.contains(&row.ends) && !heard.contains_key(&row.ends) && !listed.may_hide(&row.ends) {
                 (row.state, row.ended, row.changed) = (State::Ended, time, self.turn);
             }
         }
@@ -171,9 +218,13 @@ impl Flows {
 
     fn add(&mut self, ends: Ends, time: u64) -> Option<u32> {
         if self.rows.len() >= MOST && !self.make_room() {
-            self.lost += 1;
+            // Far more than can be told apart in one look anyway.
+            if self.refused.len() < 10 * MOST {
+                self.refused.insert(ends);
+            }
             return None;
         }
+        self.refused.remove(&ends);
         self.next = self.next.wrapping_add(1);
         let id = self.next;
         let row = Flow { id, ends, inward: None, began: time, seen_begin: false, state: State::Open, amount: Amount::default(), path: None, session: None, changed: self.turn, ended: 0, last: time };
@@ -182,12 +233,26 @@ impl Flows {
         Some(id)
     }
 
-    /// A few hundred at a time, so that a full table doesn't look for room at every row.
+    /// Gives up the row that ended first, if there is one.
     fn make_room(&mut self) -> bool {
-        let mut ended: Vec<_> = self.rows.values().filter(|row| row.state == State::Ended).map(|row| (row.ended, row.id)).collect();
-        ended.sort_unstable();
-        ended.iter().take(MOST / 20).for_each(|(_, id)| self.remove(*id));
-        !ended.is_empty()
+        let rows = &self.rows;
+        #[cfg(test)]
+        if self.spare.is_none() {
+            self.looked_for_room += 1;
+        }
+        let spare = self.spare.get_or_insert_with(|| {
+            let mut ended: Vec<_> = rows.values().filter(|row| row.state == State::Ended).map(|row| (row.ended, row.id)).collect();
+            ended.sort_unstable();
+            ended.into_iter().map(|(_, id)| id).collect()
+        });
+        let Some(id) = spare.pop_front() else { return false };
+        self.remove(id);
+        true
+    }
+
+    /// How many connections have no row because the table is full.
+    pub fn lost(&self) -> u64 {
+        self.refused.len() as u64
     }
 
     fn remove(&mut self, id: u32) {
@@ -288,7 +353,7 @@ mod tests {
         let open: HashSet<_> = flows.rows().filter(|row| row.state == State::Open).map(|row| row.ends).collect();
         assert_eq!(open, second.iter().copied().collect());
         assert_eq!(flows.rows().filter(|row| row.state == State::Ended).count(), 2000);
-        assert_eq!(flows.lost, 0);
+        assert_eq!(flows.lost(), 0);
     }
 
     #[test]
@@ -297,12 +362,52 @@ mod tests {
         let many = |from: u32, count: u32| -> HashMap<Ends, Heard> { (from..from + count).map(|n| (Ends { udp: true, ..ends(n, 1) }, bytes(1))).collect() };
         flows.write(0, &many(0, 6000), None);
         flows.write(QUIET, &many(10_000, 6000), None);
-        assert_eq!((flows.len(), flows.lost), (MOST, 2000), "all still open");
+        assert_eq!((flows.len(), flows.lost()), (MOST, 2000), "all still open");
         flows.write(2 * QUIET, &nothing(), None);
         flows.write(2 * QUIET + 1, &many(20_000, 3000), None);
         assert!(flows.len() <= MOST);
         assert_eq!(flows.rows().filter(|row| row.state == State::Open).count(), 3000);
-        assert_eq!(flows.lost, 2000);
+        assert_eq!(flows.lost(), 2000);
+    }
+
+    #[test]
+    fn the_same_ones_are_left_out_once_and_room_is_looked_for_once() {
+        let (mut flows, most) = (Flows::default(), MOST as u32);
+        let all: Vec<_> = (0..most + 2000).map(|n| ends(n, 1)).collect();
+        for time in 0..3 {
+            let start = std::time::Instant::now();
+            flows.write(time, &nothing(), Some(&listed(&all)));
+            println!("{:.1} ms", start.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(flows.looked_for_room, time as u32 + 1);
+            assert_eq!((flows.len(), flows.lost()), (MOST, 2000), "at {time}");
+        }
+        // One ends, and its place goes to one that had none.
+        flows.write(3, &HashMap::from([(all[0], Heard { closed: true, ..bytes(1) })]), None);
+        flows.write(4, &nothing(), Some(&listed(&all[1..])));
+        assert_eq!((flows.len(), flows.lost()), (MOST, 1999));
+        flows.write(5, &nothing(), Some(&listed(&all[1..9000])));
+        assert_eq!(flows.lost(), 0, "there is room for all again");
+    }
+
+    #[test]
+    fn what_could_not_be_read_has_not_ended() {
+        let new = |port| Ends { local: "2001:db8::5".parse().unwrap(), remote: "2001:db8::9".parse().unwrap(), ..ends(7, port) };
+        let (old, new) = (ends(7, 1), new(2));
+        let mut flows = Flows::default();
+        let open = |flows: &Flows| flows.rows().filter(|row| row.state == State::Open).map(|row| row.ends).collect::<Vec<_>>();
+        flows.write(0, &nothing(), Some(&Listed { failed: [false, true], ..listed(&[old]) }));
+        assert_eq!(flows.rows().next().unwrap().inward, None, "half a list can't say who began it");
+        flows.write(1, &nothing(), Some(&listed(&[old, new])));
+        assert!(flows.rows().all(|row| !row.seen_begin), "it may have been there before");
+        flows.write(2, &nothing(), Some(&Listed { failed: [true, false], ..listed(&[new]) }));
+        assert_eq!(open(&flows), [old, new]);
+        flows.write(3, &nothing(), Some(&Listed { failed: [true, false], ..listed(&[]) }));
+        assert_eq!(open(&flows), [old], "that list was read, and it isn't in it");
+        flows.write(4, &nothing(), Some(&Listed { failed: [true, true], ..listed(&[]) }));
+        flows.write(5, &nothing(), Some(&Listed { failed: [false, true], ..listed(&[]) }));
+        assert_eq!(open(&flows), [old], "it may be in the other list");
+        flows.write(6, &nothing(), Some(&listed(&[])));
+        assert_eq!(open(&flows), []);
     }
 
     #[test]

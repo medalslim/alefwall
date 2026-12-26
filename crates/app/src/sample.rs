@@ -217,6 +217,7 @@ fn ports() -> Arc<Ports> {
         ],
         here: vec![opener("Discord", vec![port(6463, false, true)]), opener("Steam", vec![port(27_060, false, true)])],
         used: [(443, 6), (27_020, 1), (50_004, 1), (51_820, 1)].map(|(number, apps)| Used { number, apps }).into(),
+        unread: Default::default(),
     })
 }
 

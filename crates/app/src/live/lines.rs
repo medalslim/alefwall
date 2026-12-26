@@ -1,6 +1,7 @@
 //! Every connection, ready for the List view. Only made while someone looks at it, only in
 //! memory, and never written down.
 
+use alefwall_watch::flows::Unread;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     net::IpAddr,
@@ -103,6 +104,10 @@ pub struct Lines {
     pub all: Vec<Arc<Line>>,
     /// Connections that there was no room for.
     pub lost: u64,
+    /// There may be more than those.
+    pub crowded: bool,
+    /// What of Windows' own list couldn't be read.
+    pub unread: Unread,
     /// Windows dropped some events, so something may be missing.
     pub missed: bool,
     /// UDP and amounts are in it. They need the service.
@@ -133,14 +138,31 @@ pub struct Table {
     asked: Option<f64>,
     own: Flows,
     lost: u64,
+    crowded: bool,
+    unread: Unread,
     missed: bool,
     whole: bool,
+}
+
+impl Lines {
+    /// Why something may not be in here, if anything is known to be missing.
+    pub fn gap(&self) -> Option<String> {
+        Some(match (self.unread, self.lost) {
+            (Unread::All, _) => "Windows couldn't list the connections".into(),
+            (Unread::Some, _) => "Only part of the list could be read".into(),
+            (_, 0) if self.crowded => "The list is full, so some are missing".into(),
+            (_, 0) if self.missed => "Windows dropped some events, so a few may be missing".into(),
+            (_, 0) => return None,
+            (_, lost) => format!("The list is full, so {}{lost} are missing", if self.crowded { "at least " } else { "" }),
+        })
+    }
 }
 
 impl Table {
     /// A part of what the service has.
     pub(super) fn take(&mut self, links: Links, look: &Look) {
         (self.since, self.lost, self.whole) = (links.upto, links.lost, links.counting);
+        (self.crowded, self.unread) = (links.crowded, links.unread);
         self.missed |= links.missed;
         let paths: Vec<Arc<str>> = links.paths.iter().map(|path| path.as_str().into()).collect();
         for row in links.rows {
@@ -151,14 +173,15 @@ impl Table {
     }
 
     /// Without a service: what Windows lists right now. It has no UDP and no amounts.
-    pub(super) fn look(&mut self, listed: Option<&Listed>, look: &Look) {
+    pub(super) fn look(&mut self, listed: &Listed, look: &Look) {
         let time = look.time as u64;
-        self.own.write(time, &HashMap::new(), listed);
+        self.own.write(time, &HashMap::new(), Some(listed));
+        self.unread = Unread::of(&listed.failed);
         self.own.name(&look.paths, &HashMap::new());
         let new = |row: &&alefwall_watch::flows::Flow| (row.changed, row.id) > self.since;
         let mut rows: Vec<_> = self.own.rows().filter(new).cloned().collect();
         rows.sort_unstable_by_key(|row| (row.changed, row.id));
-        (self.lost, self.whole) = (self.own.lost, false);
+        (self.lost, self.whole) = (self.own.lost(), false);
         for row in rows {
             self.since = (row.changed, row.id);
             let path = row.path.map(|path| path.to_string_lossy().into());
@@ -244,7 +267,7 @@ impl Table {
             lines.extend(row.line.clone());
         }
         self.whos = whos;
-        Lines { all: lines, lost: self.lost, missed: self.missed, whole: self.whole }
+        Lines { all: lines, lost: self.lost, crowded: self.crowded, unread: self.unread, missed: self.missed, whole: self.whole }
     }
 
     /// Programs whose files are needed for the names.
@@ -324,6 +347,16 @@ mod tests {
     }
 
     #[test]
+    fn it_says_what_is_missing_and_only_if_something_is() {
+        let gap = |lines: Lines| lines.gap().unwrap_or_default();
+        assert_eq!(gap(Lines::default()), "");
+        assert_eq!(gap(Lines { lost: 7, ..Lines::default() }), "The list is full, so 7 are missing");
+        assert_eq!(gap(Lines { lost: 7, crowded: true, ..Lines::default() }), "The list is full, so at least 7 are missing");
+        assert_eq!(gap(Lines { unread: Unread::Some, lost: 7, ..Lines::default() }), "Only part of the list could be read");
+        assert_eq!(gap(Lines { unread: Unread::All, ..Lines::default() }), "Windows couldn't list the connections");
+    }
+
+    #[test]
     fn rows_come_change_and_go_a_minute_after_they_end() {
         let look = |time| Look { time, minute: 100, tunnel: vec![[10, 64, 0, 2].into()], status: super::super::Status { vpn: Vpn::On, ..Default::default() }, ..Look::default() };
         let links = |rows| Links { now: 65, counting: true, paths: vec!["C:\\a.exe".into()], rows, ..Links::default() };
@@ -358,7 +391,7 @@ mod tests {
         let ends = row(1, 9, State::Open).ends;
         let listed = Listed { links: vec![(ends, State::Open)], ..Listed::default() };
         let mut table = Table::default();
-        table.look(Some(&listed), &Look::default());
+        table.look(&listed, &Look::default());
         let lines = write(&mut table, &Look::default());
         assert_eq!((lines.all.len(), lines.all[0].amount, lines.whole), (1, None, false));
     }

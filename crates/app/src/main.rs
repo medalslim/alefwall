@@ -22,6 +22,7 @@ mod traffic;
 mod trial;
 mod visible;
 
+use alefwall_watch::flows::Unread;
 use std::{cell::RefCell, collections::BTreeSet, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use alefwall_core::{
@@ -423,9 +424,13 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
         }
         #[cfg(feature = "trial")]
         From::Pretend(vpn, counting) => {
-            let first = Arc::new(live::pretend(vpn, counting));
-            let again = first.clone();
-            (first.clone(), Feed::start(first, sample::pause, move || again.clone()))
+            let first = Arc::new(if std::env::var("ALEFWALL_TRIAL_LIVE").as_deref() == Ok("new") { live::first_look() } else { live::pretend(vpn, counting) });
+            let (again, mut turn) = (first.clone(), 0);
+            let look = move || {
+                turn += 1;
+                Arc::new(trial::other_amounts(&again, turn))
+            };
+            (first, Feed::start(Arc::default(), || std::time::Duration::from_secs(1), look))
         }
     };
     let traffic = Rc::new(RefCell::new(Traffic::new(first, feed)));
@@ -866,6 +871,8 @@ fn fill(
         (Some(_), _) if range > 2 => "Connections each app opened. Gaps weren't recorded".into(),
         (Some(_), _) if range > 0 => "How long each app was online".into(),
         (Some(live), _) if live.total.is_empty() => "Looking at your PC".into(),
+        (Some(live), _) if live.unread == Unread::All => format!("Windows couldn't list the connections. Whole PC: {}", live.total),
+        (Some(live), _) if live.unread == Unread::Some => format!("Only part of the connections could be read. Whole PC: {}", live.total),
         (Some(live), _) if live.missed[0] => format!("Some traffic was missed. Whole PC: {}", live.total),
         (Some(live), _) if live.twice => format!("With this VPN, amounts may be counted twice. Whole PC: {}", live.total),
         (Some(live), Some(mostly)) => format!("{mostly}. Whole PC: {}", live.total),

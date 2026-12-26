@@ -10,6 +10,7 @@ mod service;
 #[cfg(any(test, feature = "trial"))]
 pub mod storm;
 
+use alefwall_watch::flows::Unread;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     net::IpAddr,
@@ -105,6 +106,8 @@ struct Look {
     links: Vec<Link>,
     /// Programs with an open UDP port.
     udp: Vec<u32>,
+    /// What of Windows' lists of these couldn't be read.
+    unread: Unread,
     paths: HashMap<u32, PathBuf>,
     opened: HashMap<u32, usize>,
     /// The VPN's state, and which apps are set to go around it.
@@ -261,7 +264,7 @@ impl Book {
             world.apps.iter().enumerate().filter_map(new).collect()
         });
         let online = (0..self.known.len()).filter(|at| links.contains_key(at) || amounts.contains_key(at)).count();
-        world.live = Some(Live { vpn: look.status.vpn, vpn_went_off: look.went_off, vpn_known: look.vpn_known, twice: look.counted.on && look.carriers.unsure, total: look.total.clone(), online, counting: look.counted.on, missed, data: long.data });
+        world.live = Some(Live { vpn: look.status.vpn, vpn_went_off: look.went_off, vpn_known: look.vpn_known, twice: look.counted.on && look.carriers.unsure, total: look.total.clone(), online, counting: look.counted.on, unread: look.unread, missed, data: long.data });
         world
     }
 }
@@ -696,9 +699,13 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
         look.went_off = lost.look(look.status.vpn, theirs, look.time);
         look.vpn_known = lost.known;
         look.tunnel.clone_from(&found.addresses);
-        look.links = net::links().unwrap_or_default();
-        look.udp = net::udp().unwrap_or_default();
-        look.opened = news.since(&look.links);
+        let (links, udp) = (net::links(), net::udp());
+        look.unread = if links.1 == udp.1 { links.1 } else { Unread::Some };
+        (look.links, look.udp) = (links.0, udp.0);
+        // After half a list, the other half would seem new.
+        if links.1 == Unread::Nothing {
+            look.opened = news.since(&look.links);
+        }
         let mut ended = HashMap::new();
         if let Some(talk) = &mut talk {
             if let Some((counted, opened, paths, carriers)) = talk.news(&history) {
@@ -715,17 +722,17 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
             let table = table.get_or_insert_default();
             match &mut talk {
                 Some(talk) => talk.links(table, &look),
-                None => table.look(net::listed().as_ref(), &look),
+                None => table.look(&net::listed(), &look),
             }
             table.pids()
         } else {
             table = None;
             HashSet::new()
         };
-        let open = doors::is_reading().then(|| net::doors().unwrap_or_default());
+        let open = doors::is_reading().then(net::doors);
         // The look before failed, and the bytes it had were lost with it.
         look.counted.missed |= std::mem::replace(&mut unfinished, true);
-        let pids: HashSet<_> = look.links.iter().map(|l| l.pid).chain(look.udp.iter().copied()).chain(look.counted.amounts.keys().copied()).chain(listed).chain(open.iter().flatten().map(|door| door.pid)).collect();
+        let pids: HashSet<_> = look.links.iter().map(|l| l.pid).chain(look.udp.iter().copied()).chain(look.counted.amounts.keys().copied()).chain(listed).chain(open.iter().flat_map(|(doors, _)| doors).map(|door| door.pid)).collect();
         // Asked anew each time, because Windows uses process numbers again.
         // One that has just ended is still known from the look before.
         look.paths = pids.into_iter().filter_map(|pid| Some((pid, paths.of(pid).or_else(|| before.remove(&pid)).or_else(|| ended.remove(&pid))?))).collect();
@@ -749,8 +756,8 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
         if let Some(table) = &mut table {
             world.lines = Some(Arc::new(table.write(&look, &world, |path| files.about(path))));
         }
-        if let Some(open) = &open {
-            world.ports = Some(Arc::new(reader.read(open, &look, &world, |path| files.about(path))));
+        if let Some((open, unread)) = &open {
+            world.ports = Some(Arc::new(reader.read(open, *unread, &look, &world, |path| files.about(path))));
         }
         if look.time - saved > SAVE {
             (saved, saved_recent) = (look.time, look.time);
@@ -762,6 +769,13 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
         unfinished = false;
         Arc::new(world)
     }
+}
+
+/// The first look after a new install: no history, no VPN ever, and nothing online yet.
+#[cfg(any(test, feature = "trial"))]
+pub fn first_look() -> World {
+    let look = Look { minute: 224_000_000, time: 1.0, total: "0 KB/s down, 0 KB/s up".into(), status: Status { vpn: Vpn::Missing, ..Status::default() }, counted: Counted { on: true, seconds: 1, ..Counted::default() }, ..Look::default() };
+    Book::default().write(&look, &mut Kept::nowhere(), |_| None)
 }
 
 /// A made-up look, put into words by the real code. For tests and pictures only.
@@ -891,7 +905,7 @@ fn heard(flows: &mut Flows, table: &mut Table, look: &Look, counting: bool) {
     let news = look.links.iter().filter(|link| counting && link.local_port % 2 == 0).map(|link| (ends(link), Heard { amount: amount(link), ..Heard::default() }));
     flows.write(look.time as u64, &news.collect(), Some(&listed));
     flows.name(&look.paths, &HashMap::new());
-    let mut links = Links { now: look.time as u64, counting, lost: flows.lost, upto: table.since, ..Links::default() };
+    let mut links = Links { now: look.time as u64, counting, lost: flows.lost(), upto: table.since, ..Links::default() };
     let mut paths: HashMap<String, u16> = HashMap::new();
     for row in flows.rows().filter(|row| (row.changed, row.id) > table.since) {
         links.upto = links.upto.max((row.changed, row.id));
@@ -914,6 +928,31 @@ mod tests {
 
     fn app<'a>(world: &'a World, name: &str) -> &'a App {
         world.apps.iter().find(|app| app.name == name).unwrap_or_else(|| panic!("{name}"))
+    }
+
+    #[test]
+    fn a_new_install_begins_quietly() {
+        let world = first_look();
+        let live = world.live.as_ref().unwrap();
+        assert!(world.apps.is_empty() && !live.vpn_went_off && !live.twice);
+        assert_eq!((live.missed, live.vpn), ([false; 5], Vpn::Missing));
+        assert_eq!(world.headline(0, &State::default()), "No apps online");
+        // Everything is new on the first day, so that is no news.
+        let look = |time: f64| Look {
+            links: vec![Link { pid: 4_000, local: [192, 0, 2, 1].into(), local_port: 5, remote: [35, 186, 224, 25].into(), port: 443 }],
+            paths: [(4_000, "C:\\a\\a.exe".into())].into(),
+            minute: 224_000_000 + time as u64 / 60,
+            status: Status { vpn: Vpn::Missing, ..Status::default() },
+            time,
+            ..Look::default()
+        };
+        let (mut book, mut kept) = (Book::default(), Kept::nowhere());
+        book.write(&look(1.0), &mut kept, |_| None);
+        let world = book.write(&look(120.0), &mut kept, |_| None);
+        assert_eq!(world.apps[0].vpn.as_deref(), Some("No VPN found"));
+        for range in 1..=2 {
+            assert_eq!(world.news(&State::default(), range), Vec::<String>::new());
+        }
     }
 
     #[test]

@@ -26,7 +26,8 @@ struct Heard {
     counter: Counter,
     opened: Vec<(u32, IpAddr)>,
     pairs: HashMap<Pair, flows::Heard>,
-    too_many: u32,
+    /// More connections came than are kept one by one. Their bytes are counted all the same.
+    crowded: bool,
 }
 
 impl Heard {
@@ -34,7 +35,7 @@ impl Heard {
         if self.pairs.len() < MOST_OPENED || self.pairs.contains_key(&pair) {
             change(self.pairs.entry(pair).or_default());
         } else {
-            self.too_many += 1;
+            self.crowded = true;
         }
     }
 }
@@ -55,7 +56,7 @@ unsafe extern "system" fn event(record: *mut EVENT_RECORD) {
         if heard.opened.len() < MOST_OPENED {
             heard.opened.push((opened.pid, opened.remote));
         } else {
-            heard.too_many += 1;
+            heard.crowded = true;
         }
         heard.pair((opened.pid, false, [opened.remote, opened.local], opened.ports), |pair| pair.opened = Some(opened.inward));
     } else if let Some((pid, ends, ports)) = read_closed(id, data) {
@@ -68,7 +69,7 @@ unsafe extern "system" fn event(record: *mut EVENT_RECORD) {
 }
 
 /// Windows' list of connections.
-pub fn listed() -> Option<Listed> {
+pub fn listed() -> Listed {
     net::listed()
 }
 
@@ -91,9 +92,9 @@ fn ends((pid, udp, [first, second], [port, local_port]): Pair, mine: &HashSet<Ip
 
 pub struct Events(session::Events);
 
-/// Amounts by program, new connections, what each connection did, and whether some events
-/// were dropped.
-pub type Taken = (HashMap<u32, Amount>, Vec<(u32, IpAddr)>, HashMap<Ends, flows::Heard>, bool);
+/// Amounts by program, new connections, what each connection did, whether Windows dropped some
+/// events, and whether there were too many connections for the list.
+pub type Taken = (HashMap<u32, Amount>, Vec<(u32, IpAddr)>, HashMap<Ends, flows::Heard>, bool, bool);
 
 impl Events {
     pub fn start() -> Option<Self> {
@@ -108,7 +109,7 @@ impl Events {
     pub fn take(&mut self, mine: &HashSet<IpAddr>) -> Taken {
         let missed = self.0.missed();
         let mut heard = HEARD.lock().unwrap_or_else(PoisonError::into_inner);
-        let too_many = std::mem::take(&mut heard.too_many);
+        let crowded = std::mem::take(&mut heard.crowded);
         let (counted, opened, pairs) = (heard.counter.take(), std::mem::take(&mut heard.opened), std::mem::take(&mut heard.pairs));
         drop(heard);
         let mut flows: HashMap<Ends, flows::Heard> = HashMap::with_capacity(pairs.len());
@@ -120,13 +121,25 @@ impl Events {
             flow.opened = flow.opened.or(one.opened);
             flow.closed |= one.closed;
         }
-        (counted, opened, flows, missed + too_many > 0)
+        (counted, opened, flows, missed > 0, crowded)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn too_many_connections_are_not_missed_bytes() {
+        let mut heard = Heard::default();
+        let pair = |port: u16, pid: u32| (pid, true, [[192, 0, 2, 1].into(), [192, 0, 2, 2].into()], [port, 1]);
+        (0..MOST_OPENED).for_each(|n| heard.pair(pair(n as u16, 1), |_| {}));
+        assert!(!heard.crowded);
+        heard.pair(pair(1, 1), |_| {});
+        assert!(!heard.crowded, "a known one still fits");
+        heard.pair(pair(1, 2), |_| {});
+        assert!(heard.crowded && heard.pairs.len() == MOST_OPENED);
+    }
 
     #[test]
     fn our_end_is_found_whichever_way_it_is_told() {

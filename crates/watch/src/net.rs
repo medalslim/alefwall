@@ -19,7 +19,7 @@ use windows::{
     core::{HSTRING, PWSTR},
 };
 
-use crate::flows::{Ends, Listed, State};
+use crate::flows::{Ends, Listed, State, Unread};
 
 /// An open connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -76,9 +76,35 @@ fn port(n: u32) -> u16 {
 
 const ESTABLISHED: u32 = 5;
 
-/// All open TCP connections that leave this PC.
-pub fn links() -> Option<Vec<Link>> {
-    Some(open()?.into_iter().filter(Link::leaves).collect())
+/// The lists of old-style and new-style addresses. Each may fail on its own.
+type Both = [Option<Vec<u32>>; 2];
+
+fn both(ask: impl Fn(u32) -> Option<Vec<u32>>) -> Both {
+    [AF_INET, AF_INET6].map(|family| ask(family.0.into()))
+}
+
+fn tcp(what: TCP_TABLE_CLASS) -> Both {
+    // SAFETY: the buffer is as long as stated.
+    both(|family| list(|to, size| unsafe { GetExtendedTcpTable(to, size, false, family, what, 0) }))
+}
+
+fn open_udp() -> Both {
+    // SAFETY: the buffer is as long as stated.
+    both(|family| list(|to, size| unsafe { GetExtendedUdpTable(to, size, false, family, UDP_TABLE_OWNER_PID, 0) }))
+}
+
+fn failed(both: &Both) -> [bool; 2] {
+    [both[0].is_none(), both[1].is_none()]
+}
+
+fn all<const N: usize>(list: &Option<Vec<u32>>) -> impl Iterator<Item = &[u32; N]> {
+    rows(list.as_deref().unwrap_or_default())
+}
+
+/// All open TCP connections that leave this PC, as far as they could be read.
+pub fn links() -> (Vec<Link>, Unread) {
+    let lists = tcp(TCP_TABLE_OWNER_PID_CONNECTIONS);
+    (open(&lists).filter(Link::leaves).collect(), Unread::of(&failed(&lists)))
 }
 
 /// The addresses of this PC itself.
@@ -98,16 +124,15 @@ pub fn mine() -> std::collections::HashSet<IpAddr> {
 
 /// Everything in Windows' lists of TCP, also what is only beginning or ending, and which
 /// programs wait at which ports. Pairs that stay on this PC are left out.
-pub fn listed() -> Option<Listed> {
+pub fn listed() -> Listed {
+    sort(&tcp(TCP_TABLE_OWNER_PID_ALL))
+}
+
+fn sort(lists: &Both) -> Listed {
     const LISTENING: u32 = 2;
-    let ask = |family: u32| {
-        // SAFETY: the buffer is as long as stated.
-        list(|to, size| unsafe { GetExtendedTcpTable(to, size, false, family, TCP_TABLE_OWNER_PID_ALL, 0) })
-    };
-    let (old, new) = (ask(AF_INET.0.into())?, ask(AF_INET6.0.into())?);
-    let old = rows::<6>(&old).map(|r| (r[0], old_link(r)));
-    let new = rows::<14>(&new).map(|r| (r[12], new_link(r)));
-    let mut listed = Listed::default();
+    let old = all::<6>(&lists[0]).map(|r| (r[0], old_link(r)));
+    let new = all::<14>(&lists[1]).map(|r| (r[12], new_link(r)));
+    let mut listed = Listed { failed: failed(lists), ..Listed::default() };
     for (state, link) in old.chain(new) {
         let state = match state {
             LISTENING => {
@@ -125,7 +150,7 @@ pub fn listed() -> Option<Listed> {
             listed.links.push((Ends { pid, udp: false, local, local_port, remote, port }, state));
         }
     }
-    Some(listed)
+    listed
 }
 
 fn old_link(r: &[u32; 6]) -> Link {
@@ -135,30 +160,20 @@ fn new_link(r: &[u32; 14]) -> Link {
     Link { local: six(&r[0..4]), local_port: port(r[5]), remote: six(&r[6..10]), port: port(r[11]), pid: r[13] }
 }
 
-fn open() -> Option<Vec<Link>> {
-    let ask = |family: u32| {
-        // SAFETY: the buffer is as long as stated.
-        list(|to, size| unsafe { GetExtendedTcpTable(to, size, false, family, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) })
-    };
-    let (old, new) = (ask(AF_INET.0.into())?, ask(AF_INET6.0.into())?);
-    let old = rows::<6>(&old).filter(|r| r[0] == ESTABLISHED).map(old_link);
-    let new = rows::<14>(&new).filter(|r| r[12] == ESTABLISHED).map(new_link);
-    Some(old.chain(new).collect())
+fn open(lists: &Both) -> impl Iterator<Item = Link> {
+    let old = all::<6>(&lists[0]).filter(|r| r[0] == ESTABLISHED).map(old_link);
+    old.chain(all::<14>(&lists[1]).filter(|r| r[12] == ESTABLISHED).map(new_link))
 }
 
 /// Programs with an open UDP port. Windows does not say whether it is being used.
-pub fn udp() -> Option<Vec<u32>> {
-    let ask = |family: u32| {
-        // SAFETY: the buffer is as long as stated.
-        list(|to, size| unsafe { GetExtendedUdpTable(to, size, false, family, UDP_TABLE_OWNER_PID, 0) })
-    };
-    let (old, new) = (ask(AF_INET.0.into())?, ask(AF_INET6.0.into())?);
-    let old = rows::<3>(&old).filter(|r| !four(r[0]).is_loopback()).map(|r| r[2]);
-    let new = rows::<7>(&new).filter(|r| !six(&r[0..4]).is_loopback()).map(|r| r[6]);
+pub fn udp() -> (Vec<u32>, Unread) {
+    let lists = open_udp();
+    let old = all::<3>(&lists[0]).filter(|r| !four(r[0]).is_loopback()).map(|r| r[2]);
+    let new = all::<7>(&lists[1]).filter(|r| !six(&r[0..4]).is_loopback()).map(|r| r[6]);
     let mut pids: Vec<_> = old.chain(new).collect();
     pids.sort_unstable();
     pids.dedup();
-    Some(pids)
+    (pids, Unread::of(&failed(&lists)))
 }
 
 /// A port that waits for others: a TCP port that listens, or an open UDP port.
@@ -171,18 +186,17 @@ pub struct Door {
 }
 
 /// All of them. Windows does not say whether an open UDP port is being used.
-pub fn doors() -> Option<Vec<Door>> {
-    // SAFETY: in both, the buffer is as long as stated.
-    let tcp = |family: u32| list(|to, size| unsafe { GetExtendedTcpTable(to, size, false, family, TCP_TABLE_OWNER_PID_LISTENER, 0) });
-    let udp = |family: u32| list(|to, size| unsafe { GetExtendedUdpTable(to, size, false, family, UDP_TABLE_OWNER_PID, 0) });
-    let (old, new) = (AF_INET.0.into(), AF_INET6.0.into());
-    let (tcp_old, tcp_new, udp_old, udp_new) = (tcp(old)?, tcp(new)?, udp(old)?, udp(new)?);
+pub fn doors() -> (Vec<Door>, Unread) {
+    doors_in(&tcp(TCP_TABLE_OWNER_PID_LISTENER), &open_udp())
+}
+
+fn doors_in(tcp: &Both, udp: &Both) -> (Vec<Door>, Unread) {
     let listens = |link: Link| Door { pid: link.pid, udp: false, address: link.local, port: link.local_port };
-    let mut all: Vec<_> = rows::<6>(&tcp_old).map(|r| listens(old_link(r))).collect();
-    all.extend(rows::<14>(&tcp_new).map(|r| listens(new_link(r))));
-    all.extend(rows::<3>(&udp_old).map(|r| Door { pid: r[2], udp: true, address: four(r[0]), port: port(r[1]) }));
-    all.extend(rows::<7>(&udp_new).map(|r| Door { pid: r[6], udp: true, address: six(&r[0..4]), port: port(r[5]) }));
-    Some(all)
+    let mut doors: Vec<_> = all::<6>(&tcp[0]).map(|r| listens(old_link(r))).collect();
+    doors.extend(all::<14>(&tcp[1]).map(|r| listens(new_link(r))));
+    doors.extend(all::<3>(&udp[0]).map(|r| Door { pid: r[2], udp: true, address: four(r[0]), port: port(r[1]) }));
+    doors.extend(all::<7>(&udp[1]).map(|r| Door { pid: r[6], udp: true, address: six(&r[0..4]), port: port(r[5]) }));
+    (doors, Unread::of(&[failed(tcp), failed(udp)].concat()))
 }
 
 /// In a home or office network, or this very link.
@@ -334,11 +348,25 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_fails_does_not_take_the_other_with_it() {
+        let old = Some(vec![2, 2, 0, 0x5000, 0, 0, 42, 5, 0x0100000a, 0x5000, 0x097100cb, 0xbb01, 42]);
+        let half = sort(&[old.clone(), None]);
+        assert_eq!((half.links.len(), half.waiting.len(), half.failed), (1, 1, [false, true]));
+        assert_eq!(open(&[old.clone(), None]).count(), 1);
+        let udp = Some(vec![1, 0, 0x5000, 42]);
+        let count = |tcp: Both, udp: Both| { let (doors, unread) = doors_in(&tcp, &udp); (doors.len(), unread) };
+        let empty = || Some(vec![0]);
+        assert_eq!(count([empty(), None], [udp.clone(), empty()]), (1, Unread::Some));
+        assert_eq!(count([None, None], [None, None]), (0, Unread::All));
+        assert_eq!(count([empty(), empty()], [udp, empty()]), (1, Unread::Nothing));
+    }
+
+    #[test]
     fn finds_our_own_port_and_program() {
         let me = std::process::id();
-        assert!(!udp().unwrap().contains(&me));
+        assert!(!udp().0.contains(&me));
         let _open = UdpSocket::bind("0.0.0.0:0").unwrap();
-        assert!(udp().unwrap().contains(&me));
+        assert!(udp().0.contains(&me));
         let path = Paths::new().of(me).unwrap();
         assert_eq!(path.canonicalize().unwrap(), std::env::current_exe().unwrap().canonicalize().unwrap());
         assert_eq!(Paths::new().of(3), None, "never a real number");
@@ -352,7 +380,7 @@ mod tests {
             let here = TcpListener::bind(address).unwrap();
             let there = std::net::TcpStream::connect(here.local_addr().unwrap()).unwrap();
             let (from, to) = (there.local_addr().unwrap(), there.peer_addr().unwrap());
-            let seen = open().unwrap().iter().any(|l| (l.pid, l.local, l.local_port, l.remote, l.port) == (me, from.ip(), from.port(), to.ip(), to.port()));
+            let seen = open(&tcp(TCP_TABLE_OWNER_PID_CONNECTIONS)).any(|l| (l.pid, l.local, l.local_port, l.remote, l.port) == (me, from.ip(), from.port(), to.ip(), to.port()));
             assert!(seen, "{address}");
         }
     }
@@ -361,7 +389,7 @@ mod tests {
     fn talking_to_itself_is_not_online() {
         let here = TcpListener::bind("127.0.0.1:0").unwrap();
         let _there = std::net::TcpStream::connect(here.local_addr().unwrap()).unwrap();
-        assert!(links().unwrap().iter().all(|l| l.pid != std::process::id()));
+        assert!(links().0.iter().all(|l| l.pid != std::process::id()));
     }
 
     /// The list with everything holds whatever the list of open ones has. Connections come and
@@ -369,12 +397,12 @@ mod tests {
     #[test]
     fn nothing_that_is_open_is_missing_from_the_whole_list() {
         let same = (0..20).any(|_| {
-            let all: std::collections::HashSet<_> = listed().unwrap().links.into_iter().map(|(ends, _)| (ends.pid, ends.local, ends.local_port, ends.remote, ends.port)).collect();
-            links().unwrap().iter().all(|l| all.contains(&(l.pid, l.local, l.local_port, l.remote, l.port)))
+            let all: std::collections::HashSet<_> = listed().links.into_iter().map(|(ends, _)| (ends.pid, ends.local, ends.local_port, ends.remote, ends.port)).collect();
+            links().0.iter().all(|l| all.contains(&(l.pid, l.local, l.local_port, l.remote, l.port)))
         });
         assert!(same);
         let here = TcpListener::bind("127.0.0.1:0").unwrap();
-        assert!(listed().unwrap().waiting.contains(&(std::process::id(), here.local_addr().unwrap().port())));
+        assert!(listed().waiting.contains(&(std::process::id(), here.local_addr().unwrap().port())));
         assert!(mine().iter().any(|address| address.is_loopback()));
     }
 

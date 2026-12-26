@@ -413,6 +413,25 @@ mod tests {
         assert_eq!(found.carries, Carries::All);
     }
 
+    /// The service, the window and the history all take this one answer.
+    #[test]
+    fn what_is_left_out_follows_the_vpn_through_all_its_states() {
+        let mut search = Search::default();
+        let mut left_out = |cards: &[Card], ways: &Ways| {
+            let mut pids: Vec<_> = search.look(&find(cards, ways), std::iter::empty(), &[50]).pids.into_iter().collect();
+            pids.sort();
+            pids
+        };
+        let vpn = || card(VPN, VIRTUAL, "wireguard", "");
+        assert!(left_out(&[lan()], &by(LAN, None)).is_empty(), "off: its program counts like any other");
+        assert_eq!(left_out(&[lan(), vpn()], &by(VPN, None)), [4, 50], "on");
+        assert_eq!(left_out(&[lan(), vpn()], &by(LAN, None)), [4, 50], "for some traffic");
+        assert!(left_out(&[lan()], &by(LAN, None)).is_empty(), "its card is gone while it connects again");
+        assert_eq!(left_out(&[lan(), vpn()], &by(VPN, None)), [4, 50], "and is back");
+        let other = card(VPN, VIRTUAL, "vmsmp", "Hyper-V Virtual Ethernet Adapter");
+        assert!(left_out(&[lan(), other], &by(LAN, None)).is_empty(), "a virtual card that is no VPN");
+    }
+
     #[test]
     fn two_at_once_count_together() {
         let cards = [lan(), card(VPN, VIRTUAL, "wireguard", ""), card(12, VIRTUAL, "wintun", "")];

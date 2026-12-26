@@ -3,10 +3,10 @@
 use std::net::{IpAddr, Ipv6Addr};
 
 use alefwall_core::{counting::Amount, diary::KEEP};
-use alefwall_watch::flows::{Ends, State};
+use alefwall_watch::flows::{Ends, State, Unread};
 
 const ASK: &[u8; 4] = b"ALQ1";
-const ANSWER: &[u8; 4] = b"ALA1";
+const ANSWER: &[u8; 4] = b"ALA2";
 /// The longest question and answer, in bytes.
 pub const LONGEST_QUESTION: usize = 64 * 1024;
 pub const LONGEST_ANSWER: usize = 128 * 1024;
@@ -99,8 +99,11 @@ pub struct Links {
     pub now: u64,
     pub counting: bool,
     pub missed: bool,
-    /// Rows for which there was no room at all.
+    /// Connections for which there is no room at all, and whether there are more than that.
     pub lost: u64,
+    pub crowded: bool,
+    /// What of Windows' own list couldn't be read the last time.
+    pub unread: Unread,
     /// Ask from here the next time. There is more now if `more` is set.
     pub upto: (u64, u32),
     pub more: bool,
@@ -282,7 +285,8 @@ impl Answer {
             Self::Done(well) => out.extend([2, u8::from(*well)]),
             Self::Links(links) => {
                 out.push(3);
-                out.extend([links.counting, links.missed, links.more].map(u8::from));
+                out.extend([links.counting, links.missed, links.more, links.crowded].map(u8::from));
+                out.push(links.unread as u8);
                 for number in [links.now, links.lost, links.upto.0] {
                     out.extend(number.to_le_bytes());
                 }
@@ -316,13 +320,14 @@ impl Answer {
             }
             2 => Self::Done(rest.yes()?),
             3 => {
-                let (counting, missed, more) = (rest.yes()?, rest.yes()?, rest.yes()?);
+                let (counting, missed, more, crowded) = (rest.yes()?, rest.yes()?, rest.yes()?, rest.yes()?);
+                let unread = *Unread::ALL.get(usize::from(rest.byte()?))?;
                 let (now, lost, upto) = (rest.long()?, rest.long()?, (rest.long()?, rest.number()?));
                 let (paths, rows) = (usize::from(rest.short()?), usize::from(rest.short()?));
                 (paths <= MOST_LINKS && rows <= MOST_LINKS).then_some(())?;
                 let paths: Vec<_> = (0..paths).map(|_| rest.text(LONGEST_PATH)).collect::<Option<_>>()?;
                 let rows = (0..rows).map(|_| rest.row(paths.len())).collect::<Option<_>>()?;
-                Self::Links(Links { now, counting, missed, lost, upto, more, paths, rows })
+                Self::Links(Links { now, counting, missed, lost, crowded, unread, upto, more, paths, rows })
             }
             _ => return None,
         };
@@ -359,7 +364,7 @@ mod tests {
         let ends = Ends { pid: 7, udp: true, local: [192, 0, 2, 1].into(), local_port: 5000, remote: [0x2001, 0xdb8, 0, 0, 0, 0, 0, 1].into(), port: 443 };
         let row = Row { id: 1, ends, inward: None, began: 9, seen_begin: true, state: State::Closing, amount: Amount { down: 1 << 40, up: 2 }, path: Some(0) };
         let rows = vec![row, Row { id: 2, inward: Some(true), path: None, ..row }];
-        Links { now: 77, counting: true, missed: false, lost: 3, upto: (1 << 33, 2), more: true, paths: vec!["C:\\a.exe".into()], rows }
+        Links { now: 77, counting: true, missed: false, lost: 3, crowded: true, unread: Unread::Some, upto: (1 << 33, 2), more: true, paths: vec!["C:\\a.exe".into()], rows }
     }
 
     #[test]

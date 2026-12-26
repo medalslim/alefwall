@@ -27,6 +27,7 @@ use windows::{
         },
         UI::{
             HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi},
+            Input::Ime::ImmDisableIME,
             Shell::{
                 NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION, NIN_SELECT,
                 NOTIFY_ICON_MESSAGE, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
@@ -331,6 +332,8 @@ fn run(team: Team, once: &str) -> windows::core::Result<()> {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return Ok(());
         }
+        // Nobody types here, and Windows' help for typing takes 3 MB from the first menu on.
+        let _ = ImmDisableIME(u32::MAX);
         let class = WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: this(), lpszClassName: WINDOW, ..Default::default() };
         RegisterClassW(&class);
         // Never shown. Windows sends news about the taskbar only to windows like this one.

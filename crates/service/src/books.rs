@@ -18,7 +18,7 @@ use alefwall_service::wire::{LINK_ROOM, LONGEST_ANSWER, Links, MOST, MOST_BROUGH
 use alefwall_watch::{
     vpn::Carriers,
     apps::{LOST, SERVICES, WINDOWS_ITSELF, key},
-    flows::{Ends, Flows, Heard, Listed},
+    flows::{Ends, Flows, Heard, Listed, Unread},
     kept::{Kept, local_minute},
     net::{Link, is_nearby},
 };
@@ -43,6 +43,8 @@ pub struct Seen {
     /// Windows' events come in, and some of them were dropped.
     pub counting: bool,
     pub missed: bool,
+    /// There were too many connections for the list, but nothing went uncounted.
+    pub crowded: bool,
     pub amounts: HashMap<u32, Amount>,
     pub opened: Vec<(u32, IpAddr)>,
     /// All open connections, every now and then.
@@ -93,6 +95,8 @@ pub struct Books {
     time: u64,
     counting: bool,
     missed_at: Option<u64>,
+    crowded_at: Option<u64>,
+    unread: Unread,
     carriers: Carriers,
     /// Every connection, for the list in the window. Never written down.
     flows: Flows,
@@ -170,7 +174,7 @@ struct Did {
 
 impl Books {
     pub fn new(root: PathBuf, fence: Fence) -> Self {
-        Self { root, fence, people: BTreeMap::new(), signed_in: HashMap::new(), clients: HashMap::new(), next: 0, time: 0, counting: false, missed_at: None, carriers: Carriers::default(), flows: Flows::default() }
+        Self { root, fence, people: BTreeMap::new(), signed_in: HashMap::new(), clients: HashMap::new(), next: 0, time: 0, counting: false, missed_at: None, crowded_at: None, unread: Unread::Nothing, carriers: Carriers::default(), flows: Flows::default() }
     }
 
     /// Programs that have a connection and still no name.
@@ -259,6 +263,12 @@ impl Books {
         if seen.missed {
             self.missed_at = Some(seen.time);
         }
+        if seen.crowded {
+            self.crowded_at = Some(seen.time);
+        }
+        if let Some(listed) = &seen.listed {
+            self.unread = Unread::of(&listed.failed);
+        }
         let alone = self.alone();
         let theirs = |signed_in: &HashMap<u32, String>, sid: &str, pid: u32| match seen.sessions.get(&pid) {
             Some(0) => true,
@@ -320,7 +330,9 @@ impl Books {
                 Some(session) => self.signed_in.get(&session) == Some(&client.sid),
                 None => alone && self.signed_in.values().any(|owner| *owner == client.sid),
             };
-            return Some(Answer::Links(links(&self.flows, *since, time, self.counting, missed, theirs)));
+            let crowded = self.crowded_at.is_some_and(|then| time - then < LATELY);
+            let links = links(&self.flows, *since, time, self.counting, missed, theirs);
+            return Some(Answer::Links(Links { crowded, unread: self.unread, ..links }));
         }
         let person = self.people.get_mut(&client.sid)?;
         Some(match question {
@@ -355,7 +367,7 @@ impl Books {
 fn links(flows: &Flows, since: (u64, u32), now: u64, counting: bool, missed: bool, theirs: impl Fn(Option<u32>) -> bool) -> Links {
     let mut rows: Vec<_> = flows.rows().filter(|row| (row.changed, row.id) > since && theirs(row.session)).collect();
     rows.sort_unstable_by_key(|row| (row.changed, row.id));
-    let mut links = Links { now, counting, missed, lost: flows.lost, upto: since, ..Links::default() };
+    let mut links = Links { now, counting, missed, lost: flows.lost(), upto: since, ..Links::default() };
     let mut known: HashMap<*const u16, u16> = HashMap::new();
     let mut left = LONGEST_ANSWER - 64;
     let mut end = rows.len();

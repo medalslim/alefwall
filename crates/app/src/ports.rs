@@ -1,5 +1,6 @@
 //! Connects the Ports page with what `live/doors.rs` found. Only rows in view are put into words.
 
+use alefwall_watch::flows::Unread;
 use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
 
 use alefwall_core::ports::usual;
@@ -19,7 +20,8 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
     Heading(usize),
-    Nothing,
+    /// Nothing in this part.
+    Nothing(usize),
     /// An app, or with one port only that port.
     App { here: bool, at: usize },
     Port { here: bool, at: usize, port: usize },
@@ -32,7 +34,7 @@ impl Row {
             Self::Heading(0) => 58.0,
             Self::Heading(_) => 78.0,
             Self::App { .. } => 52.0,
-            Self::Port { .. } | Self::Used(_) | Self::Nothing => 40.0,
+            Self::Port { .. } | Self::Used(_) | Self::Nothing(_) => 40.0,
         }
     }
 }
@@ -84,13 +86,18 @@ impl Page {
         if here { &self.ports.here } else { &self.ports.network }
     }
 
+    /// What couldn't be read for this part of the page.
+    fn unread(&self, part: usize) -> Unread {
+        self.ports.unread[usize::from(part == 2)]
+    }
+
     fn arrange(&mut self) {
         let mut rows = Vec::new();
         for here in [false, true] {
             rows.push(Row::Heading(usize::from(here)));
             let side = self.side(here);
             if side.is_empty() {
-                rows.push(Row::Nothing);
+                rows.push(Row::Nothing(usize::from(here)));
             }
             for (at, opener) in side.iter().enumerate() {
                 rows.push(Row::App { here, at });
@@ -101,7 +108,7 @@ impl Page {
         }
         rows.push(Row::Heading(2));
         if self.ports.used.is_empty() {
-            rows.push(Row::Nothing);
+            rows.push(Row::Nothing(2));
         }
         rows.extend((0..self.ports.used.len()).map(Row::Used));
         self.tops = vec![0.0];
@@ -137,10 +144,19 @@ impl Page {
         let mut words = PortRow { index: index as i32, y: self.tops[index], height: row.height(), ..PortRow::default() };
         match row {
             Row::Heading(at) => {
-                (words.kind, words.name, words.note) = (0, HEADINGS[at].0.into(), HEADINGS[at].1.into());
-                words.spoken = format!("{}. {}", HEADINGS[at].0, HEADINGS[at].1).into();
+                let note = if self.unread(at) == Unread::Some { "Only part of the list could be read." } else { HEADINGS[at].1 };
+                (words.kind, words.name, words.note) = (0, HEADINGS[at].0.into(), note.into());
+                words.spoken = format!("{}. {note}", HEADINGS[at].0).into();
             }
-            Row::Nothing => (words.kind, words.name, words.spoken) = (3, "None right now".into(), "None right now".into()),
+            Row::Nothing(at) => {
+                let say = match (self.unread(at), at) {
+                    (Unread::Nothing, _) => "None right now",
+                    (Unread::Some, _) => "None found",
+                    (Unread::All, 2) => "Windows couldn't list the connections",
+                    (Unread::All, _) => "Windows couldn't list the ports",
+                };
+                (words.kind, words.name, words.spoken) = (3, say.into(), say.into());
+            }
             Row::App { here, at } => {
                 let opener = &self.side(here)[at];
                 words.kind = 1;
@@ -208,7 +224,7 @@ impl Page {
         // The newest that is known about it.
         let now = self.side(*here).iter().find(|opener| opener.who.key == *key);
         let now = now.and_then(|opener| Some((opener.clone(), opener.ports.iter().find(|port| port.number == *number)?.clone())));
-        let (name, closed) = ((*here, key.clone(), *number), now.is_none());
+        let (name, closed) = ((*here, key.clone(), *number), now.is_none() && self.unread(0) == Unread::Nothing);
         if let Some((opener, port)) = now {
             self.open = Some((name, opener, port));
         }
