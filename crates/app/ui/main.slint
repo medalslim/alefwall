@@ -443,6 +443,9 @@ export component MainWindow inherits Window {
     // "Count data per app": whether it can start here, and what it is doing.
     // How the service is doing. Empty without one.
     in property <string> service-note;
+    in property <bool> has-tray;
+    in property <bool> tray-on;
+    callback show-tray(on: bool);
     in property <bool> can-count;
     in property <bool> count-on;
     in property <bool> counting-now;
@@ -938,6 +941,7 @@ export component MainWindow inherits Window {
                                 flip => { root.keep-for(root.shorter); root.shorter = 0; }
                             }
                             if root.live && root.service-note != "": SettingRow { name: "Alefwall service"; note: root.service-note; }
+                            if root.live && root.has-tray: SettingRow { name: "Icon near the clock"; note: "Starts with Windows. Closing it doesn't stop the service"; ready: true; on: root.tray-on; flip => { root.show-tray(!root.tray-on); } }
                             if root.live && root.service-note == "": SettingRow {
                                 name: "Count data per app";
                                 note: root.can-count ? root.count-note : "Works once Alefwall is installed";

@@ -1,0 +1,30 @@
+#pragma code_page(65001)
+1 ICON "../app/ui/icon.ico"
+11 ICON "icons/dark.ico"
+12 ICON "icons/dark-away.ico"
+13 ICON "icons/light.ico"
+14 ICON "icons/light-away.ico"
+1 24 "tray.manifest"
+
+1 VERSIONINFO
+FILEVERSION 0,9,0,0
+PRODUCTVERSION 0,9,0,0
+FILETYPE 1
+{
+    BLOCK "StringFileInfo"
+    {
+        BLOCK "040904B0"
+        {
+            VALUE "FileDescription", "Alefwall tray icon"
+            VALUE "FileVersion", "0.9.0"
+            VALUE "InternalName", "alefwall-tray"
+            VALUE "OriginalFilename", "alefwall-tray.exe"
+            VALUE "ProductName", "Alefwall"
+            VALUE "ProductVersion", "0.9.0"
+        }
+    }
+    BLOCK "VarFileInfo"
+    {
+        VALUE "Translation", 0x0409, 1200
+    }
+}

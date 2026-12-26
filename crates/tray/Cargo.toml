@@ -1,0 +1,33 @@
+[package]
+name = "alefwall-tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Test builds only: a practice service, and nothing of the person's own settings.
+trial = ["alefwall-service/trial"]
+
+[dependencies]
+alefwall-core = { path = "../core" }
+alefwall-service = { path = "../service" }
+alefwall-watch = { path = "../watch" }
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+embed-resource = "3"

@@ -162,6 +162,7 @@ dependencies = [
  "alefwall-core",
  "alefwall-counter",
  "alefwall-service",
+ "alefwall-tray",
  "alefwall-watch",
  "embed-resource",
  "raw-window-handle",
@@ -201,6 +202,17 @@ version = "0.9.0"
 dependencies = [
  "alefwall-core",
  "alefwall-counter",
+ "alefwall-watch",
+ "embed-resource",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "alefwall-tray"
+version = "0.9.0"
+dependencies = [
+ "alefwall-core",
+ "alefwall-service",
  "alefwall-watch",
  "embed-resource",
  "windows 0.101.0",

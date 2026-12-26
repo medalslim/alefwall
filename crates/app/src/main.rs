@@ -421,6 +421,20 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     };
     window.on_count_words(words.clone());
     let health = move || service.as_ref().map_or(live::Health::None, live::Service::health);
+    #[cfg(feature = "trial")]
+    let health = trial::health(health);
+
+    // The icon near the clock comes with the service.
+    let tray = std::env::current_exe().ok().and_then(|exe| alefwall_tray::file(exe.parent()?));
+    window.set_has_tray(tray.is_some());
+    window.set_tray_on(tray.as_deref().is_some_and(alefwall_tray::start::is_on));
+    let window2 = window.as_weak();
+    window.on_show_tray(move |on| {
+        let (Some(window), Some(tray)) = (window2.upgrade(), &tray) else { return };
+        if on { alefwall_tray::show(tray); } else { alefwall_tray::close(tray); }
+        alefwall_tray::start::set(tray, on);
+        window.set_tray_on(alefwall_tray::start::is_on(tray));
+    });
 
     let weak = window.as_weak();
     let refresh = {
@@ -592,7 +606,7 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     window.on_keep_for(move |days| {
         let (Some(window), Some(kept)) = (window2.upgrade(), &keeper) else { return };
         locked(kept).set_keep(days as u32);
-        window.set_keep(days);
+        window.set_keep(locked(kept).keep() as i32);
         window.invoke_refresh();
     });
     let window2 = window.as_weak();

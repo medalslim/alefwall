@@ -32,6 +32,19 @@ def draw(size):
     return Image.merge("RGBA", (grey, grey, grey, alpha))
 
 
+def plain(size, shade, strength):
+    """Only the mark, for the taskbar, which has a colour of its own."""
+    big = size * 16
+    scale = big * 0.94 / 692
+    left, top = (big - 656 * scale) / 2, (big - 692 * scale) / 2
+    mark = Image.new("L", (big, big))
+    for shape in shapes(SMALL):
+        ImageDraw.Draw(mark).polygon([(left + (x - 185) * scale, top + (y - 166) * scale) for x, y in shape], fill=255)
+    alpha = mark.resize((size, size), Image.BOX).point(lambda v: round(v * strength))
+    grey = Image.new("L", (size, size), shade)
+    return Image.merge("RGBA", (grey, grey, grey, alpha))
+
+
 def ico(images):
     parts = []
     for image in images:
@@ -55,6 +68,10 @@ def ico(images):
 data = ico([draw(size) for size in SIZES])
 (root / "crates/app/ui/icon.ico").write_bytes(data)
 (root / "assets/icon.ico").write_bytes(data)
+for name, shade in ("dark", 255), ("light", 0):  # The taskbar's colour, and the mark's.
+    for end, strength in ("", 1), ("-away", 0.5):
+        images = [plain(size, shade, strength) for size in (16, 20, 24, 28, 32, 36, 40, 48, 64)]
+        (root / f"crates/tray/icons/{name}{end}.ico").write_bytes(ico(images))
 draw(32).save(root / "crates/app/ui/icon.png", optimize=True)
 view = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="185 166 656 692" fill="#fff"><path d="%s"/></svg>\n'
 (root / "crates/app/ui/mark.svg").write_text(view % NORMAL, newline="\n")

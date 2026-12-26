@@ -78,6 +78,18 @@ fn from() -> From {
     }
 }
 
+thread_local! {
+    static PRETEND: std::cell::Cell<crate::live::Health> = const { std::cell::Cell::new(crate::live::Health::None) };
+}
+
+/// How the service is, or what a picture asks for.
+pub fn health(real: impl Fn() -> crate::live::Health + Clone) -> impl Fn() -> crate::live::Health + Clone {
+    move || match PRETEND.get() {
+        crate::live::Health::None => real(),
+        other => other,
+    }
+}
+
 /// This PC, with the practice service from ALEFWALL_TRIAL_SERVICE (`folder|pipe`) if there is one.
 fn here() -> crate::live::Here {
     let service = env::var("ALEFWALL_TRIAL_SERVICE").ok().and_then(|text| {
@@ -318,10 +330,14 @@ const SCREENS: [Screen; 23] = [
     ("settings-service", |w| {
         w.set_shorter(0);
         w.set_count_sure(false);
-        w.set_service_note(crate::live::Health::Fine.words().into());
+        PRETEND.set(crate::live::Health::Fine);
+        w.set_has_tray(true);
+        w.set_tray_on(true);
+        w.invoke_refresh();
     }),
     ("conflict", |w| {
-        w.set_service_note("".into());
+        PRETEND.set(crate::live::Health::None);
+        w.set_has_tray(false);
         w.set_shorter(0);
         w.set_count_sure(false);
         w.set_view(0);

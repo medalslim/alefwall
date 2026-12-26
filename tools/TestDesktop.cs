@@ -93,6 +93,8 @@ public static class TestDesktop {
     var t = new Thread(() => { try { if (!SetThreadDesktop(mine)) throw new Exception("desktop"); r = work(); } catch (Exception e) { x = e; } }); t.Start(); t.Join();
     if (x != null) throw x; return r;
   }
+  // A thread that lives on the test desktop until the script ends.
+  public static void Stay(Action work) { var t = new Thread(() => { if (SetThreadDesktop(mine)) work(); }); t.IsBackground = true; t.Start(); }
   static int Colours(IntPtr h, string save) {
     using (var b = new Bitmap(1200, 700)) {
       using (var g = Graphics.FromImage(b)) { IntPtr dc = g.GetHdc(); PrintWindow(h, dc, 2); g.ReleaseHdc(dc); }
