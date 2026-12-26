@@ -64,9 +64,9 @@ fn launch(folder: PathBuf) -> Result<(), PlatformError> {
     };
     let (opening, unfinished) = Opening::begin(&folder);
     safety::log_faults(folder.clone());
-    let from = if demo { From::Sample } else { From::Here(live::history(&folder)) };
+    let from = if demo { From::Sample } else { From::Here(live::Here::open(&folder, live::Service::find(&folder))) };
     let history = match &from {
-        From::Here((history, _)) => Some(history.clone()),
+        From::Here(here) => Some(here.history.clone()),
         _ => None,
     };
     let (window, traffic, tip) = prepare(&folder, unfinished, from)?;
@@ -111,7 +111,7 @@ fn prepare(
 ) -> Result<(MainWindow, Shared, usize), PlatformError> {
     let (settings, damaged) = Settings::load(folder);
     let tip = tips::next(settings.tip, tips::mullvad_installed());
-    let lost = matches!(&from, From::Here((_, true)));
+    let lost = matches!(&from, From::Here(here) if here.damaged);
     let (window, traffic) = open(!unfinished, tip, from, Some(folder))?;
     window.set_tips(settings.tips);
     window.set_range(settings.range);
@@ -154,9 +154,9 @@ fn in_view(window: &MainWindow, traffic: &Traffic) -> Range<usize> {
 
 /// Where the numbers come from.
 enum From {
-    /// This PC. The history, and whether a damaged one was set aside.
+    /// This PC.
     #[cfg_attr(feature = "trial", allow(dead_code))]
-    Here((live::History, bool)),
+    Here(live::Here),
     Sample,
     #[cfg(feature = "trial")]
     Pretend(Vpn, bool),
@@ -363,17 +363,23 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     let folded = Rc::new(RefCell::new(kept.folded));
     let mut state = State { moved: kept.moved, hidden: kept.hidden, ..State::default() };
     let mut history = None;
+    let mut service = None;
     let counting = live::Counting::default();
     window.set_can_count(live::can_start());
     let (first, feed) = match from {
-        From::Here((kept, _)) => {
-            history = Some(kept.clone());
-            window.set_keep(locked(&kept).keep() as i32);
+        From::Here(here) => {
+            (history, service) = (Some(here.history.clone()), here.service.clone());
+            window.set_keep(locked(&here.history).keep() as i32);
             let counting = counting.clone();
             let first = Arc::new(World { live: Some(book::Live::default()), ..World::default() });
             // Made on its own thread, so that the window never waits for Windows.
-            let mut source = None;
-            let look = move || source.get_or_insert_with(|| live::source(kept.clone(), counting.clone()))();
+            let (mut source, mut here) = (None, Some(here));
+            let look = move || {
+                if let Some(here) = here.take() {
+                    source = Some(live::source(here, counting.clone()));
+                }
+                source.as_mut().expect("made just now")()
+            };
             (first.clone(), Feed::start(first, live::pause, look))
         }
         From::Sample => {
@@ -414,6 +420,7 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
         }
     };
     window.on_count_words(words.clone());
+    let health = move || service.as_ref().map_or(live::Health::None, live::Service::health);
 
     let weak = window.as_weak();
     let refresh = {
@@ -424,6 +431,7 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
             let Some(window) = weak.upgrade() else { return };
             let state = choices.borrow().now.clone();
             words();
+            window.set_service_note(health().words().into());
             window.set_tip(if window.get_tips() { tips::text(tip) } else { "" }.into());
             #[cfg(feature = "trial")]
             let conflicts = trial::conflicts(&conflicts);
@@ -436,7 +444,7 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
                 });
             }
             match traffic.borrow().health() {
-                Health::Fine => window.set_trouble("".into()),
+                Health::Fine => window.set_trouble(health().trouble().into()),
                 Health::Shaky => window.set_trouble("Something went wrong for a moment. Alefwall carried on.".into()),
                 Health::Stopped => {
                     // Nobody reads its numbers any more.

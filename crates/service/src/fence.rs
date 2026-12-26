@@ -1,8 +1,7 @@
 //! The folders that hold the histories, and who may do what in them.
 
-use std::{ffi::c_void, fs, io, path::{Path, PathBuf}};
+use std::{fs, io, path::Path};
 
-use alefwall_core::DATA_FOLDER;
 use alefwall_service::who::only_these_change;
 use windows::{
     Win32::{
@@ -12,8 +11,6 @@ use windows::{
             PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
         },
         Storage::FileSystem::CreateDirectoryW,
-        System::Com::CoTaskMemFree,
-        UI::Shell::{FOLDERID_ProgramData, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
     },
     core::HSTRING,
 };
@@ -55,17 +52,6 @@ fn make(folder: &Path, rights: &str) -> io::Result<()> {
     // SAFETY: the description stays until after the call.
     unsafe { CreateDirectoryW(&HSTRING::from(folder), Some(&described.attributes())) }?;
     Ok(())
-}
-
-/// The folder for all of it. Only the installing part makes it, as an administrator.
-pub fn root() -> Option<PathBuf> {
-    // SAFETY: Windows makes the text, and it is given back below.
-    unsafe {
-        let text = SHGetKnownFolderPath(&FOLDERID_ProgramData, KF_FLAG_DEFAULT, None).ok()?;
-        let path = text.to_string().ok();
-        CoTaskMemFree(Some(text.0.cast::<c_void>()));
-        path.map(|path| Path::new(&path).join(DATA_FOLDER))
-    }
 }
 
 /// Everybody may add folders to ProgramData, so one with our name could be somebody else's. It

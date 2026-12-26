@@ -502,6 +502,33 @@ impl Diary {
         years::bytes(&self.pages)
     }
 
+    /// Whether everything in another history is here too. Days that are too old to be kept
+    /// may be missing.
+    pub fn holds(&self, other: &Self) -> bool {
+        let oldest = other.open.keys().next_back().map_or(0, |last| last.saturating_sub(self.keep() - 1));
+        let days = |page: &Page| -> BTreeMap<u32, Day> { years::days(&page.old).chain(page.days.iter().map(|(&day, &one)| (day, one))).collect() };
+        other.pages.iter().all(|(key, old)| {
+            let Some(page) = self.pages.get(key) else { return day(old.last) < oldest };
+            let here = days(page);
+            days(old).iter().filter(|(day, _)| **day >= oldest).all(|(day, one)| here.get(day).is_some_and(|now| now.larger(*one) == *now))
+                && page.last >= old.last
+        })
+    }
+
+    /// The same as `load`, but it changes nothing on the disk, not even for a damaged file.
+    pub fn load_only(file: &Path) -> Self {
+        let read = |file: &Path, most: usize| fs::metadata(file).ok().filter(|about| about.len() <= most as u64).and_then(|_| fs::read(file).ok());
+        let text = |file: &Path, most: usize| String::from_utf8(read(file, most)?).ok().and_then(|text| Self::parse(&text));
+        let mut diary = text(file, 2 * MOST_BYTES).unwrap_or_default();
+        if let Some(days) = read(&file.with_extension("days"), 2 * years::MOST_BYTES) {
+            years::unpack(&mut diary.pages, &days);
+        }
+        if let Some(recent) = text(&file.with_extension("recent"), MOST_RECENT_BYTES) {
+            diary.add(recent);
+        }
+        diary
+    }
+
     /// What was kept, or an empty one and whether a damaged file was set aside.
     pub fn load(file: &Path) -> (Self, bool) {
         let (mut diary, damaged) = Self::load_file(file);

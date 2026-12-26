@@ -38,6 +38,7 @@ fn the_code_has_nothing_to_block_with() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut all = fs::read_to_string(root.join("Cargo.toml")).unwrap();
     code(&root.join("src"), &mut all);
+    code(&root.join("../watch/src"), &mut all);
     for word in NEVER.iter().chain(&["wfp", "WindowsFilteringPlatform", "Fwpm"]) {
         assert!(!all.contains(word), "{word}");
     }

@@ -161,6 +161,7 @@ version = "0.9.0"
 dependencies = [
  "alefwall-core",
  "alefwall-counter",
+ "alefwall-service",
  "alefwall-watch",
  "embed-resource",
  "raw-window-handle",

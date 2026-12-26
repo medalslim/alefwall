@@ -4,6 +4,7 @@
 mod data;
 mod files;
 mod mullvad;
+mod service;
 #[cfg(any(test, feature = "trial"))]
 pub mod storm;
 
@@ -36,6 +37,8 @@ use windows::{
 
 pub use data::{Counting, can_start};
 use data::Counted;
+pub use service::{Health, Service};
+use service::Talk;
 pub use alefwall_watch::{apps::hands_off, kept::{History, Kept, history}, net::program};
 pub use files::{READ_FILES, read_for_window};
 use files::{About, Files};
@@ -546,9 +549,28 @@ fn speed(before: &Cards, now: &Cards, seconds: f64) -> String {
     format!("{} down, {} up", rate(before.down, now.down), rate(before.up, now.up))
 }
 
+/// Where this PC's numbers come from: the history, whether a damaged one was set aside, and
+/// the service if there is one.
+pub struct Here {
+    pub history: History,
+    pub damaged: bool,
+    pub service: Option<Service>,
+}
+
+impl Here {
+    pub fn open(folder: &Path, service: Option<Service>) -> Self {
+        let (history, damaged) = history(folder);
+        if let Some(service) = &service {
+            service.show(&mut locked(&history));
+        }
+        Self { history, damaged, service }
+    }
+}
+
 /// Looks again each time it is asked, on the data thread.
-pub fn source(history: History, counting: Counting) -> impl FnMut() -> Arc<World> + Send + 'static {
-    let start = Instant::now();
+pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Send + 'static {
+    let (start, history) = (Instant::now(), here.history);
+    let mut talk = here.service.map(Talk::new);
     let (paths, files) = (Paths::new(), Files::new());
     let mullvad = Mullvad::new(|| WATCHED.load(Ordering::Relaxed));
     let (mut book, mut news) = (Book::default(), News::default());
@@ -562,13 +584,23 @@ pub fn source(history: History, counting: Counting) -> impl FnMut() -> Arc<World
         look.links = net::links().unwrap_or_default();
         look.udp = net::udp().unwrap_or_default();
         look.opened = news.since(&look.links);
-        look.counted = counting.take();
+        let mut ended = HashMap::new();
+        if let Some(talk) = &mut talk {
+            if let Some((counted, opened, paths)) = talk.news(&history) {
+                if counted.on {
+                    look.opened = opened;
+                }
+                (look.counted, ended) = (counted, paths);
+            }
+        } else {
+            look.counted = counting.take();
+        }
         // The look before failed, and the bytes it had were lost with it.
         look.counted.missed |= std::mem::replace(&mut unfinished, true);
         let pids: HashSet<_> = look.links.iter().map(|l| l.pid).chain(look.udp.iter().copied()).chain(look.counted.amounts.keys().copied()).collect();
         // Asked anew each time, because Windows uses process numbers again.
         // One that has just ended is still known from the look before.
-        look.paths = pids.into_iter().filter_map(|pid| Some((pid, paths.of(pid).or_else(|| before.remove(&pid))?))).collect();
+        look.paths = pids.into_iter().filter_map(|pid| Some((pid, paths.of(pid).or_else(|| before.remove(&pid)).or_else(|| ended.remove(&pid))?))).collect();
         before.clone_from(&look.paths);
         if let Some(now) = net::cards(&look.status.tunnel) {
             if let Some((before, then)) = &cards {
@@ -923,7 +955,7 @@ mod tests {
     #[test]
     fn looks_at_this_pc_quickly() {
         let folder = std::env::temp_dir().join(format!("alefwall-live-{}", std::process::id()));
-        let mut look = source(history(&folder).0, Counting::default());
+        let mut look = source(Here::open(&folder, None), Counting::default());
         look();
         let start = Instant::now();
         let world = look();

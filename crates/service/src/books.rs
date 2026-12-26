@@ -13,6 +13,7 @@ use alefwall_core::{
     counting::Amount,
     diary::Diary,
 };
+use alefwall_service::home;
 use alefwall_service::wire::{LONGEST_ANSWER, MOST, MOST_BROUGHT, News, Program, Question, Status, room, sendable};
 use alefwall_watch::{
     apps::{LOST, SERVICES, WINDOWS_ITSELF, is_mullvad, key},
@@ -52,7 +53,8 @@ pub struct Seen {
 
 struct Person {
     kept: Kept,
-    folder: PathBuf,
+    /// A file that says so, once `brought` is true.
+    marker: PathBuf,
     saved: u64,
     saved_recent: u64,
     saves: bool,
@@ -94,11 +96,12 @@ pub fn is_person(sid: &str) -> bool {
 }
 
 impl Person {
-    fn load(folder: PathBuf, time: u64) -> Self {
-        let file = folder.join("history.txt");
+    fn load(root: &Path, sid: &str, time: u64) -> Self {
+        let file = home::history(root, sid);
         let (diary, _) = Diary::load(&file);
-        let brought = folder.join("brought").exists();
-        Self { kept: Kept::new(diary, file, local_minute()), folder, saved: time, saved_recent: time, saves: true, brought, pieces: Default::default() }
+        let marker = home::brought(&file);
+        let brought = marker.exists();
+        Self { kept: Kept::new(diary, file, local_minute()), marker, saved: time, saved_recent: time, saves: true, brought, pieces: Default::default() }
     }
 
     fn save(&mut self, time: u64) {
@@ -134,14 +137,14 @@ impl Person {
         diary.join(self.kept.diary.clone());
         self.kept.replace(diary);
         self.save(time);
-        self.brought = self.saves && fs::write(self.folder.join("brought"), "").is_ok();
+        self.brought = self.saves && fs::write(&self.marker, "").is_ok();
         self.brought
     }
 
     fn delete(&mut self) -> bool {
         self.pieces = Default::default();
         // What was deleted here must not come back from the older files.
-        self.brought = fs::write(self.folder.join("brought"), "").is_ok();
+        self.brought = fs::write(&self.marker, "").is_ok();
         self.kept.delete()
     }
 }
@@ -178,7 +181,8 @@ impl Books {
         for sid in here.into_iter().filter(|sid| is_person(sid)) {
             let folder = self.folder(&sid);
             if !self.people.contains_key(&sid) && self.people.len() < MOST_PEOPLE && folder.is_dir() {
-                self.people.insert(sid, Person::load(folder, self.time));
+                let person = Person::load(&self.root, &sid, self.time);
+                self.people.insert(sid, person);
             }
         }
     }
@@ -210,7 +214,7 @@ impl Books {
             let folder = self.folder(sid);
             (self.people.len() < MOST_PEOPLE).then_some(())?;
             (self.fence)(&folder, sid).ok()?;
-            self.people.insert(sid.into(), Person::load(folder, self.time));
+            self.people.insert(sid.into(), Person::load(&self.root, sid, self.time));
         }
         self.signed_in.insert(session, sid.into());
         self.next += 1;

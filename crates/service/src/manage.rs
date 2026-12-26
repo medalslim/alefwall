@@ -4,7 +4,7 @@
 use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
 
 use alefwall_core::SERVICE_NAME;
-use alefwall_service::{SERVICE_FILE, who::Team};
+use alefwall_service::{SERVICE_FILE, home, who::Team};
 use windows::{
     Win32::{
         Foundation::{ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE},
@@ -50,7 +50,7 @@ fn command() -> Option<(PathBuf, String)> {
 pub fn install() -> u8 {
     let Some(team) = Team::here() else { return ended::NOT_PROTECTED };
     let Some((_, command)) = command().filter(|_| team.is_whole(SERVICE_FILE)) else { return ended::NOT_PROTECTED };
-    if fence::root().is_none_or(|root| fence::make_root(&root).is_err()) {
+    if home::root().is_none_or(|root| fence::make_root(&root).is_err()) {
         return ended::NOT_ALLOWED;
     }
     match add(&command) {
@@ -127,7 +127,7 @@ pub fn remove(history: bool) -> u8 {
     }
     #[cfg(not(feature = "trial"))]
     alefwall_counter::session::end_leftover(alefwall_counter::leftover::WATCHER);
-    let Some(root) = fence::root().filter(|root| history && root.exists()) else { return ended::WELL };
+    let Some(root) = home::root().filter(|root| history && root.exists()) else { return ended::WELL };
     // Never through a link, and nothing that others put there.
     if fence::is_ours(&root) && std::fs::remove_dir_all(root).is_ok() { ended::WELL } else { ended::NOT_REMOVED }
 }

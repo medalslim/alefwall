@@ -69,13 +69,22 @@ pub fn run() -> Result<(), PlatformError> {
 /// words (`pretend`), or for this PC (`here`).
 fn from() -> From {
     match env::var("ALEFWALL_TRIAL_LIVE").as_deref() {
-        Ok("here") => From::Here(crate::live::history(&folder())),
+        Ok("here") => From::Here(here()),
         Ok("off") => From::Pretend(crate::book::Vpn::Off, false),
         Ok("storm") => From::Storm(number("ALEFWALL_TRIAL_APPS").unwrap_or(500)),
         Ok("counting") => From::Pretend(crate::book::Vpn::On, true),
         Ok(_) => From::Pretend(crate::book::Vpn::On, false),
         Err(_) => From::Sample,
     }
+}
+
+/// This PC, with the practice service from ALEFWALL_TRIAL_SERVICE (`folder|pipe`) if there is one.
+fn here() -> crate::live::Here {
+    let service = env::var("ALEFWALL_TRIAL_SERVICE").ok().and_then(|text| {
+        let (folder, pipe) = text.split_once('|')?;
+        Some(crate::live::Service::practice(folder.into(), format!(r"\\.\pipe\{pipe}"), &self::folder()))
+    });
+    crate::live::Here::open(&folder(), service)
 }
 
 /// Looks at this PC like the real window does, and writes down counts only: no names of
@@ -85,14 +94,16 @@ fn look() -> Result<(), PlatformError> {
     use crate::book::{Filter, State};
     use alefwall_core::verified::Signature;
     let start = std::time::Instant::now();
-    let (history, _) = crate::live::history(&folder());
-    let mut source = crate::live::source(history.clone(), Default::default());
+    let here = here();
+    let (history, service) = (here.history.clone(), here.service.clone());
+    let mut source = crate::live::source(here, Default::default());
     let (mut times, mut log) = (Vec::new(), format!("ready after {} ms\n", start.elapsed().as_millis()));
-    for turn in 0..25 {
+    let looks = number("ALEFWALL_TRIAL_LOOKS").unwrap_or(25);
+    for turn in 0..looks {
         let start = std::time::Instant::now();
         let world = source();
         times.push(start.elapsed().as_micros());
-        if [0, 2, 24].contains(&turn) {
+        if [0, 2, looks - 1].contains(&turn) {
             let shown = world.shown("", Filter::All, false, &State::default(), 0);
             let count = |f: &dyn Fn(&crate::book::App) -> bool| shown.iter().filter(|&&i| f(&world.apps[i])).count();
             let live = world.live.as_ref().expect("live");
@@ -111,9 +122,19 @@ fn look() -> Result<(), PlatformError> {
         }
         std::thread::sleep(Duration::from_secs(1));
     }
+    if let Some(service) = service {
+        // With a practice service: how it went, and that a click reaches it.
+        let page = |key: &str| history.lock().unwrap().diary.page(key).is_some();
+        log += &format!("service: {}\nold app here {}, service itself here {}\n", service.health().words(), page("old app"), history.lock().unwrap().diary.apps().any(|(key, _)| key.ends_with("alefwall-service.exe")));
+        history.lock().unwrap().set_keep(number("ALEFWALL_TRIAL_DAYS").unwrap_or(92));
+        log += &format!("keeps {} days\n", history.lock().unwrap().keep());
+    }
     history.lock().unwrap().save();
     times.sort();
-    log += &format!("microseconds for a look: typical {}, worst {}\n", times[12], times[24]);
+    log += &format!("microseconds for a look: typical {}, worst {}\n", times[looks / 2], times[looks - 1]);
+    if number::<u8>("ALEFWALL_TRIAL_KEEP").is_some() {
+        return fs::write(folder().join("look.txt"), log).map_err(|error| PlatformError::Other(error.to_string()));
+    }
     let kept = fs::metadata(folder().join("history.txt")).map_or(0, |m| m.len());
     let gone = history.lock().unwrap().delete() && !folder().join("history.txt").exists();
     log += &format!("history {kept} bytes; deleted {gone}\n");
@@ -252,7 +273,7 @@ fn folder() -> PathBuf {
 #[cfg(feature = "software")]
 type Screen = (&'static str, fn(&MainWindow));
 #[cfg(feature = "software")]
-const SCREENS: [Screen; 22] = [
+const SCREENS: [Screen; 23] = [
     ("activity", |w| {
         w.set_tech(false);
         w.set_range(0);
@@ -294,7 +315,13 @@ const SCREENS: [Screen; 22] = [
         w.set_shorter(8);
         w.set_count_sure(true);
     }),
+    ("settings-service", |w| {
+        w.set_shorter(0);
+        w.set_count_sure(false);
+        w.set_service_note(crate::live::Health::Fine.words().into());
+    }),
     ("conflict", |w| {
+        w.set_service_note("".into());
         w.set_shorter(0);
         w.set_count_sure(false);
         w.set_view(0);

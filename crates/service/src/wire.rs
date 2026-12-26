@@ -13,7 +13,7 @@ const LONGEST_KEY: usize = 4 * 1024;
 const LONGEST_PATH: usize = 4 * 1024;
 /// Pieces of a history that is brought over, and the most of all of them together.
 pub const PIECE: usize = 60 * 1024;
-pub const MOST_BROUGHT: usize = 2 * 1024 * 1024;
+pub const MOST_BROUGHT: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Question {

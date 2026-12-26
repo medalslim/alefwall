@@ -3,7 +3,7 @@
 use std::{ffi::c_void, sync::atomic::{AtomicIsize, Ordering}};
 
 use alefwall_core::SERVICE_NAME;
-use alefwall_service::who::Team;
+use alefwall_service::{home, who::Team};
 use windows::{
     Win32::{
         Foundation::{ERROR_CALL_NOT_IMPLEMENTED, NO_ERROR},
@@ -59,7 +59,7 @@ unsafe extern "system" fn main(_count: u32, _args: *mut PWSTR) {
     STATUS.store(status.0 as isize, Ordering::Relaxed);
     tell(SERVICE_START_PENDING, 0);
     // The folder has to be the one that was made for us. The service never makes it itself.
-    let root = fence::root().filter(|root| fence::is_ours(root));
+    let root = home::root().filter(|root| fence::is_ours(root));
     let (Some(team), Some(root)) = (Team::here(), root) else {
         return tell(SERVICE_STOPPED, 3);
     };
