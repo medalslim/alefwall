@@ -136,6 +136,11 @@ impl Amount {
         let side = if down { &mut self.down } else { &mut self.up };
         *side = side.saturating_add(bytes);
     }
+
+    pub fn join(&mut self, other: Self) {
+        self.down = self.down.saturating_add(other.down);
+        self.up = self.up.saturating_add(other.up);
+    }
 }
 
 /// Totals since they were last taken.

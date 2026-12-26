@@ -1,6 +1,6 @@
 # Data sources
 
-Neither source endorses Alefwall, and neither is asked anything while it runs.
+None of these sources endorses Alefwall, and none is asked anything while it runs.
 
 ## Companies: IPtoASN
 
@@ -20,6 +20,15 @@ not where a server is. Networks change hands, so make it anew for each release.
 
 The port names in `crates/core/src/ports.rs` are our own words, checked against IANA's list
 of 24 December 2026 ([CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)). None of its text is copied.
+
+Two uses are not in that list:
+
+- UDP 8700 to 8708 and 8800, "Dante audio control": Audinate, who make Dante, on
+  https://audinate.com/faq/which-network-ports-does-dante-use
+- TCP 4710, "often used by Universal Audio mixer": the documentation of open-apollo, a project that isn't
+  by Universal Audio, on https://open-apollo-docs.pages.dev/docs/protocol-reference
+
+A known port never proves who a program is, and never removes a warning about it.
 
 ## Libraries
 

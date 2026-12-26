@@ -91,9 +91,9 @@ pub fn other_amounts(world: &crate::book::World, turn: u32) -> crate::book::Worl
         (*down, *up) = (*down * part(0), *up * part(29));
         let (down, up) = (*down / 1000.0, *up / 1000.0);
         app.power = [down, up].map(crate::sample::power);
-        app.both[0] = Some([down, up].map(|amount| crate::sample::some(amount, 0)));
+        app.both = Some([down, up].map(|amount| crate::sample::some(amount, 0)));
         if down + up > 0.0 {
-            app.amount[0] = crate::sample::amount(down + up, 0);
+            app.amount = crate::sample::amount(down + up, 0);
         }
     }
     world
@@ -124,7 +124,7 @@ fn here() -> crate::live::Here {
 /// apps, no addresses.
 #[cfg(feature = "software")]
 fn look() -> Result<(), PlatformError> {
-    use crate::book::{Filter, State};
+    use crate::book::State;
     use alefwall_core::verified::Signature;
     let start = std::time::Instant::now();
     let here = here();
@@ -137,7 +137,7 @@ fn look() -> Result<(), PlatformError> {
         let world = source();
         times.push(start.elapsed().as_micros());
         if [0, 2, looks - 1].contains(&turn) {
-            let shown = world.shown("", Filter::All, false, &State::default(), 0);
+            let shown: Vec<_> = world.order.iter().copied().filter(|&app| world.apps[app].shown).collect();
             let count = |f: &dyn Fn(&crate::book::App) -> bool| shown.iter().filter(|&&i| f(&world.apps[i])).count();
             let live = world.live.as_ref().expect("live");
             log += &format!(
@@ -173,6 +173,19 @@ fn look() -> Result<(), PlatformError> {
     log += &format!("history {kept} bytes; deleted {gone}\n");
     fs::write(folder().join("look.txt"), log).unwrap();
     Ok(())
+}
+
+thread_local! {
+    static LISTED: RefCell<Vec<crate::Item>> = RefCell::default();
+}
+
+/// Everything in the list, also what is out of view.
+pub fn listed(items: &[crate::Item]) {
+    LISTED.set(items.to_vec());
+}
+
+fn items() -> Vec<crate::Item> {
+    LISTED.with_borrow(Clone::clone)
 }
 
 thread_local! {
@@ -362,30 +375,45 @@ fn folder() -> PathBuf {
 #[cfg(feature = "software")]
 type Screen = (&'static str, fn(&MainWindow));
 #[cfg(feature = "software")]
-const SCREENS: [Screen; 33] = [
+const SCREENS: [Screen; 36] = [
     ("activity", |w| {
         w.set_tech(false);
-        w.set_range(0);
+        w.set_order(0);
+        w.set_bars_kind(0);
+        w.set_quiet_shown(false);
+        w.invoke_choose_bar(-1);
     }),
-    ("week", |w| w.set_range(2)),
-    ("month", |w| w.set_range(3)),
-    ("year", |w| w.set_range(4)),
-    ("today", |w| w.set_range(1)),
+    ("hour", |w| w.invoke_choose_bar(19)),
+    ("day", |w| w.invoke_choose_bar(24)),
+    ("week", |w| {
+        w.invoke_choose_bar(-1);
+        w.set_bars_kind(1);
+    }),
+    ("month", |w| w.set_bars_kind(2)),
+    ("year", |w| w.set_bars_kind(3)),
+    ("name", |w| {
+        w.set_bars_kind(0);
+        w.set_order(1);
+        w.set_quiet_shown(true);
+    }),
+    ("groups", |w| w.set_order(2)),
     ("details", |w| {
-        w.set_range(0);
+        w.set_order(0);
         w.set_open(1);
     }),
     ("technical", |w| w.set_tech(true)),
     ("group", |w| {
         w.set_tech(false);
-        // In the made-up real window, the app that sends more than usual.
-        let unusual = w.get_items().iter().find(|item| item.app.unusual != "");
-        w.set_open(unusual.map_or(1, |item| item.app.id));
+        // The app that is worth a look.
+        let note = items().into_iter().find(|item| item.kind == 4);
+        w.set_open(note.map_or(1, |item| item.app.id));
         w.set_moving_app(true);
     }),
     ("tool", |w| {
         w.set_moving_app(false);
-        let tool = w.get_items().iter().find(|item| item.app.tool_title != "");
+        let all = items();
+        let noted = |id| all.iter().any(|item| item.kind == 4 && item.app.id == id);
+        let tool = all.iter().find(|item| item.app.warning != "" && !noted(item.app.id));
         w.set_open(tool.map_or(1, |item| item.app.id));
     }),
     ("verified", |w| {
@@ -446,10 +474,7 @@ const SCREENS: [Screen; 33] = [
         w.invoke_undo();
         w.invoke_flip(0);
     }),
-    ("blocked-details", |w| {
-        w.set_range(1);
-        w.set_open(0);
-    }),
+    ("blocked-details", |w| w.set_open(0)),
     ("blocked-details-end", |w| {
         let size = w.window().size().to_logical(w.window().scale_factor());
         let position = slint::LogicalPosition::new(size.width - 100.0, 300.0);
@@ -459,7 +484,6 @@ const SCREENS: [Screen; 33] = [
     }),
     ("list", |w| {
         w.set_open(-1);
-        w.set_range(0);
         w.set_toast("".into());
         w.invoke_show_list(true);
     }),
@@ -473,7 +497,7 @@ const SCREENS: [Screen; 33] = [
         w.set_link_open(-1);
         w.set_view(1);
     }),
-    ("ports-details", |w| w.invoke_choose_port(1)),
+    ("ports-details", |w| w.invoke_choose_port(1, 1)),
     ("search-question", |w| {
         w.invoke_close_port();
         w.set_view(0);
@@ -486,7 +510,7 @@ const SCREENS: [Screen; 33] = [
         w.invoke_close_question();
         w.set_open(-1);
         w.invoke_refresh();
-        right_click(w, 380.0, 245.0);
+        right_click(w, 380.0, 525.0);
     }),
     ("long-name", |w| {
         w.invoke_close_question();
@@ -494,7 +518,7 @@ const SCREENS: [Screen; 33] = [
         let at = items.iter().position(|item| item.app.name == "Steam").expect("Steam");
         let mut item = items.row_data(at).unwrap();
         item.app.name = "a_control_and_monitoring_service_with_a_long_name".into();
-        let y = 222.0 + item.y;
+        let y = 167.0 + item.y;
         items.set_row_data(at, item);
         let _ = w.window().take_snapshot();
         let position = slint::LogicalPosition::new(330.0, y);
@@ -561,7 +585,6 @@ fn shoot(
         window.invoke_undo();
         window.invoke_show_list(false);
         window.set_open(-1);
-        window.set_range(0);
         window.invoke_refresh();
         window.global::<crate::Theme>().set_motion(true);
         moves(window, traffic, scale, 0);
@@ -692,7 +715,7 @@ fn keys() -> Result<(), PlatformError> {
         let enter = || press(Key::Return.into());
         let mut log = String::new();
         // Order: Activity, Ports, Settings, Save report, Apps, List, search, All, Blocked, Hidden, Hide verified,
-        // Now, Today, This week, first heading, first app, its switch, and so on.
+        // Busiest first, Name, Groups, four times, their sum, the chart, a note's two, first app.
         tab();
         tab();
         enter();
@@ -715,12 +738,27 @@ fn keys() -> Result<(), PlatformError> {
         tab();
         tab();
         press(" ".into());
-        log += &format!("Space on Today: range {} (want 1)\n", window.get_range());
-        // Past the three longer times.
-        (0..3).for_each(|_| tab());
-        // Now on the first heading. Folding keeps the keyboard there.
+        log += &format!("Space on Name: order {} (want 1)\n", window.get_order());
         tab();
-        let items = || window.get_items().row_count();
+        press(" ".into());
+        log += &format!("Space on Groups: order {} (want 2)\n", window.get_order());
+        tab();
+        tab();
+        press(" ".into());
+        log += &format!("Space on Week: {} bars (want 7)\n", window.get_bars().row_count());
+        // Past the two longer times and the sum, on the chart.
+        (0..4).for_each(|_| tab());
+        press(Key::LeftArrow.into());
+        press(Key::LeftArrow.into());
+        press(Key::Return.into());
+        log += &format!("Left twice, Enter: bar {}, '{}' (want 4 and a day)\n", window.get_bar_chosen(), window.get_headline());
+        press(Key::Return.into());
+        log += &format!("Enter again: bar {} (want -1)\n", window.get_bar_chosen());
+        // On to the first heading, past the note. Folding keeps the keyboard there.
+        press(Key::DownArrow.into());
+        window.window().take_snapshot().expect("list");
+        slint::platform::update_timers_and_animations();
+        let items = || items().len();
         let before = items();
         press(" ".into());
         let folded = items();
@@ -754,7 +792,7 @@ fn keys() -> Result<(), PlatformError> {
             log += "(want (4, false, true) twice, (-1, true, true), (-1, false, false))\n";
             // The question about the VPN: Escape and Enter both keep it on.
             window.set_open(-1);
-            let mullvad = window.get_items().iter().find(|item| item.app.name == crate::sample::MULLVAD).expect("Mullvad").app.id;
+            let mullvad = self::items().into_iter().find(|item| item.app.name == crate::sample::MULLVAD).expect("Mullvad").app.id;
             for (name, key) in [("Escape", Key::Escape), ("Enter", Key::Return)] {
                 window.invoke_flip(mullvad);
                 let asked = window.global::<crate::Theme>().get_asking();
@@ -875,14 +913,17 @@ fn doors() -> Result<(), PlatformError> {
             draw();
         };
         draw();
-        let folded = window.get_ports_count();
-        let many = window.get_port_rows().iter().find(|row| row.many).expect("an app with many ports").index;
+        window.set_ports_scrolled(0.0);
+        draw();
+        let folded = window.get_ports_height();
+        let many = window.get_port_rows().iter().find(|row| row.index >= 0 && row.numbers.iter().any(|cell| cell.kind == 2)).map(|row| (row.index, row.height)).expect("an app with many ports");
+        let pick = |window: &MainWindow| window.get_port_rows().iter().find(|row| row.index == many.0).and_then(|row| row.numbers.iter().find(|cell| cell.kind == 2).map(|cell| cell.pick)).expect("more or fewer");
         let start = std::time::Instant::now();
-        window.invoke_choose_port(many);
+        window.invoke_choose_port(many.0, pick(&window));
         let took = start.elapsed();
         draw();
         let count = window.get_ports_count();
-        let mut log = format!("{folded} rows, {count} unfolded\n");
+        let mut log = format!("{count} rows; {folded} high, {} unfolded\n", window.get_ports_height());
         let mut seen = std::collections::BTreeSet::new();
         let mut top = 0.0;
         while top <= window.get_ports_height() {
@@ -892,14 +933,41 @@ fn doors() -> Result<(), PlatformError> {
             top += 200.0;
         }
         log += &format!("rows seen while scrolling: {} of {count}\n", seen.len());
-        window.invoke_choose_port(many);
         window.set_ports_scrolled(0.0);
         draw();
-        log += &format!("folded again: {}\n", window.get_ports_count() == folded);
+        window.invoke_choose_port(many.0, pick(&window));
+        draw();
+        log += &format!("folded again: {}\n", window.get_ports_height() == folded);
+        // A name that is cut off shows in full while someone points at its row.
+        let rows = window.get_port_rows();
+        let (at, mut row) = rows.iter().enumerate().find(|(_, row)| row.kind == 1 && row.index >= 0).expect("an app");
+        let size = window.window().size().to_logical(window.window().scale_factor());
+        let name = "a_control_and_monitoring_service_with_a_very_long_name_that_never_fits_into_any_row_of_this_page_not_even_in_a_wide_window_like_this_one".to_string();
+        row.name = name.clone().into();
+        rows.set_row_data(at, row);
+        draw();
+        let mut found = Vec::new();
+        for y in (100..size.height as i32).step_by(20) {
+            let position = slint::LogicalPosition::new(size.width * 0.3, y as f32);
+            window.window().dispatch_event(WindowEvent::PointerMoved { position });
+            draw();
+            found.push(window.global::<crate::Hover>().get_text() == name.as_str());
+        }
+        log += &format!("full name: shown {}, gone afterwards {}\n", found.contains(&true), window.global::<crate::Hover>().get_text() == "");
+        window.window().dispatch_event(WindowEvent::PointerExited);
         // Tab: three pages, Save report, and the first app.
         (0..5).for_each(|_| press(Key::Tab));
         press(Key::Return);
-        log += &format!("Enter: details {}, {} facts\n", window.get_port_open(), window.get_port_facts().row_count());
+        log += &format!("Enter: details {}, '{}', {} facts\n", window.get_port_open(), window.get_port_title(), window.get_port_facts().row_count());
+        press(Key::RightArrow);
+        press(Key::Return);
+        log += &format!("Right, Enter: '{}'\n", window.get_port_title());
+        if window.get_port_warns() {
+            window.invoke_know_port(true);
+            let quiet = !window.get_port_warns() && window.get_port_known();
+            window.invoke_know_port(false);
+            log += &format!("I know this app: quiet {quiet}, and back {}\n", window.get_port_warns());
+        }
         window.invoke_copy_port();
         log += &format!("copied {} facts\n", COPIED.take().lines().count());
         window.invoke_show_app_of_port();
@@ -1033,7 +1101,7 @@ fn next(cycle: usize, count: usize, log: Rc<RefCell<String>>) {
         |w| w.window().set_size(PhysicalSize::new(760, 560)),
         |w| w.set_open(1),
         |w| w.window().set_size(PhysicalSize::new(1600, 1000)),
-        |w| w.set_range(2),
+        |w| w.set_bars_kind(2),
         |w| w.set_hide_verified(true),
         |w| w.set_view(1),
         |w| w.set_view(2),

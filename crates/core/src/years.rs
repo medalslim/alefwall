@@ -60,9 +60,14 @@ pub(crate) fn sum(bytes: &[u8]) -> u64 {
 }
 
 pub fn bytes(pages: &BTreeMap<String, Page>) -> Vec<u8> {
+    write(pages.iter().filter(|(_, page)| !page.old.is_empty()).map(|(key, page)| (key.as_str(), page.old.as_slice())))
+}
+
+/// Keys and what was packed for them, as a file.
+pub(crate) fn write<'a>(all: impl Iterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> {
     let mut out = MARK.to_vec();
-    for (key, page) in pages.iter().filter(|(_, page)| !page.old.is_empty()) {
-        for part in [key.as_bytes(), &page.old] {
+    for (key, packed) in all {
+        for part in [key.as_bytes(), packed] {
             put(part.len() as u64, &mut out);
             out.extend(part);
         }
@@ -71,7 +76,7 @@ pub fn bytes(pages: &BTreeMap<String, Page>) -> Vec<u8> {
     out
 }
 
-fn parse(bytes: &[u8]) -> Option<BTreeMap<String, Vec<u8>>> {
+pub(crate) fn parse(bytes: &[u8]) -> Option<BTreeMap<String, Vec<u8>>> {
     let (body, end) = bytes.split_last_chunk::<8>()?;
     (sum(body) == u64::from_le_bytes(*end)).then_some(())?;
     let mut rest = body.strip_prefix(MARK)?;
@@ -104,9 +109,21 @@ pub fn load(pages: &mut BTreeMap<String, Page>, file: &Path) -> bool {
 
 pub fn unpack(pages: &mut BTreeMap<String, Page>, bytes: &[u8]) -> bool {
     let Some(all) = parse(bytes) else { return false };
+    let mut left = Vec::new();
     for (key, old) in all {
-        if let Some(page) = pages.get_mut(&*crate::diary::short(&key)) {
-            page.old = old;
+        match pages.get_mut(&*crate::diary::short(&key)) {
+            Some(page) => page.old = old,
+            None => left.push((key, old)),
+        }
+    }
+    // The power went while rows got other names: the days have the new ones already.
+    if !left.is_empty() {
+        let new: BTreeMap<_, _> = pages.iter().filter_map(|(key, page)| Some((page.new_key(key)?, key.clone()))).collect();
+        for (key, old) in left {
+            let Some(page) = new.get(&key).and_then(|key| pages.get_mut(key)) else { continue };
+            let mut sum: BTreeMap<u32, Day> = days(&page.old).collect();
+            days(&old).for_each(|(day, one)| sum.entry(day).or_default().add(one));
+            page.old = pack(&sum);
         }
     }
     true

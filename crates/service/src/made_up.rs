@@ -27,6 +27,7 @@ pub fn mine() -> HashSet<IpAddr> {
 pub struct Events {
     how: String,
     looks: u32,
+    ended: bool,
 }
 
 pub type Taken = (HashMap<u32, Amount>, Vec<(u32, IpAddr)>, HashMap<Ends, flows::Heard>, bool, bool);
@@ -34,11 +35,20 @@ pub type Taken = (HashMap<u32, Amount>, Vec<(u32, IpAddr)>, HashMap<Ends, flows:
 impl Events {
     pub fn start() -> Option<Self> {
         let how = env::var("ALEFWALL_SERVICE_TEST").unwrap_or_default();
-        (how != "denied").then_some(Self { how, looks: 0 })
+        (how != "denied").then_some(Self { how, looks: 0, ended: false })
+    }
+
+    #[cfg(test)]
+    pub fn made_up(how: &str) -> Self {
+        Self { how: how.into(), looks: 0, ended: false }
+    }
+
+    pub fn end(&mut self) {
+        self.ended = true;
     }
 
     pub fn running(&self) -> bool {
-        self.how != "lost" || self.looks < 2
+        !self.ended && (self.how != "lost" || self.looks < 2)
     }
 
     pub fn take(&mut self, _: &HashSet<IpAddr>) -> Taken {
@@ -49,7 +59,8 @@ impl Events {
         let me = std::process::id();
         // A network of Google, which the list of companies knows.
         let opened = vec![(me, [142, 250, 1, 1].into())];
-        let amount = Amount { down: 3_000, up: 200 };
+        // A little more arrives while they end.
+        let amount = Amount { down: 3_000 + if self.ended { 7 } else { 0 }, up: 200 };
         // A new one each second, and one that stays.
         let flows = [(ends(60_000), self.looks == 1), (ends(50_000 + self.looks as u16 % 9_000), true)];
         let flows = flows.map(|(ends, new)| (ends, flows::Heard { amount, opened: new.then_some(false), closed: ends.local_port < 60_000 }));

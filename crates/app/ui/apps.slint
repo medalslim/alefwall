@@ -1,0 +1,521 @@
+// What the list on the Apps page is made of.
+
+import { Theme, Hover, Glass, Pane, Press, Label, Soft, AppIcon, Switch, Button } from "parts.slint";
+
+export struct AppRow {
+    id: int,
+    name: string,
+    icon-key: string,
+    maker: string,
+    doing: string,
+    to: string,
+    land: string,
+    // One amount, or if both are known, what came and what went.
+    amount: string,
+    down: string,
+    up: string,
+    blocked: bool,
+    // How its traffic goes now, in words and as a colour.
+    route: string,
+    route-ink: color,
+    file: string,
+    // What a web search would tell, or nothing if there is no name to search for.
+    search: string,
+    // What an unsigned file says about itself, in a sentence that says it isn't proven.
+    claim: string,
+    signature: string,
+    vpn: string,
+    hidden: bool,
+    group: int,
+    what: string,
+    why: string,
+    // Why nobody can say who made it, in a word or two. Empty for most.
+    tag: string,
+    // What went through it today.
+    today: string,
+    mixed: bool,
+    // The one warning that fits in the list, the most important first.
+    warning: string,
+    // Set while a tool that attackers sometimes misuse is online.
+    tool-title: string,
+    tool-why: string,
+}
+
+// One thing in the list. What it is stands in `kind`, as in page.rs: 0 the chart, 1 a group,
+// 2 an app with its tube, 3 a heading, 4 something worth a look, 5 an app in one line, 6 an
+// app and its share of a time, 7 what is folded away, 8 words.
+export struct Item {
+    // Its place in the whole list. Only the ones in view are in the window.
+    index: int,
+    kind: int,
+    y: length,
+    height: length,
+    title: string,
+    note: string,
+    group: int,
+    folded: bool,
+    look: bool,
+    share: float,
+    // The things above and below it that the keyboard can go to.
+    before: int,
+    after: int,
+    // Worth a look for its uploads, and whether "This is fine" can hold for it.
+    uploads: bool,
+    can: bool,
+    app: AppRow,
+}
+
+// Which columns fit. Shared by the rows and the small labels above them.
+export struct Columns { name: length, place: length, route: length, switch: length }
+
+// Why nobody can say who made an app. Grey, because it says nothing about what the app does.
+component Tag inherits Rectangle {
+    in property <string> text;
+    height: 16px;
+    y: 1px;
+    horizontal-stretch: 0;
+    border-radius: 5px;
+    background: #FFFFFF17;
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        Text { text: root.text; color: Theme.soft; font-size: 11px; vertical-alignment: center; }
+    }
+}
+
+// One lane of a tube. Downloads always run to the left, to your PC, and uploads to the right.
+component Lane inherits Rectangle {
+    in property <int> app;
+    in property <int> turn;
+    in property <bool> up;
+    in property <color> ink;
+    // From where to where the list goes, in the window.
+    in property <length> top;
+    in property <length> bottom;
+    clip: true;
+    if !Glass.resting && Glass.open(root.app, root.turn): Image {
+        property <int> period: Glass.period(1px / 1phx);
+        x: (root.up ? Glass.moved - self.period : -Glass.moved) * 1phx;
+        width: root.width + self.period * 1phx;
+        height: root.height;
+        source: Glass.lights(root.app, root.up, Glass.drawing, root.absolute-position.x / 1px, root.absolute-position.y / 1px, root.width / 1px, root.top / 1px, root.bottom / 1px, 1px / 1phx);
+    }
+    if Glass.resting: Rectangle {
+        property <float> level: Glass.level(root.app, root.up, root.turn);
+        visible: self.level > 0;
+        x: root.up ? 0px : root.width - self.width;
+        width: max(root.height, root.width * self.level);
+        border-radius: root.height / 2;
+        background: root.ink;
+    }
+}
+
+// One of the two amounts, with its arrow in a column of its own.
+component Amount inherits HorizontalLayout {
+    in property <string> arrow;
+    in property <string> text;
+    height: 16px;
+    Text { text: root.arrow; color: Theme.dim; font-size: 12px; width: 14px; vertical-alignment: center; }
+    Text { text: root.text; color: root.text == "–" ? Theme.dim : Theme.text; font-size: 13px; font-weight: 600; horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; }
+}
+
+// Everything in a row but the moving light, which lies on top of all rows.
+export component Row inherits Press {
+    in property <AppRow> app;
+    in property <Columns> columns;
+    in property <string> measure;
+    property <[int]> still-turn: Glass.still-turn(root.app.id);
+    property <[int]> light-turn: Glass.light-turn(root.app.id);
+    in property <length> pad;
+    in property <length> lane-x;
+    in property <length> lane-width;
+    in property <length> list-top;
+    in property <length> list-bottom;
+    callback flip();
+    property <string> amounts: app.down == "" ? root.measure + " " + app.amount : "Downloading " + (app.down == "–" ? "nothing" : app.down) + ", uploading " + (app.up == "–" ? "nothing" : app.up);
+    height: 46px;
+    radius: 12px;
+    rest: root.chosen ? Theme.selected : transparent;
+    over: root.chosen ? Theme.selected : Theme.hover;
+    accessible-role: list-item;
+    label: app.name + ". " + app.doing + ". " + (root.columns.switch == 0px ? (root.amounts + (app.to != "" ? ", to " + app.to : "")) : app.blocked ? "Blocked" : root.amounts + ", to " + app.to + " " + app.land) + (app.tag != "" ? ". " + app.tag : "") + (app.warning != "" ? ". " + app.warning : "") + (app.route != "" ? ". " + app.route : "");
+
+    Image {
+        x: root.lane-x;
+        y: (parent.height - self.height) / 2;
+        width: root.lane-width;
+        height: 32px;
+        source: Glass.still(root.app.id, root.still-turn[0], self.width / 1px, 1px / 1phx);
+    }
+    // Beside the two amounts on the right: the upper lane and the upper amount are downloads.
+    Lane { x: root.lane-x + 12px; y: 12px; width: root.lane-width - 24px; height: 6px; app: root.app.id; turn: root.light-turn[0]; ink: root.app.route-ink; top: root.list-top; bottom: root.list-bottom; }
+    Lane { x: root.lane-x + 12px; y: 28px; width: root.lane-width - 24px; height: 6px; app: root.app.id; turn: root.light-turn[0]; ink: root.app.route-ink; top: root.list-top; bottom: root.list-bottom; up: true; }
+    if Glass.busy(root.app.id, root.light-turn[0]): Image {
+        x: root.lane-x;
+        y: 7px;
+        width: root.lane-width;
+        height: 32px;
+        source: Glass.attempt(root.app.id, root.light-turn[0], self.width / 1px, 1px / 1phx);
+    }
+    HorizontalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            AppIcon { size: 34px; app: root.app.icon-key; }
+        }
+        VerticalLayout {
+            width: root.columns.name;
+            alignment: center;
+            title := Label {
+                text: root.app.name;
+                font-size: 14px;
+                font-weight: 600;
+                property <bool> hint: root.pointed && self.preferred-width > self.width;
+                changed hint => { if (self.hint) { Hover.show(root.app.name, root.absolute-position.x + root.pad, root.absolute-position.y + root.height); } else { Hover.hide(root.app.name); } }
+            }
+            // A warning takes the place of what it is doing, which the details still say.
+            // Without room for a column of its own, the way it goes stands here too.
+            if root.app.warning == "": HorizontalLayout {
+                spacing: 6px;
+                if root.app.tag != "": Tag { text: root.app.tag; }
+                Soft { property <bool> way: root.columns.route == 0px && root.app.route != ""; text: self.way ? root.app.route : root.app.doing; font-size: 12px; color: self.way ? root.app.route-ink : Theme.soft; horizontal-stretch: 1; }
+            }
+            if root.app.warning != "": HorizontalLayout {
+                spacing: 5px;
+                VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: @image-url("look.svg"); } }
+                Soft { text: root.app.warning; font-size: 12px; color: Theme.look; horizontal-stretch: 1; }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if root.columns.place > 0px: VerticalLayout {
+            width: root.columns.place;
+            alignment: center;
+            Label { text: root.app.to; }
+            if root.app.land != "": Soft { text: root.app.land; font-size: 12px; }
+        }
+        if root.columns.route > 0px: VerticalLayout {
+            width: root.columns.route;
+            alignment: center;
+            Soft { text: root.app.route; font-size: 13px; color: root.app.route-ink; }
+        }
+        VerticalLayout {
+            width: 84px;
+            alignment: center;
+            if root.app.blocked || root.app.down == "": Label {
+                horizontal-alignment: right;
+                text: root.app.blocked ? "Blocked" : root.app.amount;
+                font-weight: 600;
+                color: root.app.blocked ? Theme.blocked : Theme.text;
+            }
+            if !root.app.blocked && root.app.down != "": Amount { arrow: "↓"; text: root.app.down; }
+            if !root.app.blocked && root.app.down != "": Amount { arrow: "↑"; text: root.app.up; }
+        }
+        if root.columns.switch > 0px: VerticalLayout {
+            alignment: center;
+            Switch {
+                on: !root.app.blocked;
+                label: (root.app.blocked ? "Allow " : "Block ") + root.app.name;
+                flip => { root.flip(); }
+            }
+        }
+    }
+}
+
+export global GroupIcons {
+    out property <[image]> all: [
+        @image-url("groups/unsure.svg"), @image-url("groups/games.svg"), @image-url("groups/media.svg"), @image-url("groups/music.svg"),
+        @image-url("groups/browsing.svg"), @image-url("groups/chat.svg"), @image-url("groups/work.svg"),
+        @image-url("groups/security.svg"), @image-url("groups/windows.svg"), @image-url("groups/other.svg"),
+    ];
+}
+
+// The name of a group. A press folds it.
+export component GroupHeading inherits Press {
+    in property <Item> item;
+    in property <length> pad;
+    height: 30px;
+    radius: 10px;
+    label: item.title + ". " + item.note;
+    expandable: true;
+    expanded: !item.folded;
+    HorizontalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        spacing: 10px;
+        VerticalLayout { alignment: center; Image { width: 16px; height: 16px; source: GroupIcons.all[root.item.group]; } }
+        Label { text: root.item.title; font-size: 13px; font-weight: 600; overflow: clip; }
+        Soft { text: root.item.note; color: root.item.look ? Theme.look : Theme.dim; horizontal-stretch: 1; }
+        VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: root.item.folded ? @image-url("groups/folded.svg") : @image-url("groups/open.svg"); } }
+    }
+}
+
+// An app in one line, without a tube.
+export component ShortRow inherits Press {
+    in property <Item> item;
+    in property <length> name-width;
+    in property <length> pad;
+    radius: 10px;
+    rest: root.chosen ? Theme.selected : transparent;
+    over: root.chosen ? Theme.selected : Theme.hover;
+    accessible-role: list-item;
+    label: item.app.name + ". " + item.note + (item.app.today != "" ? ". " + item.app.today + " today" : "") + (item.app.tag != "" ? ". " + item.app.tag : "") + (item.app.warning != "" ? ". " + item.app.warning : "");
+    HorizontalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        spacing: 14px;
+        VerticalLayout { width: 34px; alignment: center; HorizontalLayout { alignment: center; AppIcon { size: 24px; app: root.item.app.icon-key; } } }
+        Label { width: root.name-width; text: root.item.app.name; }
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            if root.item.app.warning != "": VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: @image-url("look.svg"); } }
+            if root.item.app.warning == "" && root.item.app.tag != "": VerticalLayout { alignment: center; Tag { text: root.item.app.tag; } }
+            Soft { text: root.item.app.warning != "" ? root.item.app.warning : root.item.note; color: root.item.app.warning != "" ? Theme.look : Theme.soft; horizontal-stretch: 1; }
+        }
+        Soft { text: root.item.app.today != "" ? root.item.app.today + " today" : ""; horizontal-alignment: right; }
+    }
+}
+
+// An app and how much of a time was its own.
+export component ShareRow inherits Press {
+    in property <Item> item;
+    in property <length> name-width;
+    in property <length> pad;
+    radius: 12px;
+    rest: root.chosen ? Theme.selected : transparent;
+    over: root.chosen ? Theme.selected : Theme.hover;
+    accessible-role: list-item;
+    label: item.app.name + ". Downloaded " + (item.title == "–" ? "nothing" : item.title) + ", uploaded " + (item.note == "–" ? "nothing" : item.note) + ". " + round(item.share * 100) + " percent" + (item.look ? ". Worth a look" : "");
+    HorizontalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        spacing: 14px;
+        VerticalLayout { alignment: center; AppIcon { size: 34px; app: root.item.app.icon-key; } }
+        VerticalLayout {
+            width: root.name-width;
+            alignment: center;
+            Label { text: root.item.app.name; font-weight: 600; }
+            if root.item.app.tag != "": HorizontalLayout { alignment: start; Tag { text: root.item.app.tag; } }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: #FFFFFF14;
+                Rectangle { x: 0; width: max(6px, parent.width * root.item.share); border-radius: 3px; background: root.item.look ? Theme.look : #D0D0D4; }
+            }
+        }
+        VerticalLayout {
+            width: 84px;
+            alignment: center;
+            Amount { arrow: "↓"; text: root.item.title; }
+            Amount { arrow: "↑"; text: root.item.note; }
+        }
+    }
+}
+
+component LookChoices inherits HorizontalLayout {
+    in property <Item> item;
+    callback open();
+    callback fine();
+    spacing: 8px;
+    Button { height: 36px; text: "See what it did"; label: "See what " + root.item.app.name + " did"; activated => { root.open(); } }
+    if root.item.can: Button { height: 36px; text: "This is fine"; label: "This is fine: " + root.item.app.name; hint: root.item.uploads ? "Alefwall then expects this much from it." : "Only for this exact file. It allows nothing."; activated => { root.fine(); } }
+}
+
+// Something happened that is worth a look: what, when and why.
+export component LookCard inherits Rectangle {
+    in property <Item> item;
+    in property <length> pad;
+    in property <bool> narrow;
+    callback open();
+    callback fine();
+    accessible-role: groupbox;
+    accessible-label: "Worth a look. " + item.app.name + ". " + item.title + ". " + item.note;
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height - 8px;
+        border-radius: 14px;
+        background: #F2BE5C12;
+        HorizontalLayout {
+            padding-left: root.pad;
+            padding-right: root.pad;
+            padding-top: 12px;
+            padding-bottom: 12px;
+            spacing: 14px;
+            VerticalLayout { alignment: start; AppIcon { size: 34px; app: root.item.app.icon-key; } }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Label { text: root.item.app.name; font-weight: 600; }
+                    VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: @image-url("look.svg"); } }
+                    Soft { text: root.item.title; color: Theme.look; horizontal-stretch: 1; }
+                }
+                Text { text: root.item.note; color: Theme.soft; font-size: 13px; wrap: word-wrap; overflow: elide; max-height: root.narrow ? 54px : 36px; }
+                if root.narrow: HorizontalLayout { alignment: start; spacing: 8px; padding-top: 4px; LookChoices { item: root.item; open => { root.open(); } fine => { root.fine(); } } }
+            }
+            if !root.narrow: VerticalLayout { alignment: center; LookChoices { item: root.item; open => { root.open(); } fine => { root.fine(); } } }
+        }
+    }
+}
+
+// "12 more open but quiet". A press unfolds them.
+export component FoldLine inherits Press {
+    in property <Item> item;
+    in property <length> pad;
+    radius: 10px;
+    label: item.title;
+    expandable: true;
+    expanded: !item.folded;
+    HorizontalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        Soft { text: root.item.title; font-size: 14px; horizontal-stretch: 1; }
+        VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: root.item.folded ? @image-url("groups/folded.svg") : @image-url("groups/open.svg"); } }
+    }
+}
+
+// One bar of the chart. Its parts are shares of the whole height.
+export struct Bar { down: float, up: float, unknown: bool, look: bool, label: string, text: string }
+
+// What came above the line and what went below it, on one scale.
+export component Chart inherits Rectangle {
+    in property <[Bar]> bars;
+    in property <int> kind;
+    // Which bar is chosen, as many as there are for all of them, or less than 0 for none.
+    in property <int> chosen;
+    in property <string> total;
+    // Where the line is, and what the highest bars above and below it stand for.
+    in property <float> base;
+    in property <string> most-down;
+    in property <string> most-up;
+    in property <length> pad;
+    in property <bool> narrow;
+    callback pick(kind: int);
+    callback choose(bar: int);
+    callback move(by: int);
+    out property <bool> focused: keys.has-focus;
+    out property <bool> pointed: touch.has-hover;
+    property <int> count: root.bars.length;
+    property <int> cursor: -1;
+    property <int> at: root.count == 0 ? -1 : touch.has-hover ? clamp(floor(touch.mouse-x / plot.step), 0, root.count - 1) : keys.has-focus ? root.here : -1;
+    // Where the keyboard is: at first on the newest.
+    property <int> here: root.cursor < 0 || root.cursor >= root.count ? root.count - 1 : root.cursor;
+    public function take-focus() { keys.focus(); }
+    function go(to: int) { root.cursor = clamp(to, 0, root.count - 1); }
+
+    HorizontalLayout {
+        x: root.pad;
+        y: 0;
+        width: root.width - 2 * root.pad;
+        height: 36px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 2px;
+            accessible-role: groupbox;
+            accessible-label: "Time";
+            for name[i] in ["24 hours", "Week", "Month", "Year"]: Press {
+                height: 36px;
+                radius: 18px;
+                label: name;
+                accessible-role: tab;
+                chosen: root.kind == i;
+                activated => { root.pick(i); }
+                move(by) => { root.move(by); }
+                if self.chosen: Pane { width: parent.width; height: parent.height; radius: 18px; }
+                HorizontalLayout {
+                    padding-left: root.narrow ? 9px : 12px;
+                    padding-right: self.padding-left;
+                    Label { text: name; font-size: 13px; font-weight: 600; color: root.kind == i ? Theme.text : Theme.dim; overflow: clip; }
+                }
+            }
+        }
+        Press {
+            horizontal-stretch: 1;
+            height: 36px;
+            radius: 18px;
+            label: root.total + ". Show the apps";
+            chosen: root.count > 0 && root.chosen == root.count;
+            activated => { root.choose(root.count); }
+            move(by) => { root.move(by); }
+            Soft { x: 12px; width: parent.width - 24px; text: root.at >= 0 ? root.bars[root.at].text : root.total; color: root.at >= 0 ? Theme.text : Theme.soft; horizontal-alignment: right; }
+        }
+    }
+    plot := Rectangle {
+        property <length> step: self.width / max(1, root.count);
+        // Room for a mark above the highest bar.
+        property <length> top: 16px;
+        property <length> tall: self.height - self.top;
+        property <length> line: self.top + round(self.tall * root.base / 1phx) * 1phx;
+        x: root.pad;
+        y: 36px;
+        width: root.width - 2 * root.pad - 60px;
+        height: 112px;
+        border-radius: 6px;
+        border-width: keys.has-focus ? 2px : 0px;
+        border-color: #FFFFFF;
+        if root.at >= 0 || (root.chosen >= 0 && root.chosen < root.count): Rectangle {
+            property <int> which: root.at >= 0 ? root.at : root.chosen;
+            x: self.which * plot.step;
+            y: 0;
+            width: plot.step;
+            height: plot.height;
+            border-radius: 6px;
+            background: self.which == root.chosen ? #FFFFFF24 : #FFFFFF12;
+        }
+        for bar[i] in root.bars: Rectangle {
+            x: i * plot.step + (plot.step - self.width) / 2;
+            y: 0;
+            width: min(28px, plot.step * 0.7);
+            height: plot.height;
+            // Dimmed while another one is chosen.
+            opacity: root.chosen >= 0 && root.chosen < root.count && root.chosen != i ? 0.45 : 1;
+            if bar.unknown: Rectangle { x: 0; y: plot.line - 1px; width: parent.width; height: 2px; background: #FFFFFF2E; }
+            if bar.down > 0: Rectangle { x: 0; y: plot.line - self.height; width: parent.width; height: max(2px, bar.down * plot.tall); border-top-left-radius: 2px; border-top-right-radius: 2px; background: bar.look ? Theme.look : #D6D6DA; }
+            if bar.up > 0: Rectangle { x: 0; y: plot.line + 1px; width: parent.width; height: max(2px, bar.up * plot.tall); border-bottom-left-radius: 2px; border-bottom-right-radius: 2px; background: bar.look ? #B98F3F : #77777D; }
+            if bar.look: Image { width: 12px; height: 12px; y: max(0px, plot.line - bar.down * plot.tall - 14px); source: @image-url("look.svg"); }
+        }
+        Rectangle { x: 0; y: plot.line; width: parent.width; height: 1px; background: #FFFFFF3D; }
+        touch := TouchArea { clicked => { root.go(root.at); root.choose(root.at); } }
+        keys := FocusScope {
+            focus-on-click: false;
+            enabled: !Theme.asking;
+            accessible-role: slider;
+            accessible-label: "Data over time";
+            accessible-value: root.count > 0 ? root.bars[root.here].text : "";
+            accessible-description: "Left and Right move, Enter shows the apps of that time";
+            accessible-action-increment => { root.go(root.here + 1); }
+            accessible-action-decrement => { root.go(root.here - 1); }
+            accessible-action-default => { root.choose(root.here); }
+            key-pressed(event) => {
+                if (event.text == Key.LeftArrow) { root.go(root.here - 1); return accept; }
+                if (event.text == Key.RightArrow) { root.go(root.here + 1); return accept; }
+                if (event.text == Key.Home) { root.go(0); return accept; }
+                if (event.text == Key.End) { root.go(root.count - 1); return accept; }
+                if (event.text == Key.Return || event.text == Key.Space) { root.choose(root.here); return accept; }
+                if (event.text == Key.DownArrow) { root.move(1); return accept; }
+                if (event.text == Key.UpArrow) { root.move(-1); return accept; }
+                reject
+            }
+        }
+    }
+    // The scale, the same above and below the line.
+    if root.most-down != "": Soft { x: root.width - root.pad - 54px; y: 50px; width: 54px; height: 14px; text: root.most-down; font-size: 11px; color: Theme.dim; horizontal-alignment: right; }
+    if root.most-up != "" && root.base < 0.86: Soft { x: root.width - root.pad - 54px; y: 134px; width: 54px; height: 14px; text: root.most-up; font-size: 11px; color: Theme.dim; horizontal-alignment: right; }
+    for bar[i] in root.bars: Rectangle {
+        x: root.pad + (i + 0.5) * plot.step;
+        y: 150px;
+        width: 0px;
+        height: 16px;
+        if bar.label != "" && (!root.narrow || root.kind != 3 || mod(i, 2) == 1): Soft { x: -self.width / 2; width: self.preferred-width; height: 16px; text: bar.label; font-size: 11px; color: Theme.dim; overflow: clip; }
+    }
+}

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bars;
 mod book;
 mod connections;
 mod feed;
@@ -11,6 +12,8 @@ mod list;
 mod live;
 mod mark;
 mod motion;
+mod order;
+mod page;
 mod place;
 mod ports;
 mod report;
@@ -22,22 +25,21 @@ mod traffic;
 #[cfg(feature = "trial")]
 mod trial;
 mod visible;
+mod when;
 
-use alefwall_watch::flows::Unread;
-use std::{cell::{Cell, RefCell}, collections::BTreeSet, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::{Cell, RefCell}, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use alefwall_core::{
     conflicts::{Conflict, Conflicts},
     groups::Group,
-    misused::Tool,
 };
-use book::{App, Entry, Filter, Route, State, Vpn, World, toggle};
+use book::{State, Vpn, World, toggle};
 use connections::Connections;
 use feed::{Feed, Health};
-use glass::{Rounded, Tone};
+use glass::Rounded;
 use safety::{Opening, Settings, locked};
 use slint::{
-    CloseRequestResponse, Color, ComponentHandle, Image, Model, ModelRc, PlatformError,
+    CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, PlatformError,
     SharedString, Timer, TimerMode, VecModel,
 };
 use traffic::Traffic;
@@ -51,6 +53,10 @@ fn main() -> Result<(), PlatformError> {
     let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
     if std::env::args().nth(1).as_deref() == Some(live::READ_FILES) {
         live::read_for_window();
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some(live::READ_RULES) {
+        live::read_rules_for_window();
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some(icons::READ_ICONS) {
@@ -109,7 +115,8 @@ fn launch(folder: PathBuf) -> Result<(), PlatformError> {
         locked(&history).save();
     }
     let _ = Settings {
-        range: window.get_range(),
+        bars: window.get_bars_kind(),
+        order: window.get_order(),
         hide_verified: window.get_hide_verified(),
         tips: window.get_tips(),
         tip,
@@ -131,7 +138,8 @@ fn prepare(
     let lost = matches!(&from, From::Here(here) if here.damaged);
     let (window, traffic) = open(!unfinished, tip, from, Some(folder))?;
     window.set_tips(settings.tips);
-    window.set_range(settings.range);
+    window.set_bars_kind(settings.bars);
+    window.set_order(settings.order);
     window.set_hide_verified(settings.hide_verified);
     if settings.list {
         window.invoke_show_list(true);
@@ -307,7 +315,7 @@ fn draw_glass(window: &MainWindow, traffic: &Shared) {
     let t = traffic.clone();
     glass.on_light_turn(move |app| t.borrow().turns(app as usize).1);
     let t = traffic.clone();
-    glass.on_still(move |app, _, w, h, s| t.borrow().still(app as usize, w, h, s));
+    glass.on_still(move |app, _, w, s| t.borrow().still(app as usize, w, s));
     let t = traffic.clone();
     glass.on_level(move |app, up, _| t.borrow().level(app as usize, up) as f32 / glass::LEVELS as f32);
     let t = traffic.clone();
@@ -340,6 +348,14 @@ struct Choices {
 }
 
 impl Choices {
+    /// Follows rows whose key has changed, also in what can be undone.
+    fn carry(&mut self, renamed: &[(String, String)]) -> bool {
+        if let Some(before) = &mut self.before {
+            before.carry(renamed);
+        }
+        self.now.carry(renamed)
+    }
+
     /// Makes a change and offers to undo it.
     fn change(&mut self, window: &MainWindow, text: String, to: State) {
         self.before = Some(std::mem::replace(&mut self.now, to));
@@ -399,12 +415,12 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     let folded = Rc::new(RefCell::new(kept.folded));
     let mut state = State { moved: kept.moved, hidden: kept.hidden, ..State::default() };
     let mut history = None;
-    let mut service = None;
+    let (mut service, mut fine) = (None, None);
     let counting = live::Counting::default();
     window.set_can_count(live::can_start());
     let (first, feed) = match from {
         From::Here(here) => {
-            (history, service) = (Some(here.history.clone()), here.service.clone());
+            (history, service, fine) = (Some(here.history.clone()), here.service.clone(), Some(here.fine.clone()));
             window.set_keep(locked(&here.history).keep() as i32);
             let counting = counting.clone();
             let first = Arc::new(World { live: Some(book::Live::default()), ..World::default() });
@@ -439,6 +455,10 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
             (first, Feed::start(Arc::default(), || std::time::Duration::from_secs(1), look))
         }
     };
+    let past = history.clone().unwrap_or_else(|| bars::made_up(&first));
+    // The sample keeps what is known only until it closes.
+    let fine: live::notes::SharedFine = fine.unwrap_or_default();
+    let apps = Rc::new(RefCell::new(page::Page::new(rows, Some(past), Some(fine.clone()))));
     let traffic = Rc::new(RefCell::new(Traffic::new(first, feed)));
     draw_glass(&window, &traffic);
     window.global::<Theme>().set_motion(visible::animations_on());
@@ -450,6 +470,17 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     }
     let choices = Rc::new(RefCell::new(Choices { now: state, ..Choices::default() }));
 
+    let remember = {
+        let (choices, folded, searched, folder) = (choices.clone(), folded.clone(), searched.clone(), folder.clone());
+        move || {
+            if let Some(folder) = &folder {
+                let State { moved, hidden, .. } = choices.borrow().now.clone();
+                let kept = groups::Kept { folded: folded.borrow().clone(), moved, hidden, searched: searched.get() };
+                // If it cannot be saved, it still holds until the window closes.
+                let _ = kept.save(folder);
+            }
+        }
+    };
     let words = {
         let (weak, counting) = (window.as_weak(), counting.clone());
         move || {
@@ -492,15 +523,19 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     });
     window.on_look_at_tray(look);
 
-    let (connections, page) = (Connections::new(&window), ports::Page::new(&window));
+    let (connections, page) = (Connections::new(&window), ports::Page::new(&window, fine));
     let weak = window.as_weak();
     let refresh = {
         let (connections, page) = (connections.clone(), page.clone());
         let (words, counting) = (words.clone(), counting.clone());
         let (choices, conflicts) = (choices.clone(), conflicts.clone());
-        let (traffic, folded) = (traffic.clone(), folded.clone());
+        let (traffic, folded, save, apps) = (traffic.clone(), folded.clone(), remember.clone(), apps.clone());
         move || {
             let Some(window) = weak.upgrade() else { return };
+            let renamed = traffic.borrow().world();
+            if choices.borrow_mut().carry(&renamed.renamed) {
+                save();
+            }
             let state = choices.borrow().now.clone();
             words();
             window.set_service_note(health().words().into());
@@ -530,12 +565,13 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
             } else if window.get_listing() {
                 connections.borrow_mut().show(&window, &world);
             } else {
-                fill(&window, &rows, &state, &folded.borrow(), &traffic, &world);
+                apps.borrow_mut().fill(&window, &state, &folded.borrow(), &traffic, &world);
             }
         }
     };
     refresh();
     window.on_refresh(refresh.clone());
+    page::answer(&window, &apps, &traffic, history.clone(), refresh.clone());
     let chosen = choices.clone();
     let group = move |world: &World, app| world.group(app, &chosen.borrow().now).name();
     connections::answer(&window, &connections, &traffic, group, refresh.clone());
@@ -543,17 +579,6 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     let chosen = choices.clone();
     connections::answer_save(&window, &connections, &traffic, move || chosen.borrow().now.clone());
 
-    let remember = {
-        let (choices, folded, searched) = (choices.clone(), folded.clone(), searched.clone());
-        move || {
-            if let Some(folder) = &folder {
-                let State { moved, hidden, .. } = choices.borrow().now.clone();
-                let kept = groups::Kept { folded: folded.borrow().clone(), moved, hidden, searched: searched.get() };
-                // If it cannot be saved, it still holds until the window closes.
-                let _ = kept.save(folder);
-            }
-        }
-    };
     let (again, save) = (refresh.clone(), remember.clone());
     window.on_fold(move |group| {
         let Some(&group) = Group::ALL.get(group as usize) else { return };
@@ -645,39 +670,39 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
         again();
     });
     // What to search for is settled at the click, so a new list can't change it.
-    let (window2, seen, asked) = (window.as_weak(), traffic.clone(), searched.clone());
+    let asked = searched.clone();
     let ready = Rc::new(RefCell::new(String::new()));
     let go = search_now(&window, &connections);
     let (start, wanted, saying) = (go.clone(), ready.clone(), connections.clone());
-    window.on_search_web(move |app| {
-        let world = seen.borrow().world();
-        let (Some(window), Some(app)) = (window2.upgrade(), usize::try_from(app).ok().and_then(|app| world.apps.get(app))) else { return };
-        let words = search::words(&app.program, &app.signature);
+    let ask = move |window: &MainWindow, words: String, note: &str| {
         if words.is_empty() {
-            saying.borrow().say(&window, "There is no name to search for");
+            saying.borrow().say(window, "There is no name to search for");
         } else if asked.get() {
             start(words);
         } else {
-            window.set_search_note(app.search_note().into());
+            window.set_search_note(note.into());
             *wanted.borrow_mut() = words;
             window.set_search_asking(true);
             window.global::<Theme>().set_asking(true);
         }
+    };
+    let (window2, search) = (window.as_weak(), ask.clone());
+    window.on_search_words(move |words| {
+        if let Some(window) = window2.upgrade() {
+            search(&window, words.into(), "This opens Google in your browser. Google sees the file name.");
+        }
+    });
+    let (window2, seen) = (window.as_weak(), traffic.clone());
+    window.on_search_web(move |app| {
+        let world = seen.borrow().world();
+        let (Some(window), Some(app)) = (window2.upgrade(), usize::try_from(app).ok().and_then(|app| world.apps.get(app))) else { return };
+        ask(&window, search::words(&app.program, &app.signature), app.search_note());
     });
     let save = remember.clone();
     window.on_search_anyway(move || {
         searched.set(true);
         save();
         go(ready.take());
-    });
-    let (window2, seen, usual, again) = (window.as_weak(), traffic.clone(), history.clone(), refresh.clone());
-    window.on_this_is_normal(move || {
-        let (Some(window), Some(kept)) = (window2.upgrade(), &usual) else { return };
-        let world = seen.borrow().world();
-        if let Some(app) = usize::try_from(window.get_open()).ok().and_then(|open| world.apps.get(open)) {
-            locked(kept).accept(&app.key);
-        }
-        again();
     });
     let (again, names) = (refresh.clone(), traffic.clone());
     window.on_hide_current(move || {
@@ -713,6 +738,12 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     let window2 = window.as_weak();
     window.on_delete_history(move || {
         let gone = history.as_ref().is_none_or(|kept| locked(kept).delete());
+        if let Some(folder) = folder.as_ref().filter(|_| gone) {
+            live::makers::forget(folder);
+        }
+        if gone {
+            apps.borrow_mut().forget();
+        }
         if let Some(window) = window2.upgrade() {
             let words = if gone { "Deleted" } else { "Couldn't delete it. Try again." };
             window.set_history_note(words.into());
@@ -747,215 +778,5 @@ fn search_now(window: &MainWindow, connections: &Rc<RefCell<Connections>>) -> im
                 let _ = weak.upgrade_in_event_loop(move |window| window.invoke_search_failed(why.into()));
             }
         });
-    }
-}
-
-/// The demo's VPN can be off too, for its card about that.
-fn route(app: &App, demo: bool, vpn: Shield) -> Route {
-    match vpn {
-        Shield::Off if demo => Route::Open,
-        Shield::Look | Shield::Blocked if demo => Route::Unknown,
-        _ => app.route,
-    }
-}
-
-/// An app that is worth a look stays amber, whichever way it goes.
-fn tone(app: &App, group: Group, route: Route) -> Tone {
-    match route {
-        _ if group == Group::Unsure => Tone::Look,
-        _ if app.unusual.is_some() || app.tool.is_some() && app.reaches_out => Tone::Look,
-        Route::Unknown => Tone::Unknown,
-        Route::Open | Route::Near => Tone::Open,
-        Route::Through | Route::Itself => Tone::Through,
-        Route::Around => Tone::Around,
-    }
-}
-
-fn fill(
-    window: &MainWindow,
-    rows: &VecModel<Item>,
-    state: &State,
-    folded: &BTreeSet<Group>,
-    traffic: &Shared,
-    world: &World,
-) {
-    let range = window.get_range().clamp(0, 4) as usize;
-    let theme = window.global::<Theme>();
-    let row = |i: usize| {
-        let (app, blocked) = (&world.apps[i], state.blocks(&world.apps[i]));
-        let demo = world.live.is_none();
-        let badge = app.tool.filter(|_| app.reaches_out);
-        let route = route(app, demo, window.get_vpn());
-        // Which way it is set to go is true at any time, the rest only now.
-        let known = !blocked && (app.skips_vpn || range == 0 && (app.power != [0.0; 2] || app.reaches_out || route == Route::Itself));
-        AppRow {
-            id: i as i32,
-            name: app.name.as_str().into(),
-            icon_key: app.icon.as_str().into(),
-            maker: app.maker.as_str().into(),
-            doing: match window.get_vpn() {
-                _ if !demo => &app.doing,
-                _ if blocked && app.key != sample::HELPER => "Stopped by you",
-                Shield::Off if app.key == sample::MULLVAD => "Your VPN, off",
-                Shield::Look if app.key == sample::MULLVAD => "Your VPN, reconnecting",
-                _ => &app.doing,
-            }
-            .into(),
-            to: app.to.as_str().into(),
-            land: app.land.as_str().into(),
-            amount: app.amount[range].as_str().into(),
-            down: app.both[range].as_ref().map_or("", |both| &both[0]).into(),
-            up: app.both[range].as_ref().map_or("", |both| &both[1]).into(),
-            blocked,
-            route: if known { route.words() } else { "" }.into(),
-            route_ink: match route {
-                Route::Through | Route::Itself => theme.get_good(),
-                Route::Around => theme.get_around(),
-                Route::Open | Route::Near | Route::Unknown => theme.get_unknown(),
-            },
-            file: app.file.as_str().into(),
-            search: app.search_note().into(),
-            claim: app.claim().into(),
-            signature: app.signature_text().into(),
-            vpn: match (&app.vpn, window.get_vpn()) {
-                (Some(vpn), _) => vpn,
-                (_, Shield::Off) if !blocked => "VPN is off",
-                _ => sample::vpn_text(world, state, i),
-            }
-            .into(),
-            hidden: state.hides(app),
-            group: world.group(i, state) as i32,
-            what: app.explained.what.as_str().into(),
-            why: app.explained.why.as_str().into(),
-            warning: match badge {
-                _ if app.unusual.is_some() => "Sending more than usual",
-                Some(tool) => tool.short(),
-                None => "",
-            }
-            .into(),
-            tool_title: badge.map_or("", Tool::title).into(),
-            tool_why: badge.map_or("", Tool::why).into(),
-            unusual: app.unusual.as_ref().map_or("", |unusual| &unusual.words).into(),
-        }
-    };
-    let filter = match window.get_filter() {
-        1 => Filter::Blocked,
-        2 => Filter::Hidden,
-        _ => Filter::All,
-    };
-    let count = |filter, verified| world.shown("", filter, verified, state, range).len() as i32;
-    let all = count(Filter::All, false);
-    let counts = [
-        all,
-        count(Filter::Blocked, false),
-        count(Filter::Hidden, false),
-    ];
-    // A new list, even with the same numbers, would draw the buttons again.
-    if !window.get_counts().iter().eq(counts) {
-        window.set_counts(ModelRc::new(VecModel::from(counts.to_vec())));
-    }
-    window.set_verified_count(all - count(Filter::All, true));
-
-    let shown = world.shown(
-        &window.get_query(),
-        filter,
-        window.get_hide_verified(),
-        state,
-        range,
-    );
-    let searching = !window.get_query().trim().is_empty();
-    let entries = world.entries(&shown, searching, folded, state, range);
-    // Only rows that are there: those in folded groups are not drawn.
-    let mut open = Vec::new();
-    let (mut y, mut tops, mut items) = (0.0, Vec::new(), Vec::new());
-    for entry in &entries {
-        let mut item = Item { y, height: entry.height(), app: AppRow { id: -1, ..AppRow::default() }, ..Item::default() };
-        match entry {
-            Entry::News(lines) => {
-                item.title = if range == 1 { "New today" } else { "New this week" }.into();
-                item.note = lines.join("\n").into();
-            }
-            Entry::Heading { group, apps, folded } => {
-                item.kind = 1;
-                item.group = *group as i32;
-                item.title = group.name().into();
-                item.folded = *folded;
-                item.look = *group == Group::Unsure;
-                let count = if *apps == 1 { "1 app".into() } else { format!("{apps} apps") };
-                item.note = if item.look { format!("{count}, worth a look") } else { count }.into();
-            }
-            Entry::App(app) => {
-                item.kind = 2;
-                item.app = row(*app);
-                open.push(*app);
-                tops.push(y);
-            }
-        }
-        y += item.height;
-        items.push(item);
-    }
-    let moving = window.get_lively() && window.global::<Theme>().get_motion();
-    let tones = world.apps.iter().enumerate().map(|(i, app)| tone(app, world.group(i, state), route(app, world.live.is_none(), window.get_vpn())));
-    traffic.borrow_mut().dye(tones);
-    traffic.borrow_mut().show(&open, state, range, moving);
-    traffic.borrow_mut().place(tops);
-    lanes::new_list();
-    let same = |old: &Item, new: &Item| (old.kind, old.group, old.app.id) == (new.kind, new.group, new.app.id);
-    // Only what came or went is made anew. The rest changes in place, which keeps the
-    // keyboard focus, also when a group is folded.
-    let old: Vec<_> = rows.iter().collect();
-    let alike = |(old, new): &(&Item, &Item)| same(old, new);
-    let head = old.iter().zip(&items).take_while(alike).count();
-    let tail = old[head..].iter().rev().zip(items[head..].iter().rev()).take_while(alike).count();
-    (head..old.len() - tail).rev().for_each(|at| _ = rows.remove(at));
-    let new = head..items.len() - tail;
-    for (at, item) in items.into_iter().enumerate() {
-        if new.contains(&at) {
-            rows.insert(at, item);
-        } else if rows.row_data(at).as_ref() != Some(&item) {
-            rows.set_row_data(at, item);
-        }
-    }
-    window.set_list_height(y);
-    window.set_headline(world.headline(range, state).into());
-
-    let line = match (&world.live, world.mostly(state)) {
-        (Some(live), _) if range > 0 && live.data[range - 1] && live.missed[range] => "Some traffic was missed, so amounts are too low".into(),
-        (Some(live), _) if range > 0 && live.data[range - 1] && live.twice => "With this VPN, amounts may be counted twice".into(),
-        (Some(live), _) if range > 0 && live.data[range - 1] => "Data counted by Alefwall. Gaps weren't recorded".into(),
-        (Some(_), _) if range > 2 => "Connections each app opened. Gaps weren't recorded".into(),
-        (Some(_), _) if range > 0 => "How long each app was online".into(),
-        (Some(live), _) if live.total.is_empty() => "Looking at your PC".into(),
-        (Some(live), _) if live.unread == Unread::All => format!("Windows couldn't list the connections. Whole PC: {}", live.total),
-        (Some(live), _) if live.unread == Unread::Some => format!("Only part of the connections could be read. Whole PC: {}", live.total),
-        (Some(live), _) if live.missed[0] => format!("Some traffic was missed. Whole PC: {}", live.total),
-        (Some(live), _) if live.twice => format!("With this VPN, amounts may be counted twice. Whole PC: {}", live.total),
-        (Some(live), Some(mostly)) => format!("{mostly}. Whole PC: {}", live.total),
-        (Some(live), None) => format!("Whole PC: {}", live.total),
-        (None, Some(mostly)) if range == 0 => mostly,
-        _ => String::new(),
-    };
-    window.set_subline(line.into());
-    window.set_measure(world.measure(range).into());
-    window.set_counting_now(world.live.as_ref().is_some_and(|live| live.counting));
-
-    if let Some(open) = usize::try_from(window.get_open()).ok().filter(|&i| i < world.apps.len()) {
-        window.set_current(row(open));
-        let place = |place: &book::Place| Place {
-            what: place.what.as_str().into(),
-            r#where: place.place.as_str().into(),
-            share: place.share,
-            port: place.port.as_str().into(),
-            address: place.address.as_str().into(),
-        };
-        let places: Vec<_> = world.apps[open].places.iter().map(place).collect();
-        let days = world.apps[open].unusual.as_ref().map(|unusual| unusual.days.clone()).unwrap_or_default();
-        if !window.get_days().iter().eq(days.iter().copied()) {
-            window.set_days(ModelRc::new(VecModel::from(days)));
-        }
-        // The same ones are left as they are, or the panel would be made anew each second.
-        if !window.get_places().iter().eq(places.iter().cloned()) {
-            window.set_places(ModelRc::new(VecModel::from(places)));
-        }
     }
 }

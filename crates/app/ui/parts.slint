@@ -50,7 +50,7 @@ export global Glass {
     // One number for each app, which changes when its picture has to be drawn again.
     pure callback still-turn(app: int) -> [int];
     pure callback light-turn(app: int) -> [int];
-    pure callback still(app: int, turn: int, width: float, height: float, scale: float) -> image;
+    pure callback still(app: int, turn: int, width: float, scale: float) -> image;
     // Whether anything can go through a tube, and how much is in a lane, from 0 to 1.
     pure callback open(app: int, turn: int) -> bool;
     pure callback level(app: int, up: bool, turn: int) -> float;
@@ -96,6 +96,9 @@ export component Press inherits Rectangle {
     in property <length> radius: 14px;
     callback activated();
     callback move(int);
+    // Left and Right, for a row with more than one thing to press.
+    in property <bool> sideways;
+    callback side(int);
     // The right button, the Menu key or Shift+F10: where to open a menu, in the window.
     callback menu(length, length);
     out property <bool> pointed: touch.has-hover;
@@ -138,6 +141,8 @@ export component Press inherits Rectangle {
             }
             if (event.text == Key.DownArrow) { root.move(1); return accept; }
             if (event.text == Key.UpArrow) { root.move(-1); return accept; }
+            if (root.sideways && event.text == Key.RightArrow) { root.side(1); return accept; }
+            if (root.sideways && event.text == Key.LeftArrow) { root.side(-1); return accept; }
             reject
         }
     }

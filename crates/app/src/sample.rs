@@ -7,6 +7,7 @@ use std::{
 };
 
 use alefwall_core::{
+    inbound::Why,
     companies::Company,
     conflicts::Conflict,
     counting::Amount,
@@ -24,7 +25,7 @@ use alefwall_watch::{
 use crate::{
     book::{self, Route, State, World},
     live::{
-        doors::{self, Opener, Port, Ports, Used},
+        doors::{self, Cause, Opener, Part, Port, Ports, Used},
         lines::{self, Line, Lines, Who},
     },
 };
@@ -159,21 +160,22 @@ fn world(kb: &[f64]) -> World {
             group,
             explained,
             rate: Some((down, up)),
-            unusual: None,
             icon: app.name.into(),
             maker: app.maker.into(),
             doing: app.doing.into(),
             to: app.to.into(),
             land: app.land.into(),
             today: (app.use_kb[1] * 1000.0) as u64,
-            amount: [amount(kb, 0), amount(app.use_kb[1], 1), amount(app.use_kb[2], 2), amount(app.use_kb[2] * 4.1, 3), amount(app.use_kb[2] * 37.0, 4)],
-            shown_in: [true; 5],
-            both: [(kb, 0), (app.use_kb[1], 1), (app.use_kb[2], 2), (app.use_kb[2] * 4.1, 3), (app.use_kb[2] * 37.0, 4)].map(|(all, range)| {
-                let down = all * if app.incoming { 0.95 } else { 0.5 };
-                Some([down, all - down].map(|kb| some(kb, range)))
-            }),
+            amount: amount(kb, 0),
+            used: some(app.use_kb[1], 1),
+            shown: true,
+            ever: true,
+            mixed: false,
+            both: {
+                let down = kb * if app.incoming { 0.95 } else { 0.5 };
+                Some([down, kb - down].map(|kb| some(kb, 0)))
+            },
             power: [down, up].map(|bytes| power(bytes / 1000.0)),
-            levels: [levels(app, 1), levels(app, 2), levels(app, 3), levels(app, 4)],
             hour: hour(app),
             file: app.file.into(),
             program: app.file.split(" (").next().unwrap_or(app.file).into(),
@@ -181,6 +183,10 @@ fn world(kb: &[f64]) -> World {
             signature,
             tool: None,
             reaches_out: true,
+            online: true,
+            steady: Some(down + up),
+            last: (kb < LEAST).then(|| local_minute() - app.name.len() as u64 * 7),
+            print: String::new(),
             skips_vpn: app.skips_vpn,
             route: match app.name {
                 MULLVAD => Route::Itself,
@@ -194,32 +200,48 @@ fn world(kb: &[f64]) -> World {
     let apps: Vec<_> = apps().iter().zip(kb).map(app).collect();
     let ports = doors::is_reading().then(ports);
     let lines = lines::is_listing().then(lines);
-    World { order: (0..apps.len()).collect(), apps, lines, ports, ..World::default() }
+    let new = apps.iter().position(|app| app.name == HELPER).map(|app| book::Note {
+        app,
+        minute: local_minute() - 200,
+        what: book::What::New,
+        title: "New, maker not known".into(),
+        words: "It has no signature, so nobody can say who made it. It was online for the first time today and has sent 9.4\u{a0}MB.".into(),
+    });
+    World { order: (0..apps.len()).collect(), notes: new.into_iter().collect(), apps, lines, ports, minute: local_minute(), ..World::default() }
 }
 
 /// Made-up open ports of the same apps.
 fn ports() -> Arc<Ports> {
     let all = lines();
     let who = |name: &str| all.all.iter().find(|line| line.who.name == name).map(|line| Who::clone(&line.who)).unwrap_or_default();
-    let port = |number: u16, udp: bool, here: bool| Port {
-        number,
-        tcp: !udp,
-        udp,
-        addresses: [if here { [127, 0, 0, 1] } else { [0; 4] }.into()].into(),
-        pids: [4000 + u32::from(number) % 900 * 4].into(),
-        ..Port::default()
+    let port = |part: Part, number: u16, udp: bool| {
+        let rule = Cause { id: "made-up".into(), name: "Made-up rule".into(), tied: number != 5353, limited: false, fixed: false };
+        Port {
+            number,
+            udp,
+            addresses: [if part == Part::Here { [127, 0, 0, 1] } else { [0; 4] }.into()].into(),
+            pids: [4000 + u32::from(number) % 900 * 4].into(),
+            why: if part == Part::Open { Why::Rules } else { Why::NoRule },
+            causes: (part == Part::Open).then_some(rule).into_iter().collect(),
+            kinds: [1].into(),
+            ..Port::default()
+        }
     };
-    let opener = |name: &str, ports: Vec<Port>| Opener { who: who(name), look: ports[0].look, ports };
+    let opener = |part: Part, name: &str, ports: &[(u16, bool)]| Opener { part, who: who(name), ports: ports.iter().map(|&(number, udp)| port(part, number, udp)).collect(), print: (name == HELPER).then(|| "c".repeat(64)) };
+    let many: Vec<_> = (0..14).map(|n| (51_200 + n * 7, true)).collect();
     Arc::new(Ports {
-        network: vec![
-            opener("setup_helper", vec![Port { look: true, ..port(4444, false, false) }]),
-            opener("Chrome", (0..6).map(|n| port(51_200 + n * 7, true, false)).collect()),
-            opener("Steam", vec![port(27_036, true, false)]),
-            opener("Windows Update", vec![port(445, false, false), port(5353, true, false), port(7680, false, false)]),
+        openers: vec![
+            opener(Part::Open, "setup_helper", &[(4444, false), (8700, true), (8800, true)]),
+            opener(Part::Open, "Steam", &[(27_036, false), (27_036, true)]),
+            opener(Part::Open, "Windows Update", &[(7680, false), (5353, true)]),
+            opener(Part::Kept, "Chrome", &many),
+            opener(Part::Kept, "Windows Update", &[(445, false)]),
+            opener(Part::Here, "Discord", &[(6463, false)]),
+            opener(Part::Here, "Steam", &[(27_060, false)]),
         ],
-        here: vec![opener("Discord", vec![port(6463, false, true)]), opener("Steam", vec![port(27_060, false, true)])],
         used: [(443, 6), (27_020, 1), (50_004, 1), (51_820, 1)].map(|(number, apps)| Used { number, apps }).into(),
         unread: Default::default(),
+        ruled: true,
     })
 }
 
@@ -307,18 +329,6 @@ pub const CONFLICTS: [Conflict; 4] = [
     Conflict::VpnBlocking,
 ];
 
-/// Made-up history from 0 to 1, oldest first: 24 hours, 7 days, 30 days or 53 weeks.
-fn levels(app: &App, range: usize) -> Vec<f32> {
-    let id = app.name.len() as f32 * 3.7 + f32::from(app.name.as_bytes()[0]);
-    let weight = (app.use_kb[range.min(2)] / BUSIEST[range.min(2)]).min(1.0).powf(0.35) as f32;
-    let level = |i: i32| {
-        let t = i as f32 * 1.9;
-        let wave = 0.55 + 0.28 * (t * 0.32 + id).sin() + 0.14 * (t * 0.85 + id * 2.0).sin();
-        weight * wave.clamp(0.08, 1.0)
-    };
-    (0..[24, 24, 7, 30, 53][range]).map(level).collect()
-}
-
 /// Below this many KB a second, or in all, there is as good as nothing.
 const LEAST: f64 = 0.5;
 
@@ -337,6 +347,7 @@ pub fn power(kb: f64) -> f32 {
 
 pub fn amount(kb: f64, range: usize) -> String {
     let (value, unit) = match kb {
+        _ if kb >= 1e9 => (kb / 1e9, "TB"),
         _ if kb >= 1e6 => (kb / 1e6, "GB"),
         _ if kb >= 1e3 => (kb / 1e3, "MB"),
         _ => (kb, "KB"),
@@ -383,7 +394,8 @@ mod tests {
         assert_eq!(amount(3_100.0, 0), "3.1 MB/s");
         assert_eq!(amount(48.0, 0), "48 KB/s");
         assert_eq!(amount(5_200_000.0, 1), "5.2 GB");
-        assert_eq!(first().headline(0, &state()), "7 apps online, 1 blocked");
+        assert_eq!(amount(1_173_000_000.0, 1), "1.2 TB");
+        assert_eq!(first().headline(7, &state()), "7 apps active, 1 blocked");
     }
 
     #[test]
@@ -402,8 +414,8 @@ mod tests {
         use alefwall_core::groups::Group;
         let world = first();
         let entries = |query: &str, folded: &[Group], state: &State| {
-            let shown = world.shown(query, crate::book::Filter::All, false, state, 0);
-            world.entries(&shown, !query.is_empty(), &folded.iter().copied().collect(), state, 0)
+            let shown: Vec<_> = world.order.iter().copied().filter(|&app| world.wanted(app, query, crate::book::Filter::All, false, state)).collect();
+            world.grouped(&shown, !query.is_empty(), &folded.iter().copied().collect(), state)
         };
         let heading = |group, apps, folded| Heading { group, apps, folded };
         let all = entries("", &[], &state());
@@ -416,7 +428,6 @@ mod tests {
         moved.moved.insert("Steam".into(), Group::Chat);
         assert_eq!(world.group(0, &moved), Group::Chat);
         assert_eq!(entries("steam", &[], &moved)[0], heading(Group::Chat, 1, false));
-        assert_eq!(world.mostly(&state()).as_deref(), Some("Most of it is games right now"));
         assert_eq!(all.iter().map(Entry::height).sum::<f32>(), 7.0 * 36.0 + 46.0 * world.apps.len() as f32);
     }
 
@@ -424,7 +435,7 @@ mod tests {
     fn filters_and_search() {
         use crate::book::Filter::*;
         let world = first();
-        let shown = |q, f, v, s: &State| world.shown(q, f, v, s, 0);
+        let shown = |q, f, v, s: &State| world.order.iter().copied().filter(|&app| world.wanted(app, q, f, v, s)).collect::<Vec<_>>();
         let none = state();
         let mut some = none.clone();
         some.hidden.extend(["Steam", HELPER].map(String::from));
@@ -436,7 +447,7 @@ mod tests {
         );
         assert_eq!(shown(" MULL ", All, true, &none), [at(MULLVAD)]);
         assert_eq!(shown("", All, false, &some).len(), 6);
-        assert_eq!(shown("", Hidden, true, &some), [at(HELPER), 0]);
+        assert_eq!(shown("", Hidden, true, &some), [0, at(HELPER)]);
         assert_eq!(shown("", Blocked, true, &some), [at(HELPER)]);
         assert!(shown("nothing", All, false, &none).is_empty());
         // A verified app that is blocked is never hidden with the verified ones.
@@ -449,11 +460,6 @@ mod tests {
         for app in apps() {
             assert!((0.0..=1.0).contains(&power(app.use_kb[0])));
             assert_eq!((power(0.4), some(0.4, 0), some(0.6, 0)), (0.0, "–".into(), "1 KB/s".into()));
-            for range in 1..3 {
-                let levels = levels(app, range);
-                assert_eq!(levels.len(), [0, 24, 7][range]);
-                assert!(levels.iter().all(|level| (0.0..=1.0).contains(level)));
-            }
         }
     }
 

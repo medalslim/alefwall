@@ -58,8 +58,13 @@ component LinkCells inherits HorizontalLayout {
             font-weight: 600;
             color: root.ink;
             horizontal-stretch: 1;
-            property <bool> hint: root.pointed && self.preferred-width > self.width;
-            changed hint => { if (self.hint) { Hover.show(root.link.app, root.absolute-position.x + 32px, root.absolute-position.y + root.height); } else { Hover.hide(root.link.app); } }
+            // The row can go on to another connection while someone points at it.
+            property <string> hint: root.pointed && self.preferred-width > self.width ? root.link.app : "";
+            property <string> shown;
+            changed hint => {
+                if (self.hint != "") { Hover.show(self.hint, root.absolute-position.x + 32px, root.absolute-position.y + root.height); } else { Hover.hide(self.shown); }
+                self.shown = self.hint;
+            }
         }
         if root.link.unknown: VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: @image-url("look.svg"); } }
     }
@@ -295,7 +300,7 @@ export component LinkDetails inherits Rectangle {
                 accessible-role: text;
                 accessible-label: fact.name + ": " + fact.value;
                 Text { width: 104px; text: fact.name; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
-                Text { horizontal-stretch: 1; text: fact.value; color: Theme.text; font-size: 13px; wrap: word-wrap; }
+                Text { horizontal-stretch: 1; text: fact.value; color: Theme.text; font-size: 13px; wrap: fact.name == "File" ? char-wrap : word-wrap; }
             }
             Rectangle { height: 16px; }
             Button { text: "Copy details"; solid: true; activated => { root.copy(); } }

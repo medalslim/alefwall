@@ -25,7 +25,11 @@ itself, and everything if there is no service, in `crates/app/src/live.rs`, `cra
   the others with made-up lists of cards. A VPN in a browser extension or in the router can't be
   seen from here, and another VPN's kill switch can't be recognised. A program counts as the VPN's
   own only if that is certain. If it isn't, nothing is left out and the window says that amounts may
-  be counted twice.
+  be counted twice. Of the VPN's own traffic only what goes to its server is left out.
+- **Rules of Windows Firewall** (`rules.rs`): only read, never changed, and only while the Ports page
+  is open. A copy without a window (`--read-rules`) reads them from the registry and ends, and does so
+  again when a rule or the network changes. If they can't be read, or a company decides them, the page
+  says that it isn't known who may connect.
 - **Search the web** (`search.rs`): only after a click. It opens the person's own browser at Google
   with the program's file name, and with the publisher if the signature is valid. Never the folder, an
   address or the name of the Windows account. The first time it says so and asks. Alefwall connects to
@@ -40,9 +44,14 @@ itself, and everything if there is no service, in `crates/app/src/live.rs`, `cra
   8 days and 1 MB at most, in `history.txt`, and one total a day for up to a year, 2 MB at most,
   in `history.days`. At most 200 new apps a day get their own row; the rest share one, "Many other
   programs", and still count. The window says so. When the file is full, programs with the shortest
-  history share that row first. The daily totals hold no addresses and no companies. Days when nothing
+  history share that row first. Each program file has its own row, and a Store app one for all its
+  versions. The window joins the versions of another app only if each file has a valid signature from
+  the same publisher. Amounts for each app and hour are kept for 8 days in `history.hours`, 2 MB at most.
+  `fine.txt` holds the unsigned programs you said you know. The daily totals hold no addresses and no companies. Days when nothing
   watched are "not recorded", not zero. What is new is saved about once a minute in
-  `history.recent`, 64 KB at most, so a crash costs a minute at most. Settings has "Delete history".
+  `history.recent`, 64 KB at most, so a crash costs a minute at most. Settings has "Delete history", which
+  deletes all of these. Up to 0.9.3 different apps could share a row. Those amounts can't be taken apart, so
+  the details say that they may include other apps, and a copy from before the change stays for a week.
 
 `crates/app/tests/only_watches.rs` fails if the program or its code contains anything that could
 filter, trace or open other programs. The one thing that can ask for administrator rights is the
@@ -65,13 +74,21 @@ conflict card. Only sample data has switches to block with.
 - **Data** (`crates/app/src/feed.rs`) comes in on its own thread. The window picks up what is ready
   and never waits for it.
 - **Long lists.** Only the rows in view exist and are drawn, and only their icons are read.
-- **Lines.** Today, This week and the details panel show history as a still line.
+- **Apps page.** On top, bars of what came and went in the last 24 hours, week, month or year. A click on
+  one lists the apps of that time, the most data first. Below, "Worth a look" says in a sentence why, for
+  at most five at once. Then come the apps that are active, those from the last 24 hours, and one line that
+  opens the quiet ones. Rows change places at most every 5 seconds and never under the pointer. The order
+  can also be by name or by groups. An app that is worth a look or that nobody can vouch for is never
+  green. The details show the last hour as a still line.
+- **Worth a look** (`notes.rs`). An app without a valid signature that is new, or one that sent much more
+  than usual. A note goes after eight days or with "This is fine", which holds for that exact file and
+  never makes it count as verified.
 - **Glass.** The panels are pictures drawn once by our own code, not Windows' own blur. The
   background is kept at half detail to save memory; its edges stay sharp.
 - **Colours.** Only for meaning, always with a word. Green goes through the VPN, blue around it,
   amber is worth a look, red is blocked. White means that no VPN is in use, and dim grey that it
-  can't be told. If two hold, red comes first, then amber, and the words still say the rest. Only
-  Now has VPN colours, because the history doesn't record the way. Switches and main buttons are
+  can't be told. If two hold, red comes first, then amber, and the words still say the rest. The history doesn't
+  record the way, so its bars have no VPN colours. Switches and main buttons are
   white. Small blue words are a little lighter than the blue in the tubes, to be readable. A test keeps text at 4.5 to 1 or more against the brightest glass under it.
 - **Switches** block or allow an app in the sample data, with Undo for 8 seconds. Blocking
   the VPN asks first.
@@ -85,12 +102,15 @@ conflict card. Only sample data has switches to block with.
   never be used to allow anything.**
 - **Conflicts** (`conflicts`). One card at a time, most serious first, at most two choices. One
   that was set aside stays quiet until it goes away and happens again.
-- **Sending more than usual** (`usual`). A line on Today and a note in the details, never a pop-up.
-  Today is compared with the app's own days that were counted for about as long, at least 7 of the
+- **Sending more than usual** (`usual`). A note under "Worth a look" and in the details, never a pop-up.
+  A day is compared with the app's own days that were counted for about as long, at least 7 of the
   last 60. It takes over 200 MB, four times a normal day and three times the busiest one, and it
   must not be a download. It says how much, and what often does that, never what it means.
   "This is normal" raises the bar. `crates/core/tests/uploads.rs` tries it on made-up weeks.
 - **Ports** (`ports`). Usual use in plain words. A program can use any port, so it is a hint.
+- **Who may connect** (`inbound`). Compares an open port with the rules of Windows Firewall: program,
+  service, port, TCP or UDP, kind of network and address. A rule that blocks wins. If a rule has something
+  in it that isn't understood, the answer is "not known", never a guess.
 
 - **Icons.** The program's own, or one plain window for programs that have none or whose files
   are never read.
@@ -100,8 +120,10 @@ conflict card. Only sample data has switches to block with.
   Rows that ended stay for a while, dimmed. While the pointer is over the list, rows don't move. What
   can't be named says why.
 - **Ports page** (`crates/app/src/live/doors.rs`). Windows' lists of waiting TCP ports and open UDP ports,
-  read only while the page is open. Nothing is tested from outside, so it never says that a port can be
-  reached from the internet. It warns only when an app has no verified maker and its port no usual use.
+  read only while the page is open. The rules of Windows Firewall decide whether an app stands under
+  "Other devices may connect", "Kept in by Windows Firewall" or "Only this PC". Nothing is tested, and a VPN
+  or another firewall may still stop a connection. The one warning is for an app without a signature that
+  other devices may connect to. "I know this app" quiets it until its file changes or it opens a new port.
 - **Save report** (`crates/app/src/report.rs`). A page to read and a CSV table, written by the window with
   the person's own rights and never over another file. Only the table has addresses. Cells that a
   spreadsheet could take for a formula are made harmless.
@@ -115,7 +137,7 @@ In `crates/app/src/safety.rs`. No network, no pop-ups, and it never restarts its
 - **Safe start.** A small `opening` file exists until the window has run for a second. If
   it is still there at the next start, app icons are left out and one line says so. Drawing
   is always in software, so there is no safer drawing mode to switch to.
-- **Settings** (the chosen time range, "Hide verified", Tips and the last tip shown) are written to a new file that then
+- **Settings** (the order of the list, "Hide verified", Tips and the last tip shown) are written to a new file that then
   replaces the old one. A damaged file is kept as `settings-damaged.txt`.
 - **One window.** A second start brings the open window to the front and ends. If that window
   doesn't answer within 2 seconds, a new one opens anyway. This holds for each signed-in person, and

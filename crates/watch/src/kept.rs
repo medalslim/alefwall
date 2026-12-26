@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use alefwall_core::diary::{Diary, MOST_BYTES};
+use alefwall_core::diary::{Diary, MOST_BYTES, forget_backup};
 use windows::Win32::{Foundation::FILETIME, System::{SystemInformation::GetLocalTime, Time::SystemTimeToFileTime}};
 
 /// What a person can ask to be done with their history.
@@ -64,6 +64,7 @@ impl Kept {
             (self.unsaved, self.old_unsaved) = (false, false);
             return;
         }
+        forget_backup(&self.file, false);
         // First the packed days, so that a day is never missing from both files.
         self.old_unsaved = self.old_unsaved && self.diary.save_old(&self.file).is_err();
         self.unsaved = self.old_unsaved || self.diary.save(&self.file).is_err();
@@ -110,13 +111,16 @@ impl Kept {
             return;
         }
         self.diary.set_keep(days);
+        if self.keeper.is_none() {
+            forget_backup(&self.file, true);
+        }
         self.unsaved = true;
         self.save();
     }
 
-    /// The person says that what an app sends today is normal.
+    /// The person says that what an app sent on the last days is normal.
     pub fn accept(&mut self, key: &str) {
-        let sent = self.diary.today(key, local_minute()).sent;
+        let sent = self.diary.most_sent(key, local_minute());
         if !self.order(Order::Accept(key.into())) {
             return;
         }

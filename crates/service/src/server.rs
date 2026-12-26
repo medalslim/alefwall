@@ -121,10 +121,19 @@ pub fn run(team: &Arc<Team>, owner: &str, books: &Arc<Mutex<Books>>, stop: &Arc<
     }
 }
 
+/// The icon needs to know how the service is, and nothing else.
+fn may(window: bool, question: &Question) -> bool {
+    window || matches!(question, Question::Status)
+}
+
 fn talk(end: &End, team: &Team, books: &Mutex<Books>, stop: &AtomicBool) {
     let mut pid = 0;
     // SAFETY: a question about our own handle.
-    if unsafe { GetNamedPipeClientProcessId(end.pipe(), &mut pid) }.is_err() || !team.knows(pid, &CLIENTS) {
+    if unsafe { GetNamedPipeClientProcessId(end.pipe(), &mut pid) }.is_err() {
+        return;
+    }
+    let [window, icon] = CLIENTS.map(|file| team.knows(pid, &[file]));
+    if !window && !icon {
         return;
     }
     // Windows tells who it is only after something was read.
@@ -134,7 +143,7 @@ fn talk(end: &End, team: &Team, books: &Mutex<Books>, stop: &AtomicBool) {
     let mut points = Points::new();
     let mut message = Ok(question);
     while let Ok(question) = &message {
-        let Some(question) = Question::read(question).filter(|question| points.pay(question)) else { break };
+        let Some(question) = Question::read(question).filter(|question| may(window, question) && points.pay(question)) else { break };
         let Some(answer) = locked(books).answer(me, &question) else { break };
         if stop.load(Ordering::Relaxed) || end.send(&answer.write(), SLOW).is_err() {
             break;

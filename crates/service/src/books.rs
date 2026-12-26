@@ -45,6 +45,7 @@ pub struct Seen {
     pub missed: bool,
     /// There were too many connections for the list, but nothing went uncounted.
     pub crowded: bool,
+    /// Without what a VPN carried, which was counted already for the apps it carries it for.
     pub amounts: HashMap<u32, Amount>,
     pub opened: Vec<(u32, IpAddr)>,
     /// All open connections, every now and then.
@@ -147,6 +148,7 @@ impl Person {
             return false;
         }
         diary.forget_future(local_minute());
+        let mut diary = diary.renamed();
         diary.join(self.kept.diary.clone());
         self.kept.replace(diary);
         self.save(time);
@@ -300,10 +302,7 @@ impl Books {
                 change(program);
             };
             for (&pid, amount) in &seen.amounts {
-                add(pid, &|program| {
-                    program.amount.down = program.amount.down.saturating_add(amount.down);
-                    program.amount.up = program.amount.up.saturating_add(amount.up);
-                });
+                add(pid, &|program| program.amount.join(*amount));
             }
             for (pid, _) in &seen.opened {
                 add(*pid, &|program| program.opened = program.opened.saturating_add(1));
@@ -455,13 +454,7 @@ impl Person {
             });
         }
         for (&pid, amount) in &seen.amounts {
-            // What a VPN carries was counted already, for the apps it carries it for.
-            if !seen.carriers.pids.contains(&pid) {
-                add(pid, &mut |did| {
-                    did.amount.down = did.amount.down.saturating_add(amount.down);
-                    did.amount.up = did.amount.up.saturating_add(amount.up);
-                });
-            }
+            add(pid, &mut |did| did.amount.join(*amount));
         }
         let (diary, minute) = (&mut self.kept.diary, seen.minute);
         diary.open(minute, seen.counting);
@@ -477,6 +470,7 @@ impl Person {
             if did.links + did.opened > 0 {
                 diary.connect(key, minute, did.links.max(did.opened), did.opened);
             }
+            self.kept.unsaved |= did.opened > 0 || did.amount != Amount::default();
             if did.amount != Amount::default() {
                 diary.count(key, minute, did.amount.up, did.amount.down);
             }
@@ -512,6 +506,7 @@ impl Person {
 mod tests {
     use super::*;
     use alefwall_service::wire::Answer;
+    use alefwall_watch::vpn::{Carries, Found, Search};
 
     const ANN: &str = "S-1-5-21-1-2-3-1001";
     const BEN: &str = "S-1-5-21-1-2-3-1002";
@@ -800,20 +795,45 @@ mod tests {
     }
 
     #[test]
-    fn a_vpns_own_traffic_is_not_counted_twice() {
-        let (mut books, root) = books("vpn");
+    fn amounts_after_a_save_in_the_same_minute_are_kept() {
+        let (mut books, root) = books("same-minute");
         books.welcome(ANN, 1).unwrap();
-        let mut look = seen(1);
-        look.amounts = HashMap::from([(4, Amount { down: 9, up: 9 }), (50, Amount { down: 9, up: 9 })]);
-        look.opened.clear();
-        look.sessions = HashMap::from([(4, 0), (50, 0)]);
-        look.paths = HashMap::from([(50, "C:\\Program Files\\Some VPN\\some-vpn.exe".into())]);
-        look.carriers.pids = [4, 50].into();
-        books.write(&look);
-        assert!(keys(&books, ANN).is_empty());
-        look.carriers.pids.clear();
-        books.write(&look);
-        assert!(keys(&books, ANN).contains(&WINDOWS_ITSELF.into()) && keys(&books, ANN).len() == 2);
+        let minute = local_minute();
+        let look = |time, down| Seen { minute, amounts: [(10, Amount { down, up: 0 })].into(), opened: vec![(10, [142, 250, 1, 1].into())], ..seen(time) };
+        books.write(&look(1, 100));
+        books.save_all();
+        books.write(&look(2, 50));
+        books.save_all();
+        let today = || Diary::load(&home::history(&root, ANN)).0.today(&key(Some(&ANNS.into()), 10), minute);
+        assert_eq!((today().received, today().links), (150, 2));
+        // And in the small file of the newest changes.
+        books.write(&look(60, 7));
+        assert_eq!(today().received, 157);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_vpn_that_goes_on_or_off_between_two_questions_changes_no_amount() {
+        let server: IpAddr = [203, 0, 113, 7].into();
+        let to = Ends { pid: 4, udp: true, local: [192, 168, 1, 5].into(), local_port: 1, remote: server, port: 51820 };
+        let on = Found { carries: Carries::All, in_windows: true, servers: vec![server], ..Found::default() };
+        let off = Found { carries: Carries::Nothing, ..Found::default() };
+        for (turn, looks) in [[(&off, 100), (&on, 300)], [(&on, 300), (&off, 100)]].into_iter().enumerate() {
+            let (mut books, root) = books(&format!("vpn-{turn}"));
+            let ann = books.welcome(ANN, 1).unwrap();
+            let mut search = Search::default();
+            for (time, (found, down)) in (1..).zip(looks) {
+                let amount = Amount { down, up: 0 };
+                let mut look = Seen { amounts: [(4, amount)].into(), flows: [(to, Heard { amount, ..Heard::default() })].into(), sessions: [(4, 0)].into(), opened: Vec::new(), ..seen(time) };
+                look.carriers = search.look(found, std::iter::empty(), &[], |_| None);
+                look.missed = search.leave_out(&look.carriers, &mut look.amounts, &look.flows);
+                books.write(&look);
+            }
+            let news = news(&mut books, ann);
+            assert_eq!(news.programs.iter().map(|program| program.amount.down).sum::<u64>(), 100);
+            assert!(!news.missed);
+            assert_eq!(books.people[ANN].kept.diary.today(WINDOWS_ITSELF, local_minute()).received, 100);
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 }

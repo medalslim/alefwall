@@ -4,7 +4,7 @@
 use std::{cell::RefCell, cmp::Ordering, collections::HashMap, fmt::Write, rc::Rc, sync::Arc};
 
 use alefwall_core::ports;
-use alefwall_watch::flows::State;
+use alefwall_watch::flows::{self, State};
 
 use crate::{
     book::Route,
@@ -13,6 +13,8 @@ use crate::{
 
 /// The height of a row.
 pub const ROW: f32 = 28.0;
+/// Rows that the list can grow to while the pointer is over it.
+const MOST_HELD: usize = flows::MOST;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Column {
@@ -90,6 +92,8 @@ impl List {
         let mut text = String::new();
         let mut new: Vec<_> = new.into_values().filter(|line| wanted(line, self.unknown_only, &self.query, &mut text)).cloned().collect();
         new.sort_unstable_by_key(|line| line.id);
+        // The rest comes when the pointer leaves. Taking rows away would move the others.
+        new.truncate(MOST_HELD.saturating_sub(self.shown.len()));
         self.shown.extend(new);
     }
 
@@ -365,6 +369,15 @@ mod tests {
         assert!(list.shown()[1].ended(), "but it does show what happened");
         list.pause(false);
         assert_eq!(ids(&list), [3, 4, 2]);
+        // Not without end, and what was there stays.
+        list.pause(true);
+        for turn in 1..=2 {
+            let many: Vec<_> = (0..MOST_HELD as u32).map(|n| line(turn * 100_000 + n, "a", 1)).collect();
+            list.take(&lines(&many));
+        }
+        assert_eq!((list.shown().len(), &ids(&list)[..3]), (MOST_HELD, &[3, 4, 2][..]));
+        list.pause(false);
+        assert!(list.shown().iter().all(|line| line.id >= 200_000));
     }
 
     #[test]

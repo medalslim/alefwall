@@ -22,7 +22,12 @@ use windows::{
     core::{GUID, HSTRING},
 };
 
-use crate::net::is_nearby;
+use alefwall_core::counting::Amount;
+
+use crate::{
+    flows::{Ends, Heard},
+    net::is_nearby,
+};
 
 /// A network card that is up.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -134,6 +139,8 @@ pub struct Search {
     of: Found,
     /// Every running program that contacted a VPN's server from outside the VPN.
     to: HashMap<IpAddr, HashMap<u32, PathBuf>>,
+    /// Servers that one of the VPN's programs was seen with.
+    reached: HashSet<IpAddr>,
 }
 
 impl Search {
@@ -142,7 +149,7 @@ impl Search {
     /// program has a number now, because Windows uses numbers again.
     pub fn look(&mut self, found: &Found, seen: impl Iterator<Item = (u32, IpAddr, IpAddr)>, known: &[u32], path: impl Fn(u32) -> Option<PathBuf>) -> Carriers {
         if self.of != *found {
-            (self.of, self.to) = (found.clone(), HashMap::new());
+            *self = Self { of: found.clone(), ..Self::default() };
         }
         if found.by_programs > 0 && !found.servers.is_empty() {
             for all in self.to.values_mut() {
@@ -175,6 +182,41 @@ impl Search {
             pids.insert(4);
         }
         Carriers { pids, unsure }
+    }
+
+    /// Takes out of the amounts what these programs sent to the VPN's servers and got from them.
+    /// The rest is their own, such as Windows' shared folders. `flows` is what each connection
+    /// moved in the same time. Returns whether some of it was in no connection. That is left out
+    /// too, because nobody can tell what it was.
+    pub fn leave_out(&mut self, carriers: &Carriers, amounts: &mut HashMap<u32, Amount>, flows: &HashMap<Ends, Heard>) -> bool {
+        let of = &self.of;
+        let outside = |ends: &Ends| carriers.pids.contains(&ends.pid) && !of.addresses.contains(&ends.local);
+        let servers = flows.keys().filter(|ends| outside(ends) && of.servers.contains(&ends.remote));
+        self.reached.extend(servers.map(|ends| ends.remote));
+        // Some VPNs send their packets without telling Windows of a way to the server. Then
+        // it can be any public address.
+        let known = self.reached.len() >= (of.by_programs + usize::from(of.in_windows)).max(1);
+        let carried = |ends: &Ends| {
+            let there = if known { of.servers.contains(&ends.remote) } else { !is_nearby(ends.remote) };
+            // WireGuard in Windows uses only UDP.
+            outside(ends) && there && (ends.pid != 4 || ends.udp)
+        };
+        let mut unclear = false;
+        for pid in &carriers.pids {
+            let Some(all) = amounts.remove(pid) else { continue };
+            let (mut told, mut own) = (Amount::default(), Amount::default());
+            for (ends, heard) in flows.iter().filter(|(ends, _)| ends.pid == *pid) {
+                told.join(heard.amount);
+                if !carried(ends) {
+                    own.join(heard.amount);
+                }
+            }
+            unclear |= all.down > told.down || all.up > told.up;
+            if own != Amount::default() {
+                amounts.insert(*pid, own);
+            }
+        }
+        unclear
     }
 }
 
@@ -480,6 +522,41 @@ mod tests {
         let wire = find(&[lan(), card(VPN, VIRTUAL, "wireguard", "")], &by(VPN, None));
         assert_eq!(search.look(&wire, std::iter::empty(), &[], program), Carriers { pids: [4].into(), unsure: false });
         assert_eq!(search.look(&Found { carries: Carries::Nothing, ..Found::default() }, std::iter::empty(), &[70], program), Carriers::default());
+    }
+
+    #[test]
+    fn only_what_goes_to_the_vpns_server_is_left_out() {
+        let [server, far, folder, home, inside]: [IpAddr; 5] = ["203.0.113.7", "198.51.100.4", "10.0.5.9", "10.0.5.2", "10.0.9.2"].map(|end| end.parse().unwrap());
+        let flow = |pid, udp, local, remote, down| (Ends { pid, udp, local, local_port: 1, remote, port: 2 }, Heard { amount: Amount { down, up: down / 10 }, ..Heard::default() });
+        let amounts = |found: &Found, known: &[u32], flows: &[(Ends, Heard)], more: u64| {
+            let flows: HashMap<_, _> = flows.iter().copied().collect();
+            let mut amounts = HashMap::<u32, Amount>::new();
+            flows.iter().for_each(|(ends, heard)| amounts.entry(ends.pid).or_default().join(heard.amount));
+            amounts.values_mut().for_each(|amount| amount.down += more);
+            let mut search = Search::default();
+            let carriers = search.look(found, flows.keys().map(|ends| (ends.pid, ends.local, ends.remote)), known, program);
+            let unclear = search.leave_out(&carriers, &mut amounts, &flows);
+            let mut left: Vec<_> = amounts.into_iter().map(|(pid, amount)| (pid, amount.down)).collect();
+            left.sort();
+            (left, unclear)
+        };
+        // WireGuard in Windows, and a shared folder by Windows itself.
+        let wire = Found { carries: Carries::All, addresses: vec![inside], in_windows: true, by_programs: 0, servers: vec![server] };
+        let all = [flow(4, true, home, server, 700), flow(4, false, home, folder, 300), flow(60, false, inside, far, 650)];
+        assert_eq!(amounts(&wire, &[], &all, 0), (vec![(4, 300), (60, 650)], false));
+        assert_eq!(amounts(&Found { servers: Vec::new(), ..wire.clone() }, &[], &all, 0), (vec![(4, 300), (60, 650)], false), "the server is not known");
+        // The VPN's program also asks for news, around the VPN and through it.
+        let own = [flow(4, true, home, server, 700), flow(70, false, home, far, 20), flow(70, false, inside, far, 5)];
+        assert_eq!(amounts(&wire, &[70], &own, 0), (vec![(70, 25)], false));
+        assert_eq!(amounts(&wire, &[70], &own[1..], 0), (vec![(70, 5)], false), "until the server was seen, it may be the VPN");
+        // A program that carries it.
+        let open = Found { in_windows: false, by_programs: 1, ..wire.clone() };
+        assert_eq!(amounts(&open, &[], &[flow(50, false, home, server, 700), flow(50, false, home, far, 300)], 0), (vec![(50, 300)], false));
+        // More bytes than the connections had.
+        assert_eq!(amounts(&wire, &[], &all[..2], 1_000), (vec![(4, 300)], true));
+        // Without a VPN everything counts.
+        let nothing = Found { carries: Carries::Nothing, ..Found::default() };
+        assert_eq!(amounts(&nothing, &[70], &own, 0), (vec![(4, 700), (70, 25)], false));
     }
 
     /// Any program can contact the VPN's server, so doing it alone for a second proves little.

@@ -1,26 +1,40 @@
-// The Ports page: which ports are open, for whom, and which are used to connect out.
+// The Ports page: which ports are open, who can reach them, and what your apps connect to.
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Press, Label, Soft, AppIcon } from "parts.slint";
+import { Theme, Hover, Press, Label, Soft, AppIcon, Button } from "parts.slint";
+import { LinkFact } from "list.slint";
+
+export struct PortNumber {
+    // 0 "TCP" or "UDP", 1 a number, 2 more or fewer of them
+    kind: int,
+    text: string,
+    label: string,
+    // The place of the port in its app.
+    at: int,
+    // Its place among the things to press in this row.
+    pick: int,
+    line: int,
+    column: int,
+    chosen: bool,
+}
 
 export struct PortRow {
     // Its place in the list. Below 0 there is none.
     index: int,
     y: length,
     height: length,
-    // 0 heading, 1 app, 2 one of its ports, 3 nothing here, 4 used to connect out
+    // 0 heading, 1 app, 3 nothing here, 4 used to connect out, 5 heading that folds
     kind: int,
     icon: string,
     name: string,
     note: string,
     // Why it is worth a look. Empty for nearly all.
     why: string,
-    warn: bool,
     port: string,
     usual: string,
-    // It has more ports than one, and all are shown.
-    many: bool,
+    numbers: [PortNumber],
+    picks: int,
+    folds: bool,
     unfolded: bool,
-    chosen: bool,
     spoken: string,
 }
 
@@ -29,43 +43,65 @@ component Mono inherits Label {
     font-size: 13px;
 }
 
-component Cells inherits Rectangle {
+// Name and maker, and what is worth a look.
+component Who inherits Rectangle {
     in property <PortRow> item;
-    in property <length> usual-width;
-    if root.item.kind == 0: VerticalLayout {
-        padding-left: 8px;
-        padding-bottom: 8px;
-        alignment: end;
-        Label { text: root.item.name; font-size: 15px; font-weight: 600; }
-        Soft { text: root.item.note; font-size: 13px; }
+    in property <bool> pointed;
+    AppIcon { x: 8px; y: 6px; size: 30px; app: root.item.icon; }
+    title := Label {
+        x: 50px;
+        y: 0px;
+        width: root.width - 50px;
+        height: 20px;
+        text: root.item.name;
+        font-weight: 600;
+        property <string> hint: root.pointed && self.preferred-width > self.width ? root.item.name : "";
+        property <string> shown;
+        changed hint => {
+            if (self.hint != "") { Hover.show(self.hint, root.absolute-position.x + 50px, root.absolute-position.y + 44px); } else { Hover.hide(self.shown); }
+            self.shown = self.hint;
+        }
     }
-    if root.item.kind > 0: HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 16px;
-        spacing: 12px;
-        if root.item.kind == 1: VerticalLayout { alignment: center; AppIcon { size: 30px; app: root.item.icon; } }
-        if root.item.kind == 1: VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 1;
-            Label { text: root.item.name; font-weight: 600; }
-            HorizontalLayout {
-                alignment: start;
-                spacing: 6px;
-                if root.item.why != "": VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: @image-url("look.svg"); } }
-                Soft { text: root.item.why != "" ? root.item.why : root.item.note; font-size: 12px; color: root.item.why != "" ? Theme.look : Theme.soft; }
+    Soft { x: 50px; y: 20px; width: root.width - 50px; height: 18px; text: root.item.note; font-size: 12px; }
+    if root.item.why != "": Image { x: 50px; y: 42px; width: 12px; height: 12px; source: @image-url("look.svg"); }
+    if root.item.why != "": Soft { x: 68px; y: 39px; width: root.width - 68px; height: 18px; text: root.item.why; font-size: 12px; color: Theme.look; }
+}
+
+component Numbers inherits Rectangle {
+    in property <PortRow> item;
+    in property <length> cell;
+    // The one that the keyboard is on.
+    in property <int> picked: -1;
+    callback choose(pick: int);
+    for number in root.item.numbers: Rectangle {
+        x: number.column * root.cell;
+        y: number.line * 28px;
+        width: number.kind == 2 ? 2 * root.cell : root.cell;
+        height: 28px;
+        if number.kind == 0: Label { x: 0px; width: root.cell - 6px; horizontal-alignment: right; text: number.text; font-size: 12px; color: Theme.dim; vertical-alignment: center; height: 28px; }
+        if number.kind > 0: Rectangle {
+            x: 0px;
+            y: 2px;
+            width: number.kind == 2 ? words.preferred-width + 16px : root.cell - 4px;
+            height: 24px;
+            border-radius: 7px;
+            background: number.chosen ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+            border-width: root.picked == number.pick ? 2px : 0px;
+            border-color: #FFFFFF;
+            accessible-role: button;
+            accessible-label: number.label;
+            accessible-item-selected: number.chosen;
+            accessible-action-default => { root.choose(number.pick); }
+            touch := TouchArea { clicked => { root.choose(number.pick); } }
+            words := Label {
+                text: number.text;
+                font-family: number.kind == 1 ? "Cascadia Mono" : "Segoe UI Variable Text";
+                font-size: 13px;
+                color: number.kind == 1 ? Theme.text : Theme.soft;
+                horizontal-alignment: center;
             }
         }
-        if root.item.kind == 2: Rectangle { horizontal-stretch: 1; }
-        if root.item.kind == 2 && root.item.warn: VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: @image-url("look.svg"); } }
-        if root.item.kind == 3: Soft { text: root.item.name; horizontal-stretch: 1; }
-        if root.item.kind < 3 && root.item.port != "": Mono { width: 48px; text: root.item.port; horizontal-alignment: right; }
-        if root.item.kind < 3: Label { width: root.usual-width; text: root.item.usual; font-size: 13px; color: Theme.soft; }
-        if root.item.kind < 3: Text { width: 14px; text: root.item.many ? (root.item.unfolded ? "\u{E70E}" : "\u{E70D}") : ""; font-family: "Segoe Fluent Icons"; font-size: 11px; color: Theme.dim; vertical-alignment: center; }
-        if root.item.kind == 4: Mono { width: 48px; text: root.item.port; horizontal-alignment: right; }
-        if root.item.kind == 4: Label { text: root.item.usual; font-size: 13px; horizontal-stretch: 1; }
-        if root.item.kind == 4: Label { width: 72px; text: root.item.note; font-size: 13px; color: Theme.soft; horizontal-alignment: right; }
     }
-    if root.item.kind > 0: Rectangle { x: 8px; y: parent.height - 1px; width: parent.width - 24px; height: 1px; background: Theme.line; }
 }
 
 export component PortList inherits Rectangle {
@@ -75,8 +111,15 @@ export component PortList inherits Rectangle {
     in property <length> content;
     in-out property <length> scrolled;
     out property <length> seen;
+    // Numbers below the name, and how many fit in a line.
+    out property <bool> narrow: root.width < 640px;
+    out property <int> fit: floor((root.narrow ? root.width - 74px : root.width - root.side - 16px) / root.cell);
+    property <length> cell: 54px;
+    property <length> side: round(root.width * 0.46 / 1px) * 1px;
+    property <int> picked-row: -1;
+    property <int> picked;
     callback look();
-    callback choose(index: int);
+    callback choose(index: int, pick: int);
 
     list := ScrollView {
         width: root.width;
@@ -91,28 +134,41 @@ export component PortList inherits Rectangle {
         property <length> height-seen: self.visible-height;
         changed height-seen => { root.seen = self.height-seen; root.look(); }
         init => { root.seen = self.height-seen; root.look(); }
+        property <int> fits: root.fit + (root.narrow ? 1000 : 0);
+        changed fits => { root.look(); }
         property <length> at: root.scrolled;
         changed at => { root.look(); }
         property <length> furthest: min(0px, self.visible-height - root.content);
         changed furthest => { root.scrolled = max(self.furthest, root.scrolled); }
         for row in root.rows: Rectangle {
-            property <bool> clicks: row.kind == 1 || row.kind == 2;
-            y: row.index < 0 ? -100px : row.y;
+            property <bool> clicks: row.kind == 1 || row.kind == 5;
+            property <bool> pointed;
+            property <bool> focused;
+            property <int> pick: self.focused && root.picked-row == row.index ? min(root.picked, row.picks - 1) : -1;
+            y: row.index < 0 ? -200px : row.y;
             height: row.height;
             width: list.visible-width;
             visible: row.index >= 0;
             if !self.clicks: Rectangle { accessible-role: text; accessible-label: row.spoken; }
             if self.clicks: Press {
-                width: parent.width;
-                height: parent.height;
-                radius: 8px;
-                rest: row.chosen ? Theme.selected : transparent;
+                y: row.kind == 5 ? 20px : 0px;
+                width: parent.width - 8px;
+                height: parent.height - self.y;
+                radius: 10px;
                 label: row.spoken;
-                expandable: row.many;
+                hint: row.picks > 1 ? "Left and Right choose a port" : "";
+                expandable: row.folds;
                 expanded: row.unfolded;
-                activated => { root.choose(row.index); }
+                sideways: row.picks > 1;
+                activated => { root.choose(row.index, parent.pick); }
+                side(by) => {
+                    root.picked = max(0, min(row.picks - 1, (root.picked-row == row.index ? root.picked : 0) + by));
+                    root.picked-row = row.index;
+                }
+                changed pointed => { parent.pointed = self.pointed; }
                 // Keeps what the keyboard is on in view.
                 changed focused => {
+                    parent.focused = self.focused;
                     if (self.focused) {
                         if (row.y + root.scrolled < 0px) {
                             root.scrolled = -row.y;
@@ -122,7 +178,139 @@ export component PortList inherits Rectangle {
                     }
                 }
             }
-            Cells { width: parent.width; height: parent.height; item: row; usual-width: root.width < 640px ? 118px : 230px; }
+            if row.kind == 0: VerticalLayout {
+                padding-left: 8px;
+                padding-bottom: 8px;
+                alignment: end;
+                Label { text: row.name; font-size: 15px; font-weight: 600; }
+                Soft { text: row.note; font-size: 13px; }
+            }
+            if row.kind == 1: Who {
+                x: 0px;
+                y: 8px;
+                width: root.narrow ? parent.width - 16px : root.side - 16px;
+                height: 58px;
+                item: row;
+                pointed: parent.pointed && row.index >= 0;
+            }
+            if row.kind == 1: Numbers {
+                x: (root.narrow ? 50px : root.side) - 24px;
+                y: root.narrow ? (row.why != "" ? 66px : 48px) : 6px;
+                width: root.fit * root.cell;
+                height: row.height - self.y - 26px;
+                item: row;
+                cell: root.cell;
+                picked: parent.pick;
+                choose(pick) => { root.choose(row.index, pick); }
+            }
+            if row.kind == 1: Soft { x: root.narrow ? 50px : root.side; y: parent.height - 26px; width: parent.width - self.x - 16px; height: 18px; text: row.usual; font-size: 12px; }
+            if row.kind == 3: Soft { x: 8px; height: parent.height; vertical-alignment: center; text: row.name; }
+            if row.kind == 4: HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 24px;
+                spacing: 12px;
+                Mono { width: 48px; text: row.port; horizontal-alignment: right; }
+                Label { text: row.usual; font-size: 13px; horizontal-stretch: 1; }
+                Label { width: 72px; text: row.note; font-size: 13px; color: Theme.soft; horizontal-alignment: right; }
+            }
+            if row.kind == 5: HorizontalLayout {
+                y: 20px;
+                height: parent.height - 20px;
+                padding-left: 8px;
+                padding-right: 24px;
+                Label { text: row.name; font-size: 15px; font-weight: 600; horizontal-stretch: 1; }
+                Text { text: row.unfolded ? "\u{E70E}" : "\u{E70D}"; font-family: "Segoe Fluent Icons"; font-size: 11px; color: Theme.dim; vertical-alignment: center; }
+            }
+            if row.kind == 1 || row.kind == 3 || row.kind == 4: Rectangle { x: 8px; y: parent.height - 1px; width: parent.width - 24px; height: 1px; background: Theme.line; }
+        }
+    }
+}
+
+export component PortDetails inherits Rectangle {
+    in property <string> icon;
+    in property <string> name;
+    in property <string> maker;
+    in property <string> doubt;
+    in property <string> title;
+    in property <string> use;
+    in property <string> reach;
+    in property <bool> warns;
+    in property <bool> known;
+    in property <bool> can-know;
+    in property <[LinkFact]> facts;
+    in property <bool> has-app;
+    callback close();
+    callback copy();
+    callback show-app();
+    callback search();
+    callback know(yes: bool);
+    accessible-role: groupbox;
+    accessible-label: root.name + ", " + root.title;
+    ScrollView {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        content-width: self.visible-width;
+        horizontal-scrollbar-policy: always-off;
+        VerticalLayout {
+            padding: 24px;
+            alignment: start;
+            HorizontalLayout {
+                spacing: 14px;
+                padding-right: -12px;
+                AppIcon { size: 48px; app: root.icon; }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Label { text: root.name; font-size: 17px; font-weight: 600; wrap: word-wrap; overflow: clip; }
+                    Soft { text: root.maker; font-size: 14px; wrap: word-wrap; overflow: clip; }
+                }
+                Press {
+                    width: 44px;
+                    height: 44px;
+                    label: "Close details";
+                    over: Theme.selected;
+                    activated => { root.close(); }
+                    Text { text: "\u{E711}"; font-family: "Segoe Fluent Icons"; font-size: 14px; color: Theme.soft; }
+                }
+            }
+            Rectangle { height: 16px; }
+            VerticalLayout {
+                padding-bottom: 16px;
+                spacing: 4px;
+                Label { text: root.title; font-size: 15px; font-weight: 600; accessible-role: text; }
+                Text { text: root.use; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+                Text { text: root.reach; color: Theme.text; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+            }
+            if root.warns: VerticalLayout {
+                padding-bottom: 16px;
+                spacing: 8px;
+                Text { text: "No signature, and other devices may connect to it."; color: Theme.look; font-size: 15px; font-weight: 600; wrap: word-wrap; accessible-role: text; }
+                Text { text: root.can-know ? "If you know this app, choose I know this app. If not, search the web for it." : "If you don't know this app, search the web for it."; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+                if root.can-know: Button { text: "I know this app"; hint: "Quiet until its file changes or it opens a new port to others"; activated => { root.know(true); } }
+                Button { text: "Search the web"; activated => { root.search(); } }
+            }
+            if root.known: VerticalLayout {
+                padding-bottom: 16px;
+                spacing: 8px;
+                Text { text: "You know this app. The note comes back if its file changes or it opens a new port to others."; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+                Button { text: "I'm not sure any more"; activated => { root.know(false); } }
+            }
+            if root.doubt != "" && !root.warns && !root.known: Text { text: root.doubt; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+            for fact in root.facts: HorizontalLayout {
+                padding-top: 5px;
+                padding-bottom: 5px;
+                spacing: 12px;
+                accessible-role: text;
+                accessible-label: fact.name + ": " + fact.value;
+                Text { width: 104px; text: fact.name; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+                Text { horizontal-stretch: 1; text: fact.value; color: Theme.text; font-size: 13px; wrap: fact.name == "File" ? char-wrap : word-wrap; }
+            }
+            Rectangle { height: 16px; }
+            Button { text: "Copy details"; solid: true; activated => { root.copy(); } }
+            Rectangle { height: 8px; }
+            if root.has-app: Button { text: "Show the app"; activated => { root.show-app(); } }
         }
     }
 }

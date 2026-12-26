@@ -58,7 +58,7 @@ impl Storm {
         look.opened = self.news.since(&look.links);
         let about = |path: &Path| {
             let name = file_name(&path.to_string_lossy()).trim_end_matches(".exe").to_string();
-            Some(About { name: Some(name), signature: Signature::None, tool: false, says: None })
+            Some(About { name: Some(name), signature: Signature::None, tool: false, says: None, print: None })
         };
         let mut world = self.book.write(&look, &mut self.kept, about);
         if lines::is_listing() {
@@ -70,7 +70,7 @@ impl Storm {
             let door = |pid, port| Door { pid, udp: false, address: [0, 0, 0, 0].into(), port };
             let mut open: Vec<_> = (0..self.apps).map(|n| door(100 + n * 4, 2000 + n as u16)).collect();
             open.extend((0..900).map(|n| door(100, 10_000 + n)));
-            world.ports = Some(Arc::new(doors::put_together(&open, &look, &world, &HashMap::new(), about)));
+            world.ports = Some(Arc::new(doors::put_together(&open, Some(&super::made_up_wall()), &look, &world, &HashMap::new(), about)));
         }
         // Seldom, because hours pass here in seconds, and all of it goes to the disk.
         if self.turn % 120 == 0 {
@@ -101,7 +101,7 @@ mod tests {
             let shared = usize::from(world.app(alefwall_core::diary::OTHERS).is_some());
             assert!(turn == 0 || shared == 1);
             assert_eq!(world.apps.len(), 500 + shared);
-            assert!(world.shown("", Filter::All, false, &State::default(), 0).len() >= 500);
+            assert!(world.order.iter().filter(|&&app| world.wanted(app, "", Filter::All, false, &State::default())).count() >= 500);
             assert!(turn == 0 || world.apps.iter().any(|app| app.power[0] > 0.0));
         }
         assert!(slowest < Duration::from_millis(500), "{slowest:?}");
@@ -111,8 +111,8 @@ mod tests {
         let mut other = Storm::new(300, &folder);
         other.book.place("something else".into(), "");
         let world = other.look();
-        let hidden = world.shown("", Filter::Hidden, false, &state, 0);
-        assert_eq!(hidden.iter().map(|&i| world.apps[i].name.as_str()).collect::<Vec<_>>(), ["example250"]);
+        let hidden: Vec<_> = world.order.iter().filter(|&&app| world.wanted(app, "", Filter::Hidden, false, &state)).collect();
+        assert_eq!(hidden.iter().map(|&&i| world.apps[i].name.as_str()).collect::<Vec<_>>(), ["example250"]);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

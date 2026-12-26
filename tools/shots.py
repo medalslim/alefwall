@@ -33,4 +33,4 @@ for raw in out.glob("*.rgba"):
     raw.unlink()
 found = len(list(out.glob("*.png")))
 print(found, "pictures")
-assert found == 30 * len(scales) * len(widths.split(",")) + 8 * len(scales)
+assert found == 36 * len(scales) * len(widths.split(",")) + 8 * len(scales)

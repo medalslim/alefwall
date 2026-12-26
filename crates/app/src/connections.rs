@@ -1,7 +1,7 @@
 //! Connects the List view with what `list.rs` arranges.
 
 use alefwall_watch::flows::Unread;
-use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use alefwall_watch::kept::local_minute;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
@@ -18,12 +18,16 @@ pub struct Connections {
     list: List,
     slots: Rc<VecModel<LinkRow>>,
     facts: Rc<VecModel<LinkFact>>,
+    /// What each slot was written from.
+    written: RefCell<Vec<Option<Written>>>,
     /// What the details are about. It stays there after its row is gone.
-    open: Option<std::sync::Arc<Line>>,
+    open: Option<Arc<Line>>,
     /// Takes the message away after a while.
     fade: Timer,
 }
 
+/// The place in the list, the connection and the minute.
+type Written = (usize, Arc<Line>, u64);
 type Mine = Rc<RefCell<Connections>>;
 
 impl Connections {
@@ -31,7 +35,7 @@ impl Connections {
         let (slots, facts) = (Rc::<VecModel<_>>::default(), Rc::<VecModel<_>>::default());
         window.set_links(ModelRc::from(slots.clone()));
         window.set_link_facts(ModelRc::from(facts.clone()));
-        Rc::new(RefCell::new(Self { list: List::default(), slots, facts, open: None, fade: Timer::default() }))
+        Rc::new(RefCell::new(Self { list: List::default(), slots, facts, written: RefCell::default(), open: None, fade: Timer::default() }))
     }
 
     /// Brings the view up to date.
@@ -88,7 +92,15 @@ impl Connections {
         }
         let first = ((-window.get_link_scrolled() / ROW).floor().max(0.0) as usize).saturating_sub(2);
         let (theme, now) = (window.global::<Theme>(), local_minute());
+        let mut written = self.written.borrow_mut();
+        written.resize(count, None);
         for index in first..first + count {
+            let was = &mut written[index % count];
+            let same = was.as_ref().zip(shown.get(index)).is_some_and(|(was, line)| was.0 == index && Arc::ptr_eq(&was.1, line) && was.2 == now);
+            if same {
+                continue;
+            }
+            *was = shown.get(index).map(|line| (index, line.clone(), now));
             let row = match shown.get(index) {
                 Some(line) => row(line, index, now, &theme),
                 None => LinkRow { index: -1, id: -1, ..LinkRow::default() },

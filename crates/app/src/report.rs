@@ -97,9 +97,9 @@ fn table(page: &mut String, heads: [&str; 2], rows: impl IntoIterator<Item = [St
 fn attention(world: &World, state: &State, at: usize) -> Option<(u8, String)> {
     let app: &App = &world.apps[at];
     let tool = app.tool.filter(|_| app.reaches_out).map(|tool| (0, format!("{}. {}", tool.title(), tool.why())));
-    let unusual = app.unusual.as_ref().map(|unusual| (1, format!("Sending more than usual. {}", unusual.words)));
+    let notes = world.notes.iter().filter(|note| note.app == at).map(|note| (1, format!("{}. {}", note.title, note.words)));
     let unsure = (world.group(at, state) == Group::Unsure).then(|| (2, format!("{} {}", app.explained.what, app.explained.why)));
-    let all: Vec<_> = [tool, unusual, unsure].into_iter().flatten().collect();
+    let all: Vec<_> = tool.into_iter().chain(notes).chain(unsure).collect();
     let first = all.first()?.0;
     Some((first, all.into_iter().map(|(_, why)| why).collect::<Vec<_>>().join(" ")))
 }
@@ -139,7 +139,7 @@ pub fn page(world: &World, state: &State, vpn: [&str; 2], when: &Moment) -> Stri
     if busy.is_empty() {
         page += "<p>None yet.</p>\n";
     } else {
-        table(&mut page, ["App", world.measure(1)], busy.into_iter().take(10).map(|app| [app.name.clone(), app.amount[1].clone()]));
+        table(&mut page, ["App", world.measure_today()], busy.into_iter().take(10).map(|app| [app.name.clone(), app.used.clone()]));
     }
 
     page += "<h2>VPN</h2>\n";
@@ -307,7 +307,7 @@ mod tests {
         world.apps[helper].name = "<script>alert(1)</script>".into();
         let page = page(&world, &State::default(), ["VPN on", "1 app around it"], &moment());
         let place = |text: &str| page.find(text).unwrap_or_else(|| panic!("{text}\n{page}"));
-        let order = ["2026-01-02, 03:04", "Needs attention", "Sending more than usual", "&lt;script&gt;", "New this week", "Busiest apps today", "VPN on", "Not identified", "blocks nothing"];
+        let order = ["2026-01-02, 03:04", "Needs attention", "Sent more than usual", "&lt;script&gt;", "New this week", "Busiest apps today", "VPN on", "Not identified", "blocks nothing"];
         assert!(order.is_sorted_by_key(|text| place(text)));
         assert!(!page.contains("<script"));
         for line in &world.lines.as_ref().unwrap().all {

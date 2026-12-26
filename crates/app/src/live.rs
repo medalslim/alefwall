@@ -5,14 +5,17 @@ mod data;
 mod files;
 pub mod doors;
 pub mod lines;
+pub mod makers;
+pub mod notes;
 mod names;
+mod rules;
 mod service;
 #[cfg(any(test, feature = "trial"))]
 pub mod storm;
 
 use alefwall_watch::flows::Unread;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     net::IpAddr,
     path::{Path, PathBuf},
     sync::{
@@ -25,12 +28,13 @@ use std::{
 use alefwall_core::{
     companies::{self, Company},
     counting::Amount,
-    diary::{Day, Diary, OTHERS},
+    diary::{Day, Diary, OTHERS, is_cut},
     explain::{Facts, explain},
     groups::{self, Group},
     misused,
     parts,
     ports,
+    programs,
     usual,
     verified::Signature,
 };
@@ -46,6 +50,7 @@ use service::Talk;
 use lines::Table;
 pub use alefwall_watch::{apps::hands_off, kept::{History, Kept, history}, net::program};
 pub use files::{READ_FILES, read_for_window};
+pub use rules::{READ_RULES, read_for_window as read_rules_for_window};
 use files::{About, Files};
 use alefwall_tray::{
     mullvad::{Mullvad, Status},
@@ -61,10 +66,11 @@ use alefwall_watch::{
 #[cfg(any(test, feature = "trial"))]
 use {
     alefwall_service::wire::{Links, Row},
+    alefwall_core::inbound::Wall,
     alefwall_watch::{flows::{Ends, Flows, Heard, Listed, State}, net::Door},
 };
 
-use crate::safety::locked;
+use crate::{safety::locked, when};
 use crate::book::{App, Live, Place, Route, Unusual, Vpn, World};
 
 /// Whether anyone can see the window. If not, it looks less often.
@@ -82,6 +88,11 @@ pub fn pause() -> Duration {
 const LINGER: f64 = 60.0;
 /// Speeds are the average of this many seconds, so that they can be read.
 const EVEN: f64 = 3.0;
+/// And for the order of the list, of this many, so that rows stay where they are.
+const STEADY: f64 = 10.0;
+/// Bytes a second that make an app active, and bytes in an hour that make it worth a line later.
+const WORTH: f64 = 500.0;
+const WORTH_LATER: u64 = 100_000;
 /// Seconds between two saves of the whole history. In between, a small file takes what is
 /// new, so that a crash costs a minute at most and little is written.
 const SAVE: f64 = 900.0;
@@ -98,6 +109,10 @@ struct Known {
     /// each took, and what moved in it.
     rate: (f64, f64),
     moved: Vec<(f64, Amount)>,
+    /// Bytes each second, evened out over a longer time, and the last minute with any worth
+    /// a line.
+    steady: f64,
+    active_at: Option<u64>,
 }
 
 /// What one look found, before it is put into words.
@@ -115,6 +130,8 @@ struct Look {
     /// This PC's addresses inside VPNs, and the programs that carry them.
     tunnel: Vec<IpAddr>,
     carriers: Carriers,
+    /// The amounts of those programs are only what is their own.
+    own_amounts: bool,
     went_off: bool,
     vpn_known: bool,
     total: String,
@@ -124,6 +141,15 @@ struct Look {
     minute: u64,
 }
 
+impl Look {
+    /// The counting helper tells amounts by program only. What the VPN carries was counted
+    /// already, for the apps it carries it for, so its programs are left out as a whole.
+    fn leave_out_the_vpn(&mut self) {
+        self.own_amounts = false;
+        self.counted.amounts.retain(|pid, _| !self.carriers.pids.contains(pid));
+    }
+}
+
 #[derive(Default)]
 struct Book {
     known: Vec<Known>,
@@ -131,9 +157,52 @@ struct Book {
     missed_at: Option<f64>,
     /// Programs that are a part of another one, for as long as the window is open.
     parts: BTreeMap<usize, usize>,
+    /// Those of them that are another version of it, and not a helper.
+    versions: BTreeSet<usize>,
+    makers: makers::Makers,
+    fine: notes::SharedFine,
 }
 
 impl Book {
+    /// Puts the versions of an app together: the same folder but for the number, and a valid
+    /// signature from the same publisher. The newest one leads.
+    fn join_versions(&mut self, world: &World, look: &Look, kept: &Kept) {
+        let running: HashSet<_> = look.paths.values().map(|path| path.to_string_lossy()).collect();
+        let mut same: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+        for (at, known) in self.known.iter().enumerate() {
+            let Some(folder) = programs::versions(&known.path) else { continue };
+            let maker = match &world.apps[at].signature {
+                Signature::Valid(maker) => {
+                    self.makers.note(&known.key, Some(maker));
+                    Some(maker.clone())
+                }
+                // What runs has to prove it itself. The file of an old version is gone.
+                Signature::Unknown if running.contains(known.path.as_str()) => None,
+                Signature::Unknown => self.makers.of(&known.key).map(String::from),
+                Signature::None | Signature::Bad => {
+                    self.makers.note(&known.key, None);
+                    None
+                }
+            };
+            match maker {
+                Some(maker) => same.entry((folder, maker)).or_default().push(at),
+                None if self.versions.remove(&at) => _ = self.parts.remove(&at),
+                None => {}
+            }
+        }
+        for all in same.into_values() {
+            let free = all.into_iter().filter(|at| !self.parts.contains_key(at));
+            let mut free: Vec<_> = free.map(|at| (kept.diary.page(&self.known[at].key).map_or(u64::MAX, |page| page.first), at)).collect();
+            free.sort_unstable();
+            let Some((_, newest)) = free.pop() else { continue };
+            for (_, at) in free {
+                self.parts.values_mut().filter(|main| **main == at).for_each(|main| *main = newest);
+                self.parts.insert(at, newest);
+                self.versions.insert(at);
+            }
+        }
+    }
+
     fn place(&mut self, key: String, path: &str) -> Option<usize> {
         if let Some(at) = self.known.iter().position(|known| known.key == key) {
             if !path.is_empty() && self.known[at].path != path {
@@ -142,38 +211,68 @@ impl Book {
             return Some(at);
         }
         (self.known.len() < MOST_APPS).then(|| {
-            self.known.push(Known { key, path: path.into(), online_at: None, rate: (0.0, 0.0), moved: Vec::new() });
+            self.known.push(Known { key, path: path.into(), online_at: None, rate: (0.0, 0.0), moved: Vec::new(), steady: 0.0, active_at: None });
             self.known.len() - 1
         })
     }
 
+    /// Another file may have taken the place of one that shared a row. A file that couldn't be
+    /// checked just now changes nothing.
+    fn part_again(&mut self, world: &World) {
+        let of = |at: usize| &world.apps[at].signature;
+        let apart = |part: usize, main: usize| match (of(part), of(main)) {
+            (Signature::Valid(one), Signature::Valid(other)) => one != other,
+            (one, other) => [one, other].iter().any(|signature| matches!(signature, Signature::None | Signature::Bad)),
+        };
+        self.parts.retain(|&part, main| !apart(part, *main));
+        self.versions.retain(|part| self.parts.contains_key(part));
+    }
+
     /// Finds out which programs are parts of others, for the next look, and gives the rest
     /// names that tell them apart.
-    fn name(&mut self, world: &mut World) {
+    fn name(&mut self, world: &mut World, look: &Look, kept: &Kept) {
         let of = |(app, known): (&App, &Known)| {
             let maker = if let Signature::Valid(maker) = &app.signature { Some(maker.clone()) } else { None };
             (known.path.clone(), app.name.clone(), maker)
         };
         let all: Vec<_> = world.apps.iter().zip(&self.known).map(of).collect();
         let programs: Vec<_> = all.iter().map(|(path, name, maker)| parts::Program { path, name, maker: maker.as_deref() }).collect();
+        self.part_again(world);
         for (part, main) in parts::parts(&programs) {
             if !self.parts.contains_key(&part) && !self.parts.contains_key(&main) && !self.parts.values().any(|&main| main == part) {
                 self.parts.insert(part, main);
             }
         }
-        let shown: Vec<_> = (0..all.len()).filter(|at| !self.parts.contains_key(at) && world.apps[*at].shown_in.contains(&true)).collect();
+        self.join_versions(world, look, kept);
+        let shown: Vec<_> = (0..all.len()).filter(|at| !self.parts.contains_key(at) && world.apps[*at].ever).collect();
         let rest: Vec<_> = shown.iter().map(|&at| parts::Program { ..programs[at] }).collect();
         for (at, name) in parts::apart(&rest) {
             world.apps[shown[at]].name = name;
         }
         for (&part, &main) in &self.parts {
             let file = world.apps[part].file.clone();
-            world.apps[part].shown_in = [false; 5];
+            (world.apps[part].shown, world.apps[part].ever) = (false, false);
             world.parts.insert(self.known[part].key.clone(), main);
             if !world.apps[main].file.to_lowercase().contains(&file.to_lowercase()) {
                 world.apps[main].file += &format!(" and {file}");
             }
         }
+    }
+
+    /// Names that rows had before: up to 0.9.3, and as an earlier version of the same app.
+    fn renamed(&self) -> Vec<(String, String)> {
+        let main = |at: usize| self.known[self.parts.get(&at).filter(|_| self.versions.contains(&at)).copied().unwrap_or(at)].key.clone();
+        let mut renamed = Vec::new();
+        for (at, known) in self.known.iter().enumerate().filter(|(_, known)| known.path.contains('.')) {
+            let earlier = programs::earlier(&known.path);
+            if earlier != known.key {
+                renamed.push((earlier, main(at)));
+            }
+            if self.versions.contains(&at) {
+                renamed.push((known.key.clone(), main(at)));
+            }
+        }
+        renamed
     }
 
     /// Puts a look into words. `about` tells what is known of a program file.
@@ -193,10 +292,8 @@ impl Book {
         }
         let mut amounts: BTreeMap<usize, Amount> = BTreeMap::new();
         for (&pid, amount) in &look.counted.amounts {
-            // What the VPN carries was counted already, for the apps it carries it for.
-            if let Some(at) = (!look.carriers.pids.contains(&pid)).then(|| place(self, pid)).flatten() {
-                let sum = amounts.entry(at).or_default();
-                (sum.down, sum.up) = (sum.down.saturating_add(amount.down), sum.up.saturating_add(amount.up));
+            if let Some(at) = place(self, pid) {
+                amounts.entry(at).or_default().join(*amount);
                 self.known[at].online_at = Some(look.time);
             }
         }
@@ -211,6 +308,11 @@ impl Book {
             let time: f64 = known.moved.iter().map(|(seconds, _)| seconds).sum();
             let each = |of: fn(&Amount) -> u64| known.moved.iter().map(|(_, amount)| of(amount) as f64).sum::<f64>() / time;
             known.rate = (each(|amount| amount.down), each(|amount| amount.up));
+            let new = (now.down as f64 + now.up as f64) / seconds;
+            known.steady += (new - known.steady) * (1.0 - (-seconds / STEADY).exp());
+            if known.steady >= WORTH {
+                known.active_at = Some(look.minute);
+            }
         }
         kept.diary.open(look.minute, look.counted.on);
         if look.counted.on && look.counted.missed {
@@ -220,7 +322,7 @@ impl Book {
         }
         let missed = |days| kept.diary.missed(look.minute, days);
         let just_now = self.missed_at.is_some_and(|then| look.time - then < LINGER);
-        let missed = [look.counted.on && just_now, missed(1), missed(7), missed(MONTH.0 as u32 * MONTH.1), missed(YEAR.0 as u32 * YEAR.1)];
+        let missed = [look.counted.on && just_now, missed(1), missed(7), missed(30), missed(366)];
         let udp: HashSet<_> = look.udp.iter().filter_map(|&pid| place(self, pid)).collect();
         for (&part, &main) in &self.parts {
             kept.unsaved |= kept.diary.unite(&self.known[part].key, &self.known[main].key);
@@ -229,21 +331,26 @@ impl Book {
         let earlier: Vec<_> = kept.diary.apps().map(|(key, page)| (key.to_string(), page.path.clone(), page.name.clone())).collect();
         let mut names = HashMap::new();
         for (key, path, name) in earlier {
-            if let Some(at) = self.place(key, &path) {
+            // One that was cut leads to no file, so nothing could be blocked by it.
+            let path = if is_cut(&path) { "" } else { &path };
+            if let Some(at) = self.place(key, path) {
                 names.insert(at, name);
             }
         }
 
-        let long = Long::of(&kept.diary, look.minute);
-        let mut world = World::default();
+        let counted = kept.diary.recorded(look.minute, 1, 1, true) == [true];
+        let mut world = World { minute: look.minute, ..World::default() };
         for (at, known) in self.known.iter().enumerate() {
             let none = Vec::new();
             let links = links.get(&at).unwrap_or(&none);
             let recent = known.online_at.is_some_and(|then| look.time - then < LINGER);
-            let app = describe(known, links, amounts.get(&at), &long, udp.contains(&at), recent, names.get(&at), look, kept, &about);
+            let app = describe(known, links, amounts.get(&at), counted, udp.contains(&at), recent, names.get(&at), look, kept, &about);
             world.apps.push(app);
         }
-        self.name(&mut world);
+        self.name(&mut world, look, kept);
+        world.renamed = self.renamed();
+        let known: HashSet<_> = self.parts.iter().filter(|(_, main)| kept.diary.page(&self.known[**main].key).is_some()).map(|(part, _)| self.known[*part].key.as_str()).collect();
+        self.makers.tidy(|key| known.contains(key) || kept.diary.page(key).is_some());
         world.order = (0..world.apps.len()).filter(|at| !self.parts.contains_key(at)).collect();
         // Those online first, each group by name, so a row moves only when that changes.
         world.order.sort_by_cached_key(|&at| {
@@ -251,9 +358,10 @@ impl Book {
             let recent = known.online_at.is_some_and(|then| look.time - then < LINGER);
             (!recent, world.apps[at].name.to_lowercase(), known.key.clone())
         });
+        world.notes = notes::notes(&kept.diary, &world.apps, &world.order, look.minute, &locked(&self.fine));
         let midnight = look.minute - look.minute % 1440;
         world.many = [1, 7].map(|days| kept.diary.crowded(look.minute, days));
-        let position = |(key, _): &(&str, _)| self.known.iter().position(|known| known.key == *key);
+        let position = |(key, _): &(&str, _)| self.known.iter().position(|known| known.key == *key).filter(|at| !self.parts.contains_key(at));
         world.new = [midnight, midnight.saturating_sub(6 * 1440)].map(|from| kept.diary.new_since(from).iter().filter_map(position).collect());
         // Browsers and Windows reach new companies all the time, so that is no news.
         let telling = |app: &App| !matches!(app.group, Group::Browsing | Group::Windows | Group::Security);
@@ -265,60 +373,8 @@ impl Book {
             world.apps.iter().enumerate().filter_map(new).collect()
         });
         let online = (0..self.known.len()).filter(|at| links.contains_key(at) || amounts.contains_key(at)).count();
-        world.live = Some(Live { vpn: look.status.vpn, vpn_went_off: look.went_off, vpn_known: look.vpn_known, twice: look.counted.on && look.carriers.unsure, total: look.total.clone(), online, counting: look.counted.on, unread: look.unread, missed, data: long.data });
+        world.live = Some(Live { vpn: look.status.vpn, vpn_went_off: look.went_off, vpn_known: look.vpn_known, twice: look.counted.on && look.carriers.unsure, total: look.total.clone(), online, counting: look.counted.on, unread: look.unread, missed, data: counted });
         world
-    }
-}
-
-/// The four stretches of time other than now: how many points their lines have, and how
-/// many days each of the last two's points stand for.
-const MONTH: (usize, u32) = (30, 1);
-const YEAR: (usize, u32) = (53, 7);
-
-/// Which parts of the longer times were recorded, and whether amounts are shown for them.
-struct Long {
-    /// For today, this week, this month and this year.
-    data: [bool; 4],
-    month: Vec<bool>,
-    year: Vec<bool>,
-}
-
-impl Long {
-    fn of(diary: &Diary, minute: u64) -> Self {
-        // Amounts only if they were counted on at least half of the days it was open.
-        let most = |(points, step): (usize, u32)| {
-            let of = |counted| diary.recorded(minute, points, step, counted);
-            let (open, counted) = (of(false), of(true));
-            let count = |all: &[bool]| all.iter().filter(|r| **r).count();
-            let data = count(&counted) > 0 && 2 * count(&counted) >= count(&open);
-            (data, if data { counted } else { open })
-        };
-        let (today, week, month, year) = (most((1, 1)), most((7, 1)), most(MONTH), most(YEAR));
-        Self { data: [today.0, week.0, month.0, year.0], month: month.1, year: year.1 }
-    }
-}
-
-/// The total of a longer time in words, and its line, with -1 where nothing was recorded.
-fn over(days: &[Day], recorded: &[bool], data: bool) -> (String, Vec<f32>) {
-    let value = |day: &Day| if data { day.bytes() } else { day.links };
-    let most = days.iter().map(value).max().unwrap_or_default().max(1) as f32;
-    let line = days.iter().zip(recorded).map(|(day, recorded)| if *recorded { (value(day) as f32 / most).sqrt() } else { -1.0 });
-    let sum = days.iter().zip(recorded).filter(|(_, recorded)| **recorded).map(|(day, _)| value(day)).fold(0, u64::saturating_add);
-    (total(sum, data), line.collect())
-}
-
-/// What came and what went on these days.
-fn apart(days: &[Day]) -> [String; 2] {
-    let sum = |of: fn(&Day) -> u64| days.iter().map(of).fold(0, u64::saturating_add);
-    [sum(|day| day.received), sum(|day| day.sent)].map(|bytes| crate::sample::some(bytes as f64 / 1000.0, 1))
-}
-
-fn total(sum: u64, data: bool) -> String {
-    match sum {
-        0 => "–".into(),
-        _ if data => crate::sample::amount(sum as f64 / 1000.0, 1),
-        0..10_000 => sum.to_string(),
-        _ => format!("{} k", sum / 1000),
     }
 }
 
@@ -357,7 +413,7 @@ fn describe(
     known: &Known,
     links: &[&Link],
     moved: Option<&Amount>,
-    long: &Long,
+    counted: bool,
     udp: bool,
     recent: bool,
     earlier: Option<&String>,
@@ -380,9 +436,11 @@ fn describe(
     if !links.is_empty() {
         let new = links.iter().map(|link| link.pid).collect::<HashSet<_>>().iter().filter_map(|pid| look.opened.get(pid)).sum();
         kept.diary.connect(&known.key, look.minute, links.len(), new);
+        kept.unsaved |= new > 0;
     }
     if moved != Amount::default() {
         kept.diary.count(&known.key, look.minute, moved.up, moved.down);
+        kept.unsaved = true;
     }
     let far: Vec<_> = links.iter().filter(|l| !net::is_nearby(l.remote)).collect();
     let carries = |pid: &u32| *pid != 4 && look.paths.get(pid).is_some_and(|carrier| carrier.as_os_str() == path);
@@ -397,8 +455,9 @@ fn describe(
     };
     let ports: Vec<_> = far.iter().map(|l| l.port).collect();
     let nearby: Vec<_> = links.iter().filter(|l| net::is_nearby(l.remote)).map(|l| l.port).collect();
-    // The VPN carries the others' data, so it has none of its own to show.
-    let rate = (look.counted.on && !vpn_itself && (known.key != WINDOWS_ITSELF || !look.carriers.pids.contains(&4))).then_some(known.rate);
+    // Not if the others' data that the VPN carries can't be told from its own.
+    let carrier = vpn_itself || known.key == WINDOWS_ITSELF && look.carriers.pids.contains(&4);
+    let rate = (look.counted.on && (look.own_amounts || !carrier)).then_some(known.rate);
     let tool = misused::tool(file, about.as_ref().is_some_and(|a| a.tool), &signature);
     let explained = explain(&Facts {
         group,
@@ -452,28 +511,18 @@ fn describe(
 
     let hour = (look.minute / 60) as u32;
     let midnight = hour - hour % 24;
-    let count = |from, to| kept.diary.minutes(&known.key, from, to);
-    let (today, week) = (count(midnight, hour + 1), count(midnight - 6 * 24, hour + 1));
-    // A whole hour, or a whole day, fills the line.
-    let mut by_hour: Vec<_> = (midnight..=hour).map(|h| count(h, h + 1) as f32 / 60.0).collect();
-    if by_hour.len() == 1 {
-        by_hour.push(by_hour[0]);
-    }
-    let by_day = |day: u32| count(midnight - day * 24, midnight - day * 24 + 24) as f32 / 1440.0;
+    let today = kept.diary.minutes(&known.key, midnight, hour + 1);
+    let moved_today = kept.diary.today(&known.key, look.minute).bytes();
     let part = |part: u64| {
         let minutes = (0..5).filter(|m| kept.diary.online_in(&known.key, look.minute - part * 5 - m));
         minutes.count() as f32 / 5.0
     };
 
-    let sums = |(points, step): (usize, u32)| kept.diary.sums(&known.key, look.minute, points, step);
-    let (days, weeks) = (sums(MONTH), sums(YEAR));
-    let (month, by_month) = over(&days, &long.month, long.data[2]);
-    let (year, by_week) = over(&weeks, &long.year, long.data[3]);
-    let recent_days = |count: usize, data: bool, minutes: u32| {
-        let sum = days[MONTH.0 - count..].iter().map(Day::bytes).fold(0, u64::saturating_add);
-        if data { total(sum, true) } else { duration(minutes) }
-    };
-    let active = |all: &[Day]| all.iter().any(|day| *day != Day::default());
+    // When it last did something worth a line. The hours before the window opened are only
+    // known as a whole.
+    let earlier = kept.diary.last_load(&known.key, WORTH_LATER).map(|hour| (u64::from(hour) * 60 + 59).min(look.minute));
+    let seen = kept.diary.page(&known.key).map(|page| page.last()).filter(|_| links.is_empty());
+    let last = known.active_at.max(earlier.filter(|_| known.active_at.is_none()).map(|then| then.min(seen.unwrap_or(then)))).or(seen);
 
     let skips = look.status.vpn.carries() && look.status.skipping.contains(&path.to_lowercase());
     let outside = |l: &&&&Link| !look.tunnel.contains(&l.local);
@@ -495,7 +544,6 @@ fn describe(
         group,
         explained,
         rate,
-        unusual: unusual(&kept.diary, &known.key, look.minute, group),
         icon: match known.key.as_str() {
             WINDOWS_ITSELF | SERVICES => "Windows Update".into(),
             _ if untouched => String::new(),
@@ -506,33 +554,31 @@ fn describe(
         doing: doing.into(),
         to,
         land,
-        amount: [
-            match rate {
-                Some((down, up)) if down + up > 0.0 => crate::sample::amount((down + up) / 1000.0, 0),
-                None if !look.counted.on && !links.is_empty() => links.len().to_string(),
-                _ => "–".into(),
-            },
-            recent_days(1, long.data[0], today),
-            recent_days(7, long.data[1], week),
-            month,
-            year,
-        ],
-        today: if long.data[0] { days[MONTH.0 - 1].bytes() } else { today.into() },
-        both: [
-            rate.map(|(down, up)| [down, up].map(|bytes| crate::sample::some(bytes / 1000.0, 0))),
-            long.data[0].then(|| apart(&days[MONTH.0 - 1..])),
-            long.data[1].then(|| apart(&days[MONTH.0 - 7..])),
-            long.data[2].then(|| apart(&days)),
-            long.data[3].then(|| apart(&weeks)),
-        ],
-        shown_in: [recent || udp, today > 0, week > 0, active(&days), active(&weeks)],
+        amount: match rate {
+            Some((down, up)) if down + up > 0.0 => crate::sample::amount((down + up) / 1000.0, 0),
+            None if !look.counted.on && !links.is_empty() => links.len().to_string(),
+            _ => "–".into(),
+        },
+        used: match today {
+            _ if counted => crate::sample::some(moved_today as f64 / 1000.0, 1),
+            0 => String::new(),
+            _ => duration(today),
+        },
+        today: if counted { moved_today } else { today.into() },
+        both: rate.map(|(down, up)| [down, up].map(|bytes| crate::sample::some(bytes / 1000.0, 0))),
+        shown: recent || udp,
+        ever: recent || udp || kept.diary.page(&known.key).is_some(),
         // Without counting, nobody knows how much goes which way.
         power: rate.map_or([0.0; 2], |(down, up)| [down, up].map(|bytes| crate::sample::power(bytes / 1000.0))),
-        levels: [by_hour, (0..7).rev().map(|day| by_day(day).sqrt()).collect(), by_month, by_week],
         hour: (0..12).rev().map(part).collect(),
         file: file.into(),
         program: file.into(),
+        print: about.as_ref().and_then(|about| about.print.clone()).unwrap_or_default(),
         says: about.and_then(|about| about.says).unwrap_or_default(),
+        steady: look.counted.on.then_some(if rate.is_some() { known.steady } else { 0.0 }),
+        online: !links.is_empty() || udp,
+        last,
+        mixed: kept.diary.mixed(&known.key, look.minute, 1),
         tool,
         reaches_out: !far.is_empty(),
         signature,
@@ -543,9 +589,9 @@ fn describe(
     }
 }
 
-/// Whether it sends more today than on its own normal days. Says nothing for as long as
+/// Whether it sends more on the day of `minute` than on its own normal days before. Says nothing for as long as
 /// amounts are not counted, because then there are no days to compare with.
-fn unusual(diary: &Diary, key: &str, minute: u64, group: Group) -> Option<Unusual> {
+fn unusual(diary: &Diary, key: &str, minute: u64, now: u64, group: Group) -> Option<Unusual> {
     // Most apps end here, so the older days are looked at only now and then.
     let Day { sent: today, received, .. } = diary.today(key, minute);
     (today > usual::LEAST).then_some(())?;
@@ -565,7 +611,7 @@ fn unusual(diary: &Diary, key: &str, minute: u64, group: Group) -> Option<Unusua
     };
     let last = days.iter().rev().take(6).rev().chain([&today]);
     Some(Unusual {
-        words: format!("{} sent today. {normal} {maybe}", amount(found.today)),
+        words: format!("{} sent {}. {normal} {maybe}", amount(found.today), when::on(minute, now)),
         days: last.map(|&day| (day as f32 / today as f32).min(1.0)).collect(),
     })
 }
@@ -639,6 +685,7 @@ pub struct Here {
     pub damaged: bool,
     pub service: Option<Service>,
     pub folder: PathBuf,
+    pub fine: notes::SharedFine,
 }
 
 impl Here {
@@ -647,7 +694,7 @@ impl Here {
         if let Some(service) = &service {
             service.show(&mut locked(&history));
         }
-        Self { history, damaged, service, folder: folder.into() }
+        Self { history, damaged, service, folder: folder.into(), fine: Arc::new(std::sync::Mutex::new(notes::Fine::open(folder))) }
     }
 }
 
@@ -682,7 +729,7 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
     let (mut looker, mut search, mut found) = (Looker::default(), Search::default(), Found::default());
     let mut memory = Memory::open(&here.folder);
     let mut lost = Lost::default();
-    let (mut book, mut news) = (Book::default(), News::default());
+    let (mut book, mut news) = (Book { makers: makers::Makers::open(&here.folder), fine: here.fine, ..Book::default() }, News::default());
     let mut cards: Option<(Cards, f64)> = None;
     let (mut saved, mut saved_recent) = (0.0, 0.0);
     let mut before = HashMap::new();
@@ -712,7 +759,7 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
         let mut ended = HashMap::new();
         if let Some(talk) = &mut talk {
             if let Some((counted, opened, paths, carriers)) = talk.news(&history) {
-                look.carriers = carriers;
+                (look.carriers, look.own_amounts) = (carriers, true);
                 if counted.on {
                     look.opened = opened;
                 }
@@ -745,6 +792,7 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
         if !matches!(&talk, Some(talk) if talk.is_on()) {
             let known: Vec<_> = look.paths.iter().filter(|(_, path)| files.about(path).is_some_and(|about| is_mullvad(&path.to_string_lossy(), &about.signature))).map(|(pid, _)| *pid).collect();
             look.carriers = search.look(&found, look.links.iter().map(|link| (link.pid, link.local, link.remote)), &known, |pid| paths.of(pid));
+            look.leave_out_the_vpn();
         }
         if let Some(now) = net::cards() {
             if let Some((before, then)) = &cards {
@@ -761,7 +809,10 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
             world.lines = Some(Arc::new(table.write(&look, &world, |path| files.about(path))));
         }
         if let Some((open, unread)) = &open {
-            world.ports = Some(Arc::new(reader.read(open, *unread, &look, &world, |path| files.about(path))));
+            world.ports = reader.read(open, *unread, &look, &world, |path| files.about(path)).map(Arc::new);
+        } else {
+            // The rules are only kept while someone looks at them.
+            reader = doors::Reader::default();
         }
         if look.time - saved > SAVE {
             (saved, saved_recent) = (look.time, look.time);
@@ -846,11 +897,11 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
             "mullvad-daemon.exe" => ("Mullvad VPN", "Mullvad VPN AB"),
             "OneDrive.exe" => ("Microsoft OneDrive", "Microsoft Corporation"),
             "spoolsv.exe" => ("Spooler SubSystem App", "Microsoft Windows"),
-            "powershell.exe" => return Some(About { name: Some("Windows PowerShell".into()), signature: Signature::Valid("Microsoft Windows".into()), tool: true, says: None }),
-            "setup_helper.exe" => return Some(About { name: None, signature: Signature::None, tool: false, says: Some("Setup Helper, Any Company".into()) }),
-            _ => return Some(About { name: None, signature: Signature::Unknown, tool: false, says: None }),
+            "powershell.exe" => return Some(About { name: Some("Windows PowerShell".into()), signature: Signature::Valid("Microsoft Windows".into()), tool: true, says: None, print: None }),
+            "setup_helper.exe" => return Some(About { name: None, signature: Signature::None, tool: false, says: Some("Setup Helper, Any Company".into()), print: Some("c".repeat(64)) }),
+            _ => return Some(About { name: None, signature: Signature::Unknown, tool: false, says: None, print: None }),
         };
-        Some(About { name: Some(name.into()), signature: Signature::Valid(signed.into()), tool: false, says: None })
+        Some(About { name: Some(name.into()), signature: Signature::Valid(signed.into()), tool: false, says: None, print: None })
     };
     let mut kept = Kept::nowhere();
     // A week of made-up hours, then this look.
@@ -884,6 +935,7 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
         for (pid, down, up) in [(1, 12_400_000, 40_000), (2, 9_000, 7_000), (3, 60_000, 55_000), (5, 30_000, 12_000), (10, 9_000, 3_100_000), (8, 9_000_000, 9_000_000), (4, 7_000_000, 7_000_000)] {
             look.counted.amounts.insert(pid, Amount { down, up });
         }
+        look.leave_out_the_vpn();
         (0..12).for_each(|_| _ = book.write(&look, &mut kept, about));
     }
     let mut world = book.write(&look, &mut kept, about);
@@ -896,8 +948,17 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
         door(5, false, [127, 0, 0, 1], 9222), door(2, false, [127, 0, 0, 1], 27_060), door(2, true, [0; 4], 27_036), door(12, false, [0; 4], 57_621),
     ];
     open.extend((0..40).map(|n| door(1, true, [0; 4], 50_000 + n)));
-    world.ports = Some(Arc::new(doors::put_together(&open, &look, &world, &HashMap::from([(3, vec!["DNS Client".into()])]), about)));
+    open.extend([door(6, false, [0; 4], 4710), door(6, true, [0; 4], 8700), door(6, true, [0; 4], 8800)]);
+    world.ports = Some(Arc::new(doors::put_together(&open, Some(&made_up_wall()), &look, &world, &HashMap::new(), about)));
     world
+}
+
+/// Rules that let some of the made-up programs in.
+#[cfg(any(test, feature = "trial"))]
+pub fn made_up_wall() -> Wall {
+    let rules = ["Protocol=17|LPort=5353|Name=mDNS", "Protocol=6|LPort=445|App=System|Name=File sharing", "App=c:\\users\\example\\appdata\\local\\temp\\setup_helper.exe|Name=setup_helper", "Protocol=6|LPort=57621|IF={x}|Name=Music"];
+    let rules: String = rules.iter().enumerate().map(|(at, rule)| format!("rule\there\tr{at}\tv2.33|Active=TRUE|Dir=In|Action=Allow|{rule}|\n")).collect();
+    Wall::from_lines(format!("kind\t0\t100\nkind\t1\t100\nkind\t2\t100\nnetwork\t1\t10.64.0.2\n{rules}end").lines()).expect("rules")
 }
 
 /// Made-up connections, told as the service tells them.
@@ -940,7 +1001,7 @@ mod tests {
         let live = world.live.as_ref().unwrap();
         assert!(world.apps.is_empty() && !live.vpn_went_off && !live.twice);
         assert_eq!((live.missed, live.vpn), ([false; 5], Vpn::Missing));
-        assert_eq!(world.headline(0, &State::default()), "No apps online");
+        assert_eq!(world.headline(0, &State::default()), "No apps active");
         // Everything is new on the first day, so that is no news.
         let look = |time: f64| Look {
             links: vec![Link { pid: 4_000, local: [192, 0, 2, 1].into(), local_port: 5, remote: [35, 186, 224, 25].into(), port: 443 }],
@@ -962,7 +1023,7 @@ mod tests {
     #[test]
     fn a_helper_shares_the_row_of_its_app() {
         let folder = "C:\\Program Files\\WindowsApps\\Maker.App_1.2_x64__a\\app\\";
-        let about = |path: &Path| Some(About { name: Some(if path.ends_with("app.exe") { "app" } else { "App" }.into()), signature: Signature::Valid("Maker".into()), tool: false, says: None });
+        let about = |path: &Path| Some(About { name: Some(if path.ends_with("app.exe") { "app" } else { "App" }.into()), signature: Signature::Valid("Maker".into()), tool: false, says: None, print: None });
         let look = |time: f64| Look {
             paths: [(4_000, format!("{folder}Main.exe").into()), (4_004, format!("{folder}resources\\app.exe").into()), (4_008, "D:\\other\\app.exe".into())].into(),
             counted: Counted { on: true, seconds: 1, amounts: [4_000, 4_004, 4_008].map(|pid| (pid, Amount { down: 1_000_000, up: 1_000 })).into(), ..Counted::default() },
@@ -976,13 +1037,91 @@ mod tests {
             book.write(&look(time), &mut kept, about);
         }
         let world = book.write(&look(7.0), &mut kept, about);
-        let shown: Vec<_> = world.order.iter().map(|&at| (world.apps[at].name.as_str(), world.apps[at].amount[0].as_str())).collect();
+        let shown: Vec<_> = world.order.iter().map(|&at| (world.apps[at].name.as_str(), world.apps[at].amount.as_str())).collect();
         assert_eq!(shown, [("app (app.exe)", "1.0 MB/s"), ("App (Main.exe)", "2.0 MB/s")]);
         let main = world.app(&key(Some(&format!("{folder}resources\\app.exe").into()), 1)).unwrap();
         assert_eq!(world.apps[main].file, "Main.exe and app.exe");
         // The history of both is one, and nothing is lost or there twice.
         assert_eq!(kept.diary.apps().count(), 2);
         assert_eq!(kept.diary.today(&world.apps[main].key, 224_000_000).received, 14_000_000);
+        // Another file takes the helper's place. It gets a row of its own as soon as it was checked.
+        let rows = |world: &World| world.order.len();
+        for (signature, count) in [(Signature::Unknown, 2), (Signature::None, 3), (Signature::Valid("Maker".into()), 2), (Signature::Valid("Somebody else".into()), 3)] {
+            let other = |path: &Path| {
+                let known = about(path)?;
+                Some(if path.ends_with("resources\\app.exe") { About { signature: signature.clone(), ..known } } else { known })
+            };
+            book.write(&look(8.0), &mut kept, other);
+            assert_eq!(rows(&book.write(&look(9.0), &mut kept, other)), count, "{signature:?}");
+        }
+    }
+
+    /// Two versions of one program in folders of their own, one after the other.
+    fn versions(second: Signature, running: &[u32]) -> (Vec<u64>, Vec<(String, String)>) {
+        let path = |version: &str| PathBuf::from(format!("C:\\Users\\X\\AppData\\Local\\Talk\\app-{version}\\Talk.exe"));
+        let look = |time: f64, pids: &[u32]| Look {
+            paths: pids.iter().map(|&pid| (pid, path(if pid == 4_000 { "1.0.1" } else { "1.0.2" }))).collect(),
+            counted: Counted { on: true, seconds: 1, amounts: pids.iter().map(|&pid| (pid, Amount { down: 1_000, up: 0 })).collect(), ..Counted::default() },
+            time,
+            minute: 224_000_000 + time as u64,
+            ..Look::default()
+        };
+        let about = |file: &Path| {
+            let signature = if file == path("1.0.1") { Signature::Valid("Maker".into()) } else { second.clone() };
+            Some(About { name: Some("Talk".into()), signature, tool: false, says: None, print: None })
+        };
+        let (mut book, mut kept) = (Book::default(), Kept::nowhere());
+        (1..4).for_each(|time| _ = book.write(&look(f64::from(time), &[4_000]), &mut kept, about));
+        // After the update the old file is gone, and nobody can ask for its signature.
+        let gone = |file: &Path| if file == path("1.0.1") && !running.contains(&4_000) { Some(About { name: None, signature: Signature::Unknown, tool: false, says: None, print: None }) } else { about(file) };
+        (4..9).for_each(|time| _ = book.write(&look(f64::from(time), running), &mut kept, gone));
+        let world = book.write(&look(9.0, running), &mut kept, gone);
+        let rows = world.order.iter().map(|&at| kept.diary.today(&world.apps[at].key, 224_000_009).received).collect();
+        (rows, world.renamed)
+    }
+
+    #[test]
+    fn a_very_long_path_stays_whole() {
+        let path = PathBuf::from(format!("C:\\{}\\talk.exe", ["\u{6f22}".repeat(60), "\u{6f22}".repeat(60), "\u{6f22}".repeat(60)].join("\\")));
+        let look = |time: f64, running: bool| Look {
+            paths: if running { HashMap::from([(7, path.clone())]) } else { HashMap::new() },
+            counted: Counted { on: true, seconds: 1, amounts: if running { HashMap::from([(7, Amount { down: 9, up: 9 })]) } else { HashMap::new() }, ..Counted::default() },
+            time,
+            minute: 224_000_000 + time as u64,
+            ..Look::default()
+        };
+        let (mut book, mut kept) = (Book::default(), Kept::nowhere());
+        for time in 1..5 {
+            let world = book.write(&look(f64::from(time), true), &mut kept, |_| None);
+            assert_eq!(world.apps[world.order[0]].icon, path.to_string_lossy());
+        }
+        // After a restart only the history knows it, and that has no whole path.
+        let world = Book::default().write(&look(6.0, false), &mut kept, |_| None);
+        assert_eq!((world.apps.len(), world.apps[0].icon.as_str()), (1, ""));
+    }
+
+    #[test]
+    fn an_update_goes_on_in_the_same_row_only_from_the_same_publisher() {
+        let maker = || Signature::Valid("Maker".into());
+        let (rows, renamed) = versions(maker(), &[5_000]);
+        assert_eq!(rows, [9_000]);
+        // What was chosen for the old version, or for both up to 0.9.3, is for the new one now.
+        let new = "c:\\users\\x\\appdata\\local\\talk\\app-1.0.2\\talk.exe";
+        for old in ["c:\\users\\x\\appdata\\local\\talk\\app-1.0.1\\talk.exe", "c:\\users\\x\\appdata\\local\\talk\\*\\talk.exe"] {
+            let mut state = crate::book::State { hidden: [old.to_string()].into(), moved: [(old.to_string(), Group::Chat)].into(), ..Default::default() };
+            assert!(state.carry(&renamed) && !state.carry(&renamed), "{old}");
+            assert_eq!((state.hidden, state.moved), ([new.to_string()].into(), [(new.to_string(), Group::Chat)].into()));
+        }
+        assert_eq!(versions(maker(), &[4_000, 5_000]).0, [15_000], "both at once");
+        for other in [Signature::None, Signature::Bad, Signature::Unknown, Signature::Valid("Somebody else".into())] {
+            for running in [&[5_000][..], &[4_000, 5_000]] {
+                let (mut rows, renamed) = versions(other.clone(), running);
+                rows.sort();
+                assert_eq!(rows, if running.len() == 1 { [3_000, 6_000] } else { [6_000, 9_000] }, "{other:?}");
+                let mut state = crate::book::State { hidden: ["c:\\users\\x\\appdata\\local\\talk\\app-1.0.1\\talk.exe".to_string()].into(), ..Default::default() };
+                assert!(!state.carry(&renamed), "hiding one never hides the other");
+            }
+        }
     }
 
     /// Compares with netstat, on the PC it runs on. Prints counts only.
@@ -1025,14 +1164,23 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("alefwall-netstat-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let mut look = source(Here::open(&folder, None), Counting::default());
+        // The rules take a moment the first time.
+        for _ in 0..100 {
+            if look().ports.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         let (mut links, mut open, mut missing) = (0, 0, 0);
+        let (mut ruled, mut world_parts) = (false, Vec::new());
         for _ in 0..5 {
             let before = netstat();
             let world = look();
             let after = netstat();
             let rows: HashSet<_> = world.lines.as_ref().unwrap().all.iter().map(|line| (line.ends.local, line.ends.local_port, line.ends.remote, line.ends.port, line.ends.pid)).collect();
             let ports = world.ports.as_ref().unwrap();
-            let doors: HashSet<_> = ports.network.iter().chain(&ports.here).flat_map(|app| &app.ports).flat_map(|port| port.pids.iter().map(|pid| (port.number, *pid))).collect();
+            (ruled, world_parts) = (ports.ruled, ports.openers.iter().map(|opener| opener.part).collect());
+            let doors: HashSet<_> = ports.openers.iter().flat_map(|app| &app.ports).flat_map(|port| port.pids.iter().map(|pid| (port.number, *pid))).collect();
             for (udp, local, port, to, pid) in before.intersection(&after) {
                 match to {
                     // Pairs inside this PC are no traffic.
@@ -1051,6 +1199,8 @@ mod tests {
         lines::listing(false);
         doors::reading(false);
         std::fs::remove_dir_all(folder).unwrap();
+        let parts = doors::PARTS.map(|part| world_parts.iter().filter(|one| **one == part).count());
+        println!("Rules read: {ruled}. Apps let in, unclear, kept in, only here: {parts:?}");
         println!("5 looks: {links} connections and {open} open ports in Windows' own list, {missing} of them missing here");
         assert!(links + open > 0 && missing == 0);
     }
@@ -1059,7 +1209,7 @@ mod tests {
     fn says_only_what_is_known() {
         let world = pretend(Vpn::On, false);
         let chrome = app(&world, "Google Chrome");
-        assert_eq!((&*chrome.doing, &*chrome.amount[0], &*chrome.to, &*chrome.land), ("Probably web pages", "9", "Google", ""));
+        assert_eq!((&*chrome.doing, &*chrome.amount, &*chrome.to, &*chrome.land), ("Probably web pages", "9", "Google", ""));
         assert_eq!(chrome.vpn.as_deref(), Some("Used"));
         assert_eq!(app(&world, "Steam").doing, "Probably game service");
         let place = &app(&world, "Discord").places[0];
@@ -1074,19 +1224,18 @@ mod tests {
         assert_eq!(app(&world, "Spooler SubSystem App").to, "Your network");
         assert_eq!(app(&world, "Mullvad VPN").doing, "Your VPN, connected");
         assert_eq!(app(&world, "Unknown program").doing, "May be online");
-        assert_eq!(world.headline(0, &State::default()), "10 apps online");
+        assert_eq!(world.headline(1, &State::default()), "1 app active");
         assert_eq!(helper.explained.what, "Purpose unknown.");
         assert_eq!(app(&world, "Spooler SubSystem App").doing, "Probably your printer");
-        assert_eq!(world.mostly(&State::default()), None, "nothing is measured");
         assert_eq!(world.skipping_vpn(&State::default()), 1);
         // A tool that attackers misuse stays in the list, although Microsoft signed it.
         let shell = world.apps.iter().position(|app| app.name == "Windows PowerShell").unwrap();
         assert_eq!((world.apps[shell].tool, world.apps[shell].reaches_out), (Some(misused::Tool::Real), true));
         assert_eq!(world.apps[shell].doing, "Purpose unknown");
-        assert!(world.shown("", Filter::All, true, &State::default(), 0).contains(&shell));
+        assert!(world.wanted(shell, "", Filter::All, true, &State::default()));
         // Nothing in the window may look like a measured amount for one app.
         for app in &world.apps {
-            assert!(app.amount.iter().all(|a| !a.contains("B/s") && !a.contains("MB") && !a.contains("GB")));
+            assert!([&app.amount, &app.used].iter().all(|a| !a.contains("B/s") && !a.contains("MB") && !a.contains("GB")));
         }
     }
 
@@ -1102,16 +1251,20 @@ mod tests {
         let app = app(&world, "update");
         assert_eq!((&*app.maker, app.signature_text(), app.verified(false)), ("Not checked", "Not checked", false));
         assert!(app.explained.why.contains("can't check who made this"));
-        assert_eq!(world.shown("", Filter::All, true, &State::default(), 0).len(), 1, "Hide verified keeps it in the list");
+        assert!(world.wanted(0, "", Filter::All, true, &State::default()), "Hide verified keeps it in the list");
     }
 
     #[test]
     fn online_first_then_by_name() {
         let world = pretend(Vpn::On, false);
-        let names: Vec<_> = world.shown("", Filter::All, false, &State::default(), 0).into_iter().map(|i| world.apps[i].name.as_str()).collect();
-        assert_eq!(names, ["setup_helper", "Unknown program", "League of Legends", "Steam", "Spotify", "Google Chrome", "Discord", "Microsoft OneDrive", "Mullvad VPN", "Spooler SubSystem App", "Windows PowerShell", "Windows services", "Windows itself"]);
-        let left: Vec<_> = world.shown("", Filter::All, true, &State::default(), 0);
-        assert_eq!(left.len(), 6, "unsigned, unread and unknown ones stay, and tools that attackers misuse");
+        let names: Vec<_> = world.order.iter().map(|&i| world.apps[i].name.as_str()).collect();
+        assert_eq!(names.len(), 13);
+        // The last three have no connection now.
+        let online = 10;
+        assert!(world.order[..online].iter().all(|&i| world.apps[i].online));
+        assert!(names[..online].is_sorted_by_key(|name| name.to_lowercase()) && names[online..].is_sorted_by_key(|name| name.to_lowercase()), "{names:?}");
+        let left = world.order.iter().filter(|&&app| world.wanted(app, "", Filter::All, true, &State::default())).count();
+        assert_eq!(left, 6, "unsigned, unread and unknown ones stay, and tools that attackers misuse");
     }
 
     #[test]
@@ -1119,11 +1272,10 @@ mod tests {
         let world = pretend(Vpn::On, true);
         let mut state = State::default();
         assert!(world.news(&state, 0).is_empty());
-        assert_eq!(world.news(&state, 1), ["First time online: setup_helper", "Sending more than usual today: Microsoft OneDrive"]);
-        let unusual = app(&world, "Microsoft OneDrive").unusual.clone().unwrap();
-        assert_eq!(unusual.words.replace('\u{a0}', " "), "4.3 GB sent today. A normal day is about 24 MB. It could be a new backup.");
-        assert_eq!((unusual.days.len(), unusual.days[6]), (7, 1.0));
-        assert!(world.apps.iter().filter(|app| app.unusual.is_some()).count() == 1);
+        assert_eq!(world.news(&state, 1), ["First time online: setup_helper"]);
+        let [note] = &world.notes[..] else { panic!("{:?}", world.notes) };
+        assert_eq!((&*world.apps[note.app].name, note.words.replace('\u{a0}', " ")), ("Microsoft OneDrive", "4.3 GB sent today. A normal day is about 24 MB. It could be a new backup.".into()));
+        assert!(matches!(&note.what, crate::book::What::Uploads(days) if days.len() == 7 && days[6] == 1.0));
         state.hidden.extend(world.apps.iter().map(|app| app.key.clone()));
         assert!(world.news(&state, 2).is_empty(), "hidden apps stay out of it");
     }
@@ -1132,18 +1284,17 @@ mod tests {
     fn counted_amounts_are_shown_and_the_vpn_is_not_counted_twice() {
         let world = pretend(Vpn::On, true);
         let live = world.live.as_ref().unwrap();
-        assert!(live.counting && live.data == [true; 4]);
-        assert_eq!((world.measure(0), world.measure(1), world.measure(4)), ("Speed", "Data", "Data"));
+        assert!(live.counting && live.data);
+        assert_eq!((world.measure(), world.measure_today()), ("Speed", "Data"));
         let chrome = app(&world, "Google Chrome");
-        assert_eq!(&*chrome.amount[0], "12 MB/s");
+        assert_eq!(&*chrome.amount, "12 MB/s");
         println!("{:?}", (&chrome.both, &app(&world, "Microsoft OneDrive").both));
         for carrier in ["Mullvad VPN", "Windows itself"] {
-            assert_eq!((&*app(&world, carrier).amount[0], app(&world, carrier).rate), ("–", None), "{carrier}");
+            assert_eq!((&*app(&world, carrier).amount, app(&world, carrier).rate), ("–", None), "{carrier}");
         }
-        assert_eq!(app(&world, "Mullvad VPN").amount[4], "–");
+        assert_eq!(app(&world, "Mullvad VPN").used, "–");
         // Without the VPN, what Windows itself moves is its own.
         assert!(app(&pretend(Vpn::Off, true), "Windows itself").rate.is_some());
-        assert!(world.mostly(&State::default()).is_some());
     }
 
     #[test]
@@ -1161,21 +1312,6 @@ mod tests {
         assert_eq!(missed(&look), [false, true, true, true, true]);
         look.minute += 3 * 1440;
         assert_eq!(missed(&look), [false, false, true, true, true]);
-    }
-
-    #[test]
-    fn longer_times_have_gaps_where_nothing_was_recorded() {
-        let world = pretend(Vpn::On, false);
-        assert_eq!((world.measure(2), world.measure(3), world.measure(4)), ("Time", "Connections", "Connections"));
-        let steam = app(&world, "Steam");
-        let gaps = |line: &[f32]| line.iter().filter(|level| **level < 0.0).count();
-        assert_eq!((steam.levels[2].len(), gaps(&steam.levels[2])), (30, 4));
-        // The holiday, and the weeks before Alefwall was there.
-        assert!((5..=8).contains(&gaps(&steam.levels[3])), "{}", gaps(&steam.levels[3]));
-        assert!(steam.levels[3].iter().all(|level| *level == -1.0 || (0.0..=1.0).contains(level)));
-        assert!(steam.shown_in[3] && steam.shown_in[4] && steam.amount[4].ends_with(" k"));
-        assert!(!app(&world, "Unknown program").shown_in[4]);
-        assert_eq!(world.headline(4, &State::default()), "11 apps online this year");
     }
 
     #[test]
@@ -1205,7 +1341,7 @@ mod tests {
             diary.count("a", 224_000_640 + day * 1440, if day == 8 { 2_100_000_000 } else { 60_000_000 }, 0);
         }
         for group in Group::ALL {
-            let words = unusual(&diary, "a", 224_000_640 + 8 * 1440, group).expect("a note").words.replace('\u{a0}', " ");
+            let words = unusual(&diary, "a", 224_000_640 + 8 * 1440, 224_000_640 + 8 * 1440, group).expect("a note").words.replace('\u{a0}', " ");
             let text = words.to_lowercase();
             for word in ["steal", "stol", "theft", "leak", "malware", "virus", "attack", "suspicious", "danger", "warning", "risk", "safe", "hack", "alert", "!"] {
                 assert!(!text.contains(word), "{words}");
@@ -1219,7 +1355,7 @@ mod tests {
     fn nothing_is_unusual_while_amounts_are_not_counted() {
         let mut diary = Diary::default();
         (0..20 * 1440).step_by(30).for_each(|minute| _ = diary.mark("a", "", "A", 224_000_000 + minute));
-        assert_eq!(unusual(&diary, "a", 224_000_000 + 20 * 1440, Group::Work), None);
+        assert_eq!(unusual(&diary, "a", 224_000_000 + 20 * 1440, 224_000_000 + 20 * 1440, Group::Work), None);
     }
 
     #[test]
@@ -1241,7 +1377,7 @@ mod tests {
             minute: 224_000_000,
             ..Look::default()
         };
-        let shown = |world: &World| world.shown("", Filter::All, false, &State::default(), 0);
+        let shown = |world: &World| world.order.iter().copied().filter(|&app| world.apps[app].shown).collect::<Vec<_>>();
         let world = book.write(&look, &mut kept, |_| None);
         assert_eq!(shown(&world), [1, 0]);
         assert_eq!(world.apps[0].maker, "Checking who made it");
@@ -1252,13 +1388,13 @@ mod tests {
         look.time = 90.0;
         let world = book.write(&look, &mut kept, |_| None);
         assert_eq!(shown(&world), [0]);
-        assert_eq!(world.shown("", Filter::All, false, &State::default(), 1), [0, 1], "the one online comes first");
-        assert_eq!((&*world.apps[0].amount[1], &*world.apps[1].amount[1]), ("2 min", "1 min"));
+        assert_eq!(world.order, [0, 1], "the one online comes first");
+        assert_eq!((&*world.apps[0].used, &*world.apps[1].used), ("2 min", "1 min"));
         // After deleting, the past is gone and the present goes on.
         kept.diary.clear();
         let world = book.write(&look, &mut kept, |_| None);
-        assert_eq!(world.apps[1].shown_in, [false; 5]);
-        assert_eq!(world.apps[0].amount[2], "1 min");
+        assert!(!world.apps[1].shown && !world.apps[1].ever);
+        assert_eq!(&*world.apps[0].used, "1 min");
     }
 
     #[test]

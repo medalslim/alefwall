@@ -15,9 +15,17 @@ const PART: usize = 256 * 1024;
 /// More parts than this have no end.
 const MOST_PARTS: usize = 16;
 
-/// The names people see in Windows, by process number. Empty if Windows doesn't tell.
-pub fn services() -> HashMap<u32, Vec<String>> {
-    let mut names: HashMap<u32, Vec<String>> = HashMap::new();
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Service {
+    /// The short name that rules and programs use.
+    pub name: String,
+    /// The one people see in Windows.
+    pub title: String,
+}
+
+/// Those that run, by process number. Empty if Windows doesn't tell.
+pub fn services() -> HashMap<u32, Vec<Service>> {
+    let mut names: HashMap<u32, Vec<Service>> = HashMap::new();
     // In eights, because Windows puts structures with pointers there.
     let mut room = vec![0u64; PART / 8];
     // SAFETY: the buffer is as long as stated, its texts are read before it is used again,
@@ -33,8 +41,8 @@ pub fn services() -> HashMap<u32, Vec<String>> {
             }
             let found = std::slice::from_raw_parts(room.as_ptr().cast::<ENUM_SERVICE_STATUS_PROCESSW>(), count as usize);
             for service in found {
-                if let Ok(name) = service.lpDisplayName.to_string() {
-                    names.entry(service.ServiceStatusProcess.dwProcessId).or_default().push(name);
+                if let (Ok(name), Ok(title)) = (service.lpServiceName.to_string(), service.lpDisplayName.to_string()) {
+                    names.entry(service.ServiceStatusProcess.dwProcessId).or_default().push(Service { name, title });
                 }
             }
             if done.is_ok() || count == 0 {
@@ -44,7 +52,7 @@ pub fn services() -> HashMap<u32, Vec<String>> {
         let _ = CloseServiceHandle(manager);
     }
     names.remove(&0);
-    names.values_mut().for_each(|names| names.sort_by_key(|name| name.to_lowercase()));
+    names.values_mut().for_each(|names| names.sort_by_key(|service| service.title.to_lowercase()));
     names
 }
 
@@ -56,6 +64,6 @@ mod tests {
     fn windows_names_its_services() {
         let names = services();
         assert!(names.len() > 10, "{}", names.len());
-        assert!(names.values().flatten().all(|name| !name.is_empty()));
+        assert!(names.values().flatten().all(|service| !service.name.is_empty() && !service.title.is_empty()));
     }
 }

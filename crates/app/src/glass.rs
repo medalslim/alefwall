@@ -487,23 +487,28 @@ pub fn period(s: f32) -> i32 {
     pixels(SPAN, s) as i32
 }
 
+pub fn lane_height(s: f32) -> i32 {
+    pixels(LANE, s) as i32
+}
+
 /// Screen pixels the light moves in one frame, always whole ones: anything else would make
 /// it tremble. About 60 units a second on every screen.
 pub fn stride(s: f32, frame: f64) -> i32 {
     ((60.0 * f64::from(s) * frame).round() as i32).max(1)
 }
 
-/// The lights of one lane in a row, as long as the lane and one more. From here on they are
-/// only moved. Downloads run to the left, uploads to the right.
-pub fn lights(tone: Tone, up: bool, level: usize, long: i32, s: f32) -> SharedPixelBuffer<Rgba8Pixel> {
+/// One light of a lane with the way to the next. From here on it is only repeated and moved.
+/// Downloads run to the left, uploads to the right.
+pub fn light(tone: Tone, up: bool, level: usize, s: f32) -> SharedPixelBuffer<Rgba8Pixel> {
     let (span, rows) = (pixels(SPAN, s), pixels(LANE, s));
     let part = level as f32 / LEVELS as f32;
     let (colour, strength) = tone.light();
     // The weakest steps fade out, so that a lane never goes dark at once.
     let bright = mix(0.5, 1.0, part) * strength * (level as f32 / 4.0).min(1.0);
     let (tail, round) = (mix(14.0, 100.0, part) * s, rows as f32 / 2.0);
-    let mut one = vec![Rgba8Pixel::new(GROOVE[0], GROOVE[1], GROOVE[2], 255); span * rows];
-    for (i, p) in one.iter_mut().enumerate() {
+    let mut one = SharedPixelBuffer::<Rgba8Pixel>::new(span as u32, rows as u32);
+    for (i, p) in one.make_mut_slice().iter_mut().enumerate() {
+        *p = Rgba8Pixel::new(GROOVE[0], GROOVE[1], GROOVE[2], 255);
         let (x, y) = ((i % span) as f32 + 0.5, (i / span) as f32 + 0.5 - round);
         // How far behind the head.
         let back = if up { tail - x } else { x };
@@ -516,9 +521,15 @@ pub fn lights(tone: Tone, up: bool, level: usize, long: i32, s: f32) -> SharedPi
         let on = |i: usize| mix(GROOVE[i].into(), colour[i], a).round() as u8;
         *p = Rgba8Pixel::new(on(0), on(1), on(2), 255);
     }
+    one
+}
+
+/// The same light again and again, as long as the lane and one more.
+pub fn lights(one: &SharedPixelBuffer<Rgba8Pixel>, long: i32) -> SharedPixelBuffer<Rgba8Pixel> {
+    let span = one.width() as usize;
     let wide = long.max(0) as usize + span;
-    let mut out = SharedPixelBuffer::<Rgba8Pixel>::new(wide as u32, rows as u32);
-    for (line, one) in out.make_mut_slice().chunks_exact_mut(wide).zip(one.chunks_exact(span)) {
+    let mut out = SharedPixelBuffer::<Rgba8Pixel>::new(wide as u32, one.height());
+    for (line, one) in out.make_mut_slice().chunks_exact_mut(wide).zip(one.as_slice().chunks_exact(span)) {
         line.chunks_mut(span).for_each(|part| part.copy_from_slice(&one[..part.len()]));
     }
     out
@@ -682,7 +693,7 @@ mod tests {
                 let size = (pixels(402.0, s) as u32, pixels(TUBE, s) as u32);
                 assert_eq!([t.still(402.0, s), t.attempt(402.0, s)].map(|i| (i.size().width, i.size().height)), [size; 2]);
             }
-            let lights = lights(Tone::Through, true, 9, 378, s);
+            let lights = lights(&super::light(Tone::Through, true, 9, s), 378);
             assert_eq!((lights.width() as i32, lights.height() as usize), (378 + period(s), pixels(LANE, s)));
         }
     }
@@ -693,7 +704,7 @@ mod tests {
         for (up, s) in [(false, 1.0), (true, 1.5)] {
             let mut before = 0;
             for level in 1..=LEVELS {
-                let picture = lights(Tone::Open, up, level, 300, s);
+                let picture = lights(&super::light(Tone::Open, up, level, s), 300);
                 let (wide, span) = (picture.width() as usize, period(s) as usize);
                 for line in picture.as_slice().chunks(wide) {
                     assert_eq!(line[..wide - span], line[span..]);

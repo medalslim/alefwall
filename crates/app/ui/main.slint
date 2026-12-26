@@ -1,220 +1,17 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Hover, Glass, Edge, Pane, Press, Label, Soft, AppIcon, Switch, Shield, ShieldMark, SettingRow, Pill, Button, Fact } from "parts.slint";
 import { LinkList, LinkDetails, LinkRow, LinkFact } from "list.slint";
-import { PortList, PortRow } from "ports.slint";
-export { Theme, Glass, Edge, Shield, LinkRow, LinkFact }
+import { PortList, PortRow, PortNumber, PortDetails } from "ports.slint";
+import { AppRow, Item, Columns, Bar, Row, GroupIcons, GroupHeading, ShortRow, ShareRow, LookCard, FoldLine, Chart } from "apps.slint";
+export { Theme, Hover, Glass, Edge, Shield, LinkRow, LinkFact, AppRow, Item, Bar, PortRow, PortNumber }
 
-export struct AppRow {
-    id: int,
-    name: string,
-    icon-key: string,
-    maker: string,
-    doing: string,
-    to: string,
-    land: string,
-    // One amount, or if both are known, what came and what went.
-    amount: string,
-    down: string,
-    up: string,
-    blocked: bool,
-    // How its traffic goes now, in words and as a colour.
-    route: string,
-    route-ink: color,
-    file: string,
-    // What a web search would tell, or nothing if there is no name to search for.
-    search: string,
-    // What an unsigned file says about itself, in a sentence that says it isn't proven.
-    claim: string,
-    signature: string,
-    vpn: string,
-    hidden: bool,
-    group: int,
-    what: string,
-    why: string,
-    // Set when it sends much more than on its normal days.
-    unusual: string,
-    // The one warning that fits in the list, the most important first.
-    warning: string,
-    // Set while a tool that attackers sometimes misuse is online.
-    tool-title: string,
-    tool-why: string,
-}
-
-// One thing in the list: 0 what is new, 1 the heading of a group, 2 an app.
-export struct Item { kind: int, y: length, height: length, title: string, note: string, group: int, folded: bool, look: bool, app: AppRow }
+// Why an app is worth a look, and what it sent on the days before if that is why.
+export struct Worry { title: string, words: string, uploads: bool, can: bool, days: [float] }
 
 export struct Place { what: string, where: string, share: float, port: string, address: string }
 
 // One problem with another program. An empty title means there is none.
 export struct Problem { title: string, sentence: string, main: string, later: string }
-
-// Which columns fit. Shared by the rows and the small labels above them.
-struct Columns { name: length, place: length, route: length, switch: length }
-
-// One lane of a tube. Downloads always run to the left, to your PC, and uploads to the right.
-component Lane inherits Rectangle {
-    in property <int> app;
-    in property <int> turn;
-    in property <bool> up;
-    in property <color> ink;
-    // From where to where the list goes, in the window.
-    in property <length> top;
-    in property <length> bottom;
-    clip: true;
-    if !Glass.resting && Glass.open(root.app, root.turn): Image {
-        property <int> period: Glass.period(1px / 1phx);
-        x: (root.up ? Glass.moved - self.period : -Glass.moved) * 1phx;
-        width: root.width + self.period * 1phx;
-        height: root.height;
-        source: Glass.lights(root.app, root.up, Glass.drawing, root.absolute-position.x / 1px, root.absolute-position.y / 1px, root.width / 1px, root.top / 1px, root.bottom / 1px, 1px / 1phx);
-    }
-    if Glass.resting: Rectangle {
-        property <float> level: Glass.level(root.app, root.up, root.turn);
-        visible: self.level > 0;
-        x: root.up ? 0px : root.width - self.width;
-        width: max(root.height, root.width * self.level);
-        border-radius: root.height / 2;
-        background: root.ink;
-    }
-}
-
-// One of the two amounts, with its arrow in a column of its own.
-component Amount inherits HorizontalLayout {
-    in property <string> arrow;
-    in property <string> text;
-    height: 16px;
-    Text { text: root.arrow; color: Theme.dim; font-size: 12px; width: 14px; vertical-alignment: center; }
-    Text { text: root.text; color: root.text == "–" ? Theme.dim : Theme.text; font-size: 13px; font-weight: 600; horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; }
-}
-
-// Everything in a row but the moving light, which lies on top of all rows.
-component Row inherits Press {
-    in property <AppRow> app;
-    in property <Columns> columns;
-    in property <int> range;
-    in property <string> measure;
-    property <[int]> still-turn: Glass.still-turn(root.app.id);
-    property <[int]> light-turn: Glass.light-turn(root.app.id);
-    in property <length> pad;
-    in property <length> lane-x;
-    in property <length> lane-width;
-    in property <length> list-top;
-    in property <length> list-bottom;
-    callback flip();
-    property <string> amounts: app.down == "" ? root.measure + " " + app.amount : (root.range == 0 ? "Downloading " : "Downloaded ") + (app.down == "–" ? "nothing" : app.down) + (root.range == 0 ? ", uploading " : ", uploaded ") + (app.up == "–" ? "nothing" : app.up);
-    height: 46px;
-    radius: 12px;
-    rest: root.chosen ? Theme.selected : transparent;
-    over: root.chosen ? Theme.selected : Theme.hover;
-    accessible-role: list-item;
-    label: app.name + ". " + app.doing + ". " + (root.columns.switch == 0px ? (root.amounts + (root.range == 0 && app.to != "" ? ", to " + app.to : "")) : app.blocked ? "Blocked" : root.amounts + ", to " + app.to + " " + app.land) + (app.unusual != "" ? ". Sending more than usual" : "") + (app.tool-title != "" ? ". " + app.tool-title : "") + (app.route != "" ? ". " + app.route : "");
-
-    Image {
-        x: root.lane-x;
-        y: (parent.height - self.height) / 2;
-        width: root.lane-width;
-        height: root.range == 0 ? 32px : 36px;
-        source: Glass.still(root.app.id, root.still-turn[0], self.width / 1px, self.height / 1px, 1px / 1phx);
-    }
-    // Beside the two amounts on the right: the upper lane and the upper amount are downloads.
-    if root.range == 0: Lane { x: root.lane-x + 12px; y: 12px; width: root.lane-width - 24px; height: 6px; app: root.app.id; turn: root.light-turn[0]; ink: root.app.route-ink; top: root.list-top; bottom: root.list-bottom; }
-    if root.range == 0: Lane { x: root.lane-x + 12px; y: 28px; width: root.lane-width - 24px; height: 6px; app: root.app.id; turn: root.light-turn[0]; ink: root.app.route-ink; top: root.list-top; bottom: root.list-bottom; up: true; }
-    if root.range == 0 && Glass.busy(root.app.id, root.light-turn[0]): Image {
-        x: root.lane-x;
-        y: 7px;
-        width: root.lane-width;
-        height: 32px;
-        source: Glass.attempt(root.app.id, root.light-turn[0], self.width / 1px, 1px / 1phx);
-    }
-    HorizontalLayout {
-        padding-left: root.pad;
-        padding-right: root.pad;
-        spacing: 14px;
-        VerticalLayout {
-            alignment: center;
-            AppIcon { size: 34px; app: root.app.icon-key; }
-        }
-        VerticalLayout {
-            width: root.columns.name;
-            alignment: center;
-            title := Label {
-                text: root.app.name;
-                font-size: 14px;
-                font-weight: 600;
-                property <bool> hint: root.pointed && self.preferred-width > self.width;
-                changed hint => { if (self.hint) { Hover.show(root.app.name, root.absolute-position.x + root.pad, root.absolute-position.y + root.height); } else { Hover.hide(root.app.name); } }
-            }
-            // A warning takes the place of what it is doing, which the details still say.
-            // Without room for a column of its own, the way it goes stands here too.
-            if root.app.warning == "": Soft { property <bool> way: root.columns.route == 0px && root.app.route != ""; text: self.way ? root.app.route : root.app.doing; font-size: 12px; color: self.way ? root.app.route-ink : Theme.soft; }
-            if root.app.warning != "": HorizontalLayout {
-                spacing: 5px;
-                VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: @image-url("look.svg"); } }
-                Soft { text: root.app.warning; font-size: 12px; color: Theme.look; horizontal-stretch: 1; }
-            }
-        }
-        Rectangle { horizontal-stretch: 1; }
-        if root.columns.place > 0px: VerticalLayout {
-            width: root.columns.place;
-            alignment: center;
-            Label { text: root.app.to; }
-            if root.app.land != "": Soft { text: root.app.land; font-size: 12px; }
-        }
-        if root.columns.route > 0px: VerticalLayout {
-            width: root.columns.route;
-            alignment: center;
-            Soft { text: root.app.route; font-size: 13px; color: root.app.route-ink; }
-        }
-        VerticalLayout {
-            width: 84px;
-            alignment: center;
-            if root.app.blocked || root.app.down == "": Label {
-                horizontal-alignment: right;
-                text: root.app.blocked ? "Blocked" : root.app.amount;
-                font-weight: 600;
-                color: root.app.blocked ? Theme.blocked : Theme.text;
-            }
-            if !root.app.blocked && root.app.down != "": Amount { arrow: "↓"; text: root.app.down; }
-            if !root.app.blocked && root.app.down != "": Amount { arrow: "↑"; text: root.app.up; }
-        }
-        if root.columns.switch > 0px: VerticalLayout {
-            alignment: center;
-            Switch {
-                on: !root.app.blocked;
-                label: (root.app.blocked ? "Allow " : "Block ") + root.app.name;
-                flip => { root.flip(); }
-            }
-        }
-    }
-}
-
-global GroupIcons {
-    out property <[image]> all: [
-        @image-url("groups/unsure.svg"), @image-url("groups/games.svg"), @image-url("groups/media.svg"), @image-url("groups/music.svg"),
-        @image-url("groups/browsing.svg"), @image-url("groups/chat.svg"), @image-url("groups/work.svg"),
-        @image-url("groups/security.svg"), @image-url("groups/windows.svg"), @image-url("groups/other.svg"),
-    ];
-}
-
-// The name of a group. A press folds it.
-component GroupHeading inherits Press {
-    in property <Item> item;
-    in property <length> pad;
-    height: 30px;
-    radius: 10px;
-    label: item.title + ". " + item.note;
-    expandable: true;
-    expanded: !item.folded;
-    HorizontalLayout {
-        padding-left: root.pad;
-        padding-right: root.pad;
-        spacing: 10px;
-        VerticalLayout { alignment: center; Image { width: 16px; height: 16px; source: GroupIcons.all[root.item.group]; } }
-        Label { text: root.item.title; font-size: 13px; font-weight: 600; overflow: clip; }
-        Soft { text: root.item.note; color: root.item.look ? Theme.look : Theme.dim; horizontal-stretch: 1; }
-        VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: root.item.folded ? @image-url("groups/folded.svg") : @image-url("groups/open.svg"); } }
-    }
-}
 
 component MenuLine inherits Press {
     in property <string> text;
@@ -303,12 +100,15 @@ component Details inherits Rectangle {
     in-out property <bool> tech;
     // The real app: no way to block.
     in property <bool> live;
-    // Its last days and today, if it sends more than usual.
-    in property <[float]> days;
+    // What about it is worth a look.
+    in property <[Worry]> worries;
+    // The person knows this exact file.
+    in property <bool> known;
     in property <[string]> group-names;
     in-out property <bool> moving;
     callback move-to(group: int);
-    callback normal();
+    callback fine(uploads: bool);
+    callback unsure();
     callback close();
     callback hide();
     callback flip();
@@ -359,27 +159,33 @@ component Details inherits Rectangle {
                 Text { text: root.app.tool-title; color: Theme.look; font-size: 15px; font-weight: 600; wrap: word-wrap; accessible-role: text; }
                 Text { text: root.app.tool-why; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
             }
-            if root.app.unusual != "": VerticalLayout {
+            for worry in root.worries: VerticalLayout {
                 padding-top: 20px;
                 spacing: 10px;
-                Text { text: "Sending more than usual"; color: Theme.look; font-size: 15px; font-weight: 600; wrap: word-wrap; accessible-role: text; }
-                HorizontalLayout {
+                Text { text: worry.title; color: Theme.look; font-size: 15px; font-weight: 600; wrap: word-wrap; accessible-role: text; }
+                if worry.uploads: HorizontalLayout {
                     height: 48px;
                     spacing: 6px;
                     accessible-role: image;
-                    accessible-label: "What it sent on the last days that were counted, and today";
-                    for day[i] in root.days: Rectangle {
+                    accessible-label: "What it sent on that day and on the days before it that were counted";
+                    for day[i] in worry.days: Rectangle {
                         horizontal-stretch: 1;
                         Rectangle {
                             y: parent.height - self.height;
                             height: max(3px, parent.height * day);
                             border-radius: 3px;
-                            background: i == root.days.length - 1 ? Theme.look : #6A6A6F;
+                            background: i == worry.days.length - 1 ? Theme.look : #6A6A6F;
                         }
                     }
                 }
-                Text { text: root.app.unusual; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
-                Button { text: "This is normal"; hint: "Alefwall then expects this much from it."; activated => { root.normal(); } }
+                Text { text: worry.words; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+                if worry.can: Button { text: worry.uploads ? "This is fine" : "I know this app"; hint: worry.uploads ? "Alefwall then expects this much from it." : "Only for this exact file. It allows nothing."; activated => { root.fine(worry.uploads); } }
+            }
+            if root.known: VerticalLayout {
+                padding-top: 20px;
+                spacing: 10px;
+                Text { text: "You said that you know this app. That holds for this exact file, and it isn't a signature."; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+                Button { text: "I'm not sure any more"; activated => { root.unsure(); } }
             }
             Rectangle { height: 24px; }
             if root.live: Soft { text: "When it was online"; font-weight: 600; height: 28px; vertical-alignment: top; }
@@ -407,6 +213,8 @@ component Details inherits Rectangle {
                 spacing: 8px;
                 Fact { name: "↓ Download"; value: root.app.down == "–" ? "Nothing" : root.app.down; }
                 Fact { name: "↑ Upload"; value: root.app.up == "–" ? "Nothing" : root.app.up; }
+                if root.app.today != "": Fact { name: "Today"; value: root.app.today; }
+                if root.app.mixed: Text { text: "Today may include other apps that once shared this row."; color: Theme.dim; font-size: 12px; wrap: word-wrap; accessible-role: text; }
             }
             Fact { name: "Signature"; value: root.app.signature; }
             Rectangle { height: 8px; }
@@ -517,10 +325,34 @@ export component MainWindow inherits Window {
     // All of it, also what is not in view.
     in property <length> list-height;
     in property <[string]> group-names;
-    in property <[float]> days;
+    in property <[Worry]> worries;
+    in property <bool> current-known;
     callback fold(group: int);
     callback move-current(group: int);
-    callback this-is-normal();
+    callback this-is-fine(app: int, uploads: bool);
+    callback not-known();
+    // The chart on top of the list.
+    in property <[Bar]> bars;
+    in property <int> bar-chosen: -1;
+    in property <string> bars-total;
+    in property <float> bars-base: 0.7;
+    in property <string> bars-down;
+    in property <string> bars-up;
+    in-out property <int> bars-kind;
+    callback choose-bar(bar: int);
+    // The list shows the apps of another time than now.
+    property <bool> earlier: root.bar-chosen != -1;
+    // 0 busiest first, 1 by name, 2 in groups
+    in-out property <int> order;
+    // Those that are open but quiet are shown too.
+    in-out property <bool> quiet-shown;
+    // Someone points at the list, or is in it with the keyboard, so nothing in it may move.
+    out property <bool> list-held;
+    in-out property <bool> list-keyed;
+    // Goes up for the row with the keyboard to say so again.
+    in property <int> list-ask;
+    // Little room beside the words.
+    out property <bool> narrow: root.main < 700px;
     in property <[Place]> places;
     in property <AppRow> current;
     in property <string> headline;
@@ -579,7 +411,6 @@ export component MainWindow inherits Window {
     in property <[int]> counts: [0, 0, 0];
     in property <int> verified-count;
     in-out property <int> view: 0;
-    in-out property <int> range: 0;
     // 0 all, 1 blocked, 2 hidden
     in-out property <int> filter: 0;
     in-out property <bool> hide-verified;
@@ -623,15 +454,25 @@ export component MainWindow inherits Window {
     in property <length> ports-height;
     in-out property <length> ports-scrolled;
     out property <length> ports-seen;
+    out property <int> ports-fit: 10;
+    out property <bool> ports-narrow;
     in property <bool> port-open;
     in property <LinkRow> port-link;
     in property <string> port-maker;
     in property <string> port-doubt;
+    in property <string> port-title;
+    in property <string> port-use;
+    in property <string> port-reach;
+    in property <bool> port-warns;
+    in property <bool> port-known;
+    in property <bool> port-can-know;
     in property <bool> port-has-app;
     in property <[LinkFact]> port-facts;
     callback read-ports(on: bool);
     callback see-ports();
-    callback choose-port(index: int);
+    callback choose-port(index: int, pick: int);
+    callback know-port(yes: bool);
+    callback search-port();
     callback close-port();
     callback copy-port();
     callback show-app-of-port();
@@ -641,6 +482,7 @@ export component MainWindow inherits Window {
     callback folder-chosen(path: string);
     // Looking up an app in the person's own browser. The first time it asks.
     callback search-web(app: int);
+    callback search-words(words: string);
     callback search-anyway();
     callback search-failed(why: string);
     in property <string> search-note;
@@ -689,7 +531,10 @@ export component MainWindow inherits Window {
     callback problem-answered(main: bool);
     // Called on the interface thread when the background thread has read an icon.
     callback icon-loaded(name: string, size: int, icon: image);
-    property <int> focus-row: -1;
+    // The row that is to get the keyboard. It is made if it isn't in view.
+    out property <int> focus-row: -1;
+    changed focus-row => { root.see-apps(); }
+    callback see-apps();
     // Which part of the list is in view.
     out property <length> scrolled;
     out property <length> list-seen;
@@ -724,12 +569,12 @@ export component MainWindow inherits Window {
     property <Columns> columns: {
         // More for the names, as long as the tubes keep most of it.
         name: root.tight ? 132px : clamp(root.main * 0.22, 164px, 240px),
-        place: root.small || root.details || (root.live && root.range > 0) ? 0px : 112px,
-        route: root.range == 0 && !root.small && !root.details ? 92px : 0px,
+        place: root.small || root.details ? 0px : 112px,
+        route: !root.small && !root.details ? 92px : 0px,
         switch: root.live ? 0px : 48px,
     };
     // The moving lines are on screen, so there is a reason to redraw them.
-    out property <bool> lively: root.view == 0 && !root.listing && root.range == 0 && !(root.small && root.details);
+    out property <bool> lively: root.view == 0 && !root.listing && !root.earlier && !(root.small && root.details);
 
     // Sharper or smaller icons are needed on a screen with other scaling.
     property <float> pixel: 1phx / 1px;
@@ -851,7 +696,7 @@ export component MainWindow inherits Window {
                     if !root.live: Text { text: "Sample data. Nothing here is real."; wrap: word-wrap; color: Theme.dim; font-size: 12px; }
                     if root.live: VerticalLayout {
                         Text { text: "Alefwall is off"; color: Theme.soft; font-size: 12px; font-weight: 600; }
-                        Text { text: root.range > 0 && !root.listing && !root.has-tray ? "Shows activity while it is open, blocks nothing" : "Shows activity, blocks nothing"; wrap: word-wrap; color: Theme.dim; font-size: 12px; }
+                        Text { text: "Shows activity, blocks nothing"; wrap: word-wrap; color: Theme.dim; font-size: 12px; }
                     }
                 }
             }
@@ -985,20 +830,20 @@ export component MainWindow inherits Window {
                             height: 44px;
                             spacing: 2px;
                             accessible-role: groupbox;
-                            accessible-label: "Time";
+                            accessible-label: "Order";
                             // The list stays the same at every width: a new one would lose the keyboard focus.
-                            for name[i] in root.listing ? [] : ["Now", "Today", "This week", "This month", "This year"]: Press {
+                            for name[i] in root.listing ? [] : ["Busiest first", "Name", "Groups"]: Press {
                                 height: 44px;
                                 label: name;
                                 accessible-role: tab;
-                                chosen: root.range == i;
-                                activated => { root.range = i; root.refresh(); }
+                                chosen: root.order == i;
+                                activated => { root.order = i; root.choose-bar(-1); }
                                 radius: 22px;
-                                if root.range == i: Pane { width: parent.width; height: parent.height; radius: 22px; }
+                                if root.order == i: Pane { width: parent.width; height: parent.height; radius: 22px; }
                                 HorizontalLayout {
                                     padding-left: choices.width < 700px ? 10px : 14px;
                                     padding-right: self.padding-left;
-                                    Label { text: choices.width < 700px ? ["Now", "Today", "Week", "Month", "Year"][i] : name; font-weight: 600; color: root.range == i ? Theme.text : Theme.dim; overflow: clip; }
+                                    Label { text: name; font-weight: 600; color: root.order == i ? Theme.text : Theme.dim; overflow: clip; }
                                 }
                             }
                         }
@@ -1030,108 +875,195 @@ export component MainWindow inherits Window {
                 if !root.listing: VerticalLayout {
                     vertical-stretch: 1;
                     Rectangle { height: 12px; }
-                    HorizontalLayout {
-                        padding-left: root.pad;
-                        padding-right: root.pad;
-                        spacing: 14px;
-                        height: 16px;
-                        Rectangle { width: 34px; }
-                        Rectangle { width: root.columns.name; }
-                        HorizontalLayout {
-                            horizontal-stretch: 1;
-                            alignment: space-between;
-                            Soft { text: ["Your PC", "Midnight", "7 days ago", "30 days ago", "1 year ago"][root.range]; font-size: 12px; color: Theme.dim; overflow: clip; }
-                            Soft { text: ["Internet", "Now", "Today", "Today", "This week"][root.range]; font-size: 12px; color: Theme.dim; overflow: clip; }
-                        }
-                        if root.columns.place > 0px: Rectangle { width: root.columns.place; }
-                        if root.columns.route > 0px: Rectangle { width: root.columns.route; }
-                        if !root.live: Rectangle { width: 84px; }
-                        if !root.live: Rectangle { width: 48px; }
-                        if root.live: Rectangle {
-                            width: 84px;
-                            Soft { x: parent.width - self.width; width: self.preferred-width; text: root.measure; font-size: 12px; color: Theme.dim; overflow: clip; }
-                        }
-                    }
-                    Rectangle { height: 4px; }
                     // Only what is in view is made, so a long list costs hardly more than a short one.
-                    list := ScrollView {
+                    over := TouchArea {
                         vertical-stretch: 1;
                         min-height: 0px;
                         max-height: root.list-height;
-                        horizontal-scrollbar-policy: always-off;
-                        content-width: self.visible-width;
-                        content-height: root.list-height;
-                        content-y <=> root.scrolled;
-                        accessible-role: AccessibleRole.list;
-                        accessible-label: "Apps";
-                        property <length> seen: self.visible-height;
-                        changed seen => { root.list-seen = self.seen; }
-                        init => { root.list-seen = self.seen; }
-                        // A shorter list may end above where it was scrolled to.
-                        property <length> furthest: min(0px, self.visible-height - root.list-height);
-                        changed furthest => { root.scrolled = max(self.furthest, root.scrolled); }
-                        for item[i] in root.items: place := Rectangle {
-                            property <bool> wanted: root.focus-row == i;
-                            // One row more on both sides, for Tab to go to.
-                            property <bool> near: self.wanted || (item.y + item.height + root.scrolled > -80px && item.y + root.scrolled < root.list-seen + 80px);
-                            x: 0px;
-                            y: item.y;
-                            width: list.visible-width;
-                            height: item.height;
-                            function step(by: int) {
-                                root.focus-row = clamp(i + by, 0, root.items.length - 1);
+                        property <bool> held: self.has-hover;
+                        changed held => { root.list-held = self.held; }
+                        list := ScrollView {
+                            horizontal-scrollbar-policy: always-off;
+                            content-width: self.visible-width;
+                            content-height: root.list-height;
+                            content-y <=> root.scrolled;
+                            accessible-role: AccessibleRole.list;
+                            accessible-label: "Apps";
+                            property <length> seen: self.visible-height;
+                            changed seen => { root.list-seen = self.seen; root.see-apps(); }
+                            init => { root.list-seen = self.seen; root.see-apps(); }
+                            property <length> at: root.scrolled;
+                            changed at => { root.see-apps(); }
+                            // A shorter list may end above where it was scrolled to.
+                            property <length> furthest: min(0px, self.visible-height - root.list-height);
+                            changed furthest => { root.scrolled = max(self.furthest, root.scrolled); }
+                            for item in root.items: place := Rectangle {
+                                property <bool> wanted: root.focus-row == item.index;
+                                x: 0px;
+                                y: item.y;
+                                width: list.visible-width;
+                                height: item.height;
+                                function step(by: int) { root.focus-row = by > 0 ? item.after : item.before; }
+                                // With a little of what is beside it.
+                                function show() { root.reveal(item.y - 36px, item.height + 72px); root.list-keyed = true; }
+                                function open() { root.tech = false; root.moving-app = false; root.open = root.open == item.app.id ? -1 : item.app.id; root.refresh(); }
+                                if item.kind == 0: Chart {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    bars: root.bars;
+                                    kind: root.bars-kind;
+                                    chosen: root.bar-chosen;
+                                    total: root.bars-total;
+                                    base: root.bars-base;
+                                    most-down: root.bars-down;
+                                    most-up: root.bars-up;
+                                    pad: root.pad;
+                                    narrow: root.narrow;
+                                    pick(kind) => { root.bars-kind = kind; root.choose-bar(-1); }
+                                    choose(bar) => { root.choose-bar(bar); }
+                                    move(by) => { place.step(by); }
+                                    changed focused => { if (self.focused) { root.reveal(item.y, item.height); } }
+                                    property <bool> wanted: place.wanted;
+                                    changed wanted => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
+                                    init => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
+                                }
+                                if item.kind == 1: GroupHeading {
+                                    x: root.inset;
+                                    width: parent.width - 2 * root.inset;
+                                    item: item;
+                                    pad: root.cell;
+                                    activated => { root.fold(item.group); }
+                                    move(by) => { place.step(by); }
+                                    changed focused => { if (self.focused) { place.show(); } }
+                                    property <int> ask: root.list-ask;
+                                    changed ask => { if (self.focused) { root.list-keyed = true; } }
+                                    property <bool> wanted: place.wanted;
+                                    changed wanted => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
+                                    init => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
+                                }
+                                if item.kind == 2: Row {
+                                    x: root.inset;
+                                    width: parent.width - 2 * root.inset;
+                                    app: item.app;
+                                    columns: root.columns;
+                                    measure: root.measure;
+                                    pad: root.cell;
+                                    lane-x: root.lane-x;
+                                    lane-width: root.lane-width;
+                                    list-top: list.absolute-position.y;
+                                    list-bottom: list.absolute-position.y + list.visible-height;
+                                    chosen: root.open == item.app.id;
+                                    activated => { place.open(); }
+                                    flip => { root.flip(item.app.id); }
+                                    menu(x, y) => { root.open-menu(item.app, item.index, x, y); }
+                                    move(by) => { place.step(by); }
+                                    changed focused => { if (self.focused) { place.show(); } }
+                                    property <int> ask: root.list-ask;
+                                    changed ask => { if (self.focused) { root.list-keyed = true; } }
+                                    property <bool> wanted: place.wanted;
+                                    changed wanted => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
+                                    init => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
+                                }
+                                if item.kind == 3: HorizontalLayout {
+                                    padding-left: root.pad;
+                                    padding-right: root.pad;
+                                    spacing: 14px;
+                                    VerticalLayout {
+                                        width: 34px + 14px + root.columns.name;
+                                        alignment: end;
+                                        padding-bottom: 6px;
+                                        Label { text: item.title; font-weight: 600; accessible-role: text; }
+                                    }
+                                    // What the lanes and the numbers under them are.
+                                    if item.look: VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: end;
+                                        padding-bottom: 6px;
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Soft { text: "Your PC"; font-size: 12px; color: Theme.dim; overflow: clip; }
+                                            Soft { text: "Internet"; font-size: 12px; color: Theme.dim; overflow: clip; }
+                                        }
+                                    }
+                                    if item.look && root.columns.place > 0px: Rectangle { width: root.columns.place; }
+                                    if item.look && root.columns.route > 0px: Rectangle { width: root.columns.route; }
+                                    if item.look: VerticalLayout {
+                                        width: 84px;
+                                        alignment: end;
+                                        padding-bottom: 6px;
+                                        Soft { text: root.measure; font-size: 12px; color: Theme.dim; horizontal-alignment: right; }
+                                    }
+                                    if item.look && !root.live: Rectangle { width: 48px; }
+                                    if !item.look: Rectangle { horizontal-stretch: 1; }
+                                    if root.earlier: Button { height: 36px; text: "Back to now"; activated => { root.choose-bar(-1); } }
+                                }
+                                if item.kind == 4: LookCard {
+                                    x: root.inset;
+                                    width: parent.width - 2 * root.inset;
+                                    height: parent.height;
+                                    item: item;
+                                    pad: root.cell;
+                                    narrow: root.narrow;
+                                    open => { root.tech = false; root.moving-app = false; root.open = item.app.id; root.refresh(); }
+                                    fine => { root.this-is-fine(item.app.id, item.uploads); }
+                                }
+                                if item.kind == 5: ShortRow {
+                                    x: root.inset;
+                                    width: parent.width - 2 * root.inset;
+                                    item: item;
+                                    name-width: root.columns.name;
+                                    pad: root.cell;
+                                    chosen: root.open == item.app.id;
+                                    activated => { place.open(); }
+                                    menu(x, y) => { root.open-menu(item.app, item.index, x, y); }
+                                    move(by) => { place.step(by); }
+                                    changed focused => { if (self.focused) { place.show(); } }
+                                    property <int> ask: root.list-ask;
+                                    changed ask => { if (self.focused) { root.list-keyed = true; } }
+                                    property <bool> wanted: place.wanted;
+                                    changed wanted => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
+                                    init => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
+                                }
+                                if item.kind == 6: ShareRow {
+                                    x: root.inset;
+                                    width: parent.width - 2 * root.inset;
+                                    item: item;
+                                    name-width: root.columns.name;
+                                    pad: root.cell;
+                                    chosen: root.open == item.app.id;
+                                    activated => { place.open(); }
+                                    menu(x, y) => { root.open-menu(item.app, item.index, x, y); }
+                                    move(by) => { place.step(by); }
+                                    changed focused => { if (self.focused) { place.show(); } }
+                                    property <int> ask: root.list-ask;
+                                    changed ask => { if (self.focused) { root.list-keyed = true; } }
+                                    property <bool> wanted: place.wanted;
+                                    changed wanted => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
+                                    init => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
+                                }
+                                if item.kind == 7: FoldLine {
+                                    x: root.inset;
+                                    width: parent.width - 2 * root.inset;
+                                    item: item;
+                                    pad: root.cell;
+                                    activated => { root.quiet-shown = !root.quiet-shown; root.refresh(); }
+                                    move(by) => { place.step(by); }
+                                    changed focused => { if (self.focused) { place.show(); } }
+                                    property <int> ask: root.list-ask;
+                                    changed ask => { if (self.focused) { root.list-keyed = true; } }
+                                    property <bool> wanted: place.wanted;
+                                    changed wanted => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
+                                    init => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
+                                }
+                                if item.kind == 8: VerticalLayout {
+                                    padding-left: root.pad;
+                                    padding-right: root.pad;
+                                    padding-top: item.title == "" ? 12px : 0px;
+                                    alignment: start;
+                                    if item.title != "": Label { text: item.title; font-size: 13px; font-weight: 600; height: 26px; }
+                                    Soft { text: item.note; accessible-role: text; }
+                                }
                             }
-                            // With a little of what is beside it.
-                            function show() { root.reveal(item.y - 36px, item.height + 72px); }
-                            if item.kind == 0: VerticalLayout {
-                                padding-left: root.pad;
-                                padding-right: root.pad;
-                                alignment: start;
-                                Label { text: item.title; font-size: 13px; font-weight: 600; height: 26px; }
-                                Soft { text: item.note; accessible-role: text; }
-                            }
-                            if item.kind == 1 && place.near: GroupHeading {
-                                x: root.inset;
-                                width: parent.width - 2 * root.inset;
-                                item: item;
-                                pad: root.cell;
-                                activated => { root.fold(item.group); }
-                                move(by) => { place.step(by); }
-                                changed focused => { if (self.focused) { place.show(); } }
-                                property <bool> wanted: place.wanted;
-                                changed wanted => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
-                                init => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
-                            }
-                            if item.kind == 2 && place.near: Row {
-                                x: root.inset;
-                                width: parent.width - 2 * root.inset;
-                                app: item.app;
-                                columns: root.columns;
-                                range: root.range;
-                                measure: root.measure;
-                                pad: root.cell;
-                                lane-x: root.lane-x;
-                                lane-width: root.lane-width;
-                                list-top: list.absolute-position.y;
-                                list-bottom: list.absolute-position.y + list.visible-height;
-                                chosen: root.open == item.app.id;
-                                activated => { root.tech = false; root.moving-app = false; root.open = root.open == item.app.id ? -1 : item.app.id; root.refresh(); }
-                                flip => { root.flip(item.app.id); }
-                                menu(x, y) => { root.open-menu(item.app, i, x, y); }
-                                move(by) => { place.step(by); }
-                                changed focused => { if (self.focused) { place.show(); } }
-                                property <bool> wanted: place.wanted;
-                                changed wanted => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
-                                init => { if (self.wanted) { self.take-focus(); root.focus-row = -1; } }
-                            }
-                        }
-                    }
-                    if root.items.length == 0: Rectangle {
-                        height: 52px;
-                        Soft {
-                            x: root.pad;
-                            text: root.query != "" ? "No app with that name." : root.filter == 1 ? "Nothing is blocked." : root.filter == 2 ? "Nothing is hidden." : root.range == 0 ? "No app is online." : "Nothing here. It fills up while Alefwall is open.";
-                            font-size: 14px;
                         }
                     }
                     if root.hide-verified && root.query == "" && root.filter == 0: HorizontalLayout {
@@ -1167,8 +1099,8 @@ export component MainWindow inherits Window {
                 count: root.ports-count;
                 content: root.ports-height;
                 scrolled <=> root.ports-scrolled;
-                look => { root.ports-seen = self.seen; root.see-ports(); }
-                choose(index) => { root.choose-port(index); }
+                look => { root.ports-seen = self.seen; root.ports-fit = self.fit; root.ports-narrow = self.narrow; root.see-ports(); }
+                choose(index, pick) => { root.choose-port(index, pick); }
             }
         }
         if root.view == 2: ScrollView {
@@ -1189,7 +1121,7 @@ export component MainWindow inherits Window {
                             SettingRow { name: "Tips"; note: "A new one each time you open Alefwall"; ready: true; on: root.tips; flip => { root.tips = !root.tips; root.refresh(); } }
                             if root.live: SettingRow {
                                 name: "History";
-                                note: root.history-note != "" ? root.history-note : root.sure ? "This can't be undone" : root.tiny ? "Only on this PC" : "Companies and times for 8 days, then totals. Only on this PC";
+                                note: root.history-note != "" ? root.history-note : root.sure ? "This can't be undone" : root.tiny ? "Only on this PC" : "Companies, times and hourly amounts for 8 days, then totals. Only on this PC";
                                 ready: true;
                                 action: root.sure ? "Yes, delete it" : "Delete history";
                                 flip => {
@@ -1254,7 +1186,7 @@ export component MainWindow inherits Window {
             }
         }
 
-        if root.details && root.view == 1: LinkDetails {
+        if root.details && root.view == 1: PortDetails {
             horizontal-stretch: root.small ? 1 : 0;
             min-width: root.small ? 0px : 340px;
             max-width: root.small ? 100000px : 340px;
@@ -1262,6 +1194,14 @@ export component MainWindow inherits Window {
             name: root.port-link.app;
             maker: root.port-maker;
             doubt: root.port-doubt;
+            title: root.port-title;
+            use: root.port-use;
+            reach: root.port-reach;
+            warns: root.port-warns;
+            known: root.port-known;
+            can-know: root.port-can-know;
+            know(yes) => { root.know-port(yes); }
+            search => { root.search-port(); }
             facts: root.port-facts;
             has-app: root.port-has-app;
             close => { root.close-port(); }
@@ -1291,10 +1231,12 @@ export component MainWindow inherits Window {
             tech <=> root.tech;
             live: root.live;
             moving <=> root.moving-app;
-            days: root.days;
+            worries: root.worries;
+            known: root.current-known;
             group-names: root.group-names;
             move-to(group) => { root.move-current(group); }
-            normal => { root.this-is-normal(); }
+            fine(uploads) => { root.this-is-fine(root.open, uploads); }
+            unsure => { root.not-known(); }
             close => { root.open = -1; root.refresh(); }
             room: root.small && root.toast != "" ? 76px : 0px;
             copy => { root.copy-app(); }

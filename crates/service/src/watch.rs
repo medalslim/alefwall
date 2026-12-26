@@ -3,6 +3,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    net::IpAddr,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         mpsc::{Receiver, RecvTimeoutError},
@@ -46,6 +47,23 @@ fn look_again(books: &Mutex<Books>) {
     locked(books).look_again(now, &running);
 }
 
+/// What came since the last time. When the events end, by us or by themselves, what they still
+/// had is taken as well.
+fn take(events: &mut Option<Events>, stop: bool, mine: &HashSet<IpAddr>, seen: &mut Seen) {
+    let Some(on) = events else { return };
+    if stop {
+        on.end();
+    }
+    let ended = !on.running();
+    let (amounts, opened, flows, dropped, crowded) = on.take(mine);
+    (seen.counting, seen.amounts, seen.opened, seen.flows, seen.crowded) = (true, amounts, opened, flows, crowded);
+    // Whoever ended them, from here on nothing is counted.
+    seen.missed |= dropped || ended && !stop;
+    if ended {
+        *events = None;
+    }
+}
+
 /// Runs until it is told to stop, then saves everything.
 pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
     let begin = Instant::now();
@@ -60,32 +78,28 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
     let mut mine = windows::mine();
     locked(books).signed_in(people::signed_in());
     loop {
-        match orders.recv_timeout(Duration::from_secs(1)) {
-            Err(RecvTimeoutError::Timeout) => {}
+        let stop = match orders.recv_timeout(Duration::from_secs(1)) {
+            Err(RecvTimeoutError::Timeout) => false,
             Ok(Order::People) => {
                 look_again(books);
                 looked = begin.elapsed().as_secs();
                 continue;
             }
-            Ok(Order::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-        }
+            Ok(Order::Stop) | Err(RecvTimeoutError::Disconnected) => true,
+        };
         let time = begin.elapsed().as_secs();
-        if events.as_ref().is_some_and(|events| !events.running()) {
-            events = None;
-            asked = time;
-        }
-        let mut missed = false;
-        if events.is_none() && time >= asked + AGAIN {
+        let mut seen = Seen { minute: local_minute(), time, seconds: (time - last) as u32, ..Seen::default() };
+        last = time;
+        if events.is_none() && !stop && time >= asked + AGAIN {
             asked = time;
             events = Events::start();
             // What happened in between was not counted.
-            missed = events.is_some();
+            seen.missed = events.is_some();
         }
-        let mut seen = Seen { minute: local_minute(), time, seconds: (time - last) as u32, counting: events.is_some(), ..Seen::default() };
-        last = time;
-        if let Some(events) = &mut events {
-            let (amounts, opened, flows, dropped, crowded) = events.take(&mine);
-            (seen.amounts, seen.opened, seen.flows, seen.missed, seen.crowded) = (amounts, opened, flows, dropped || missed, crowded);
+        let counted = events.is_some();
+        take(&mut events, stop, &mine, &mut seen);
+        if counted && events.is_none() {
+            asked = time;
         }
         // As often as the amounts come, so that nothing is counted for the wrong one for long.
         let vpn = looker.look();
@@ -123,6 +137,7 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
         }
         let known: Vec<u32> = seen.paths.iter().filter(|(_, path)| own.is(path)).map(|(pid, _)| *pid).collect();
         seen.carriers = search.look(&vpn, seen.flows.keys().map(|ends| (ends.pid, ends.local, ends.remote)), &known, |pid| paths.of(pid));
+        seen.missed |= search.leave_out(&seen.carriers, &mut seen.amounts, &seen.flows);
         before.clone_from(&seen.paths);
         seen.sessions = pids.iter().filter_map(|pid| Some((*pid, *sessions.get(pid)?))).collect();
         let stranger = seen.sessions.values().any(|&session| !locked(books).knows_session(session));
@@ -131,6 +146,36 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
             look_again(books);
         }
         locked(books).write(&seen);
+        if stop {
+            break;
+        }
     }
     locked(books).save_all();
+}
+
+#[cfg(all(test, feature = "trial"))]
+mod tests {
+    use super::*;
+
+    fn down(seen: &Seen) -> u64 {
+        seen.amounts.values().map(|amount| amount.down).sum()
+    }
+
+    #[test]
+    fn the_last_events_are_counted_once() {
+        let mut events = Some(Events::made_up("last"));
+        let look = |events: &mut Option<Events>, stop| {
+            let mut seen = Seen::default();
+            take(events, stop, &HashSet::new(), &mut seen);
+            (down(&seen), seen.counting, seen.missed, events.is_some())
+        };
+        assert_eq!(look(&mut events, false), (3_000, true, false, true));
+        assert_eq!(look(&mut events, true), (3_007, true, false, false), "with what came while it ended");
+        assert_eq!(look(&mut events, true), (0, false, false, false));
+        // They end by themselves after two looks.
+        let mut events = Some(Events::made_up("lost"));
+        look(&mut events, false);
+        look(&mut events, false);
+        assert_eq!(look(&mut events, false), (3_000, true, true, false), "said at once, not a minute later");
+    }
 }

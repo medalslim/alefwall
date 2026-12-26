@@ -66,7 +66,7 @@ Filename: "{win}\explorer.exe"; Parameters: """{app}\alefwall.exe"""; Descriptio
 
 [Code]
 const
-  Names = 'history.txt|history.recent|history.days|history.new|history.recent-new|history.days-new|history.damaged|history.days-damaged|groups.txt|groups.new|settings.txt|settings.new|settings-damaged.txt|window.txt|window.new|log.txt|log-older.txt|opening|vpn';
+  Names = 'history.txt|history.recent|history.days|history.hours|history.hours-new|history.new|history.recent-new|history.days-new|history.damaged|history.days-damaged|history.before|history.before-days|history.before-recent|history.before-new|makers.txt|makers.new|fine.txt|fine.new|groups.txt|groups.new|settings.txt|settings.new|settings-damaged.txt|window.txt|window.new|log.txt|log-older.txt|opening|vpn';
 
 var
   RulesGone, HadTray, DeleteAll: Boolean;

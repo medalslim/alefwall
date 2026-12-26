@@ -106,6 +106,11 @@ impl Events {
         self.0.running()
     }
 
+    /// Ends them. What had arrived can still be taken.
+    pub fn end(&mut self) {
+        self.0.end();
+    }
+
     pub fn take(&mut self, mine: &HashSet<IpAddr>) -> Taken {
         let missed = self.0.missed();
         let mut heard = HEARD.lock().unwrap_or_else(PoisonError::into_inner);

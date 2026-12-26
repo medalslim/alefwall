@@ -27,7 +27,7 @@ fn install(path: &str) -> Option<&str> {
 
 /// Which programs belong to which other one.
 pub fn parts(all: &[Program]) -> BTreeMap<usize, usize> {
-    let paths: Vec<_> = all.iter().map(|program| program.path.to_lowercase()).collect();
+    let paths: Vec<_> = all.iter().map(|program| crate::programs::small(program.path)).collect();
     let mut parts = BTreeMap::new();
     for same in alike(all) {
         // The main one lies highest up.

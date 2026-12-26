@@ -148,6 +148,13 @@ fn play() {
     let (pipe, folder) = (env::var("ALEFWALL_PIPE").unwrap(), PathBuf::from(env::var_os("ALEFWALL_FOLDER").unwrap()));
     let open = || Link::open(&team(&folder, &pipe));
     match part.as_str() {
+        "status only" => {
+            assert!(open().unwrap().status().is_ok());
+            for more in [Question::News, Question::Save, Question::Keep(8), Question::Accept("a".into()), Question::Delete, Question::Brought, Question::Links((0, 0))] {
+                let end = raw(&pipe);
+                assert!(answers(&end, &Question::Status.write()) && !answers(&end, &more.write()), "{more:?}");
+            }
+        }
         "talk" | "drops" | "denied" => {
             let mut link = open().unwrap();
             assert!(link.done(&Question::Save).unwrap());
@@ -213,16 +220,22 @@ fn play() {
         }
         "turned away" => assert_eq!(open().and_then(|mut link| link.status()).err(), Some(Trouble::Away)),
         "fake service" => assert_eq!(open().err(), Some(Trouble::Stranger)),
-        "once" => assert!(open().unwrap().done(&Question::Save).unwrap()),
         other => panic!("{other}"),
     }
 }
 
 #[test]
-fn both_programs_get_their_numbers_and_the_history_is_kept() {
+fn the_icon_only_learns_how_the_service_is() {
     let mut practice = Practice::new();
     practice.start("");
-    assert!(CLIENTS.iter().all(|file| practice.play(file, "talk")));
+    assert!(practice.play(CLIENTS[1], "status only"));
+}
+
+#[test]
+fn the_window_gets_its_numbers_and_the_history_is_kept() {
+    let mut practice = Practice::new();
+    practice.start("");
+    assert!(practice.play(CLIENTS[0], "talk"));
     assert_eq!(practice.stop(), Some(0));
     let (diary, damaged) = Diary::load(&practice.history());
     let apps: Vec<_> = diary.apps().map(|(_, page)| page.name.clone()).collect();
@@ -252,7 +265,7 @@ fn a_stranger_gets_no_answer() {
     changed.push(0);
     fs::write(practice.folder.join(CLIENTS[0]), changed).unwrap();
     assert!(practice.play(CLIENTS[0], "turned away"));
-    assert!(practice.play(CLIENTS[1], "once"), "the other one is as it was");
+    assert!(practice.play(CLIENTS[1], "status only"), "the other one is as it was");
 }
 
 #[test]

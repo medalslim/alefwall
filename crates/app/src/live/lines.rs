@@ -218,7 +218,7 @@ impl Table {
         let host = |row: &Raw| row.path.as_ref().is_some_and(|path| key(Some(&PathBuf::from(&**path)), row.ends.pid) == SERVICES);
         let nameless = self.rows.values().any(|row| row.state != State::Ended && host(row) && !self.services.contains_key(&row.ends.pid));
         if nameless && self.asked.is_none_or(|then| look.time - then >= ASK_SERVICES) {
-            self.services = names::services();
+            self.services = names::services().into_iter().map(|(pid, all)| (pid, all.into_iter().map(|service| service.title).collect())).collect();
             self.asked = Some(look.time);
         }
 
@@ -346,7 +346,7 @@ mod tests {
     }
 
     fn write(table: &mut Table, look: &Look) -> Lines {
-        table.write(look, &World::default(), |_| Some(About { name: Some("App".into()), signature: Signature::Valid("Maker".into()), tool: false, says: None }))
+        table.write(look, &World::default(), |_| Some(About { name: Some("App".into()), signature: Signature::Valid("Maker".into()), tool: false, says: None, print: None }))
     }
 
     #[test]

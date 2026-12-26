@@ -1,11 +1,11 @@
-//! Moves the lights without drawing the window again. They are ready-made strips, so a frame
+//! Moves the lights without drawing the window again. They are ready-made pictures, so a frame
 //! only needs one copy per lane, straight to the window. Everything else is drawn by the
 //! window itself, and only when it changed.
 //!
 //! The window tells where each lane is while it draws it. Between two drawings nothing is
 //! copied to a place that isn't on screen exactly like that.
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{cell::{Cell, RefCell}, collections::HashMap, time::{Duration, Instant}};
 
 use slint::{ComponentHandle, Rgba8Pixel, Weak};
 use windows::Win32::{
@@ -51,12 +51,14 @@ struct Lanes {
     drawn: Option<Look>,
     /// The next drawing is only there because of `before_drawing` itself.
     echo: bool,
-    places: HashMap<(usize, bool), Place>,
+    /// Whether there is light in a lane on the screen: a dark one needs no copies.
+    places: HashMap<(usize, bool), (Place, bool)>,
     sheet: Option<Sheet>,
 }
 
 thread_local! {
     static LANES: RefCell<Lanes> = RefCell::default();
+    static DRAWN_AT: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 fn look(window: &MainWindow) -> Look {
@@ -76,7 +78,7 @@ fn look(window: &MainWindow) -> Look {
 
 /// Called while the window draws a lane.
 pub fn place(app: usize, up: bool, place: Place) {
-    LANES.with_borrow_mut(|lanes| lanes.places.insert((app, up), place));
+    LANES.with_borrow_mut(|lanes| lanes.places.insert((app, up), (place, true)));
 }
 
 /// There may be other rows now, so nothing is copied until they are drawn.
@@ -107,8 +109,20 @@ fn before_drawing() {
     }
 }
 
+/// Fast screens ask for 100 and more drawings a second while a list glides by. Below 60 nobody
+/// sees a difference, but each one costs as much as the one before. On a screen with 60, all of
+/// them are drawn.
+const LEAST: Duration = Duration::from_millis(12);
+
 unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
     if message == WM_PAINT {
+        // SAFETY: only asks whether Windows itself wants a part of the window again.
+        let damaged = unsafe { GetUpdateRect(window, None, false) }.as_bool();
+        if !damaged && DRAWN_AT.get().is_some_and(|then| then.elapsed() < LEAST) {
+            // The window still wants to be drawn, and asks again at the screen's next picture.
+            return LRESULT(0);
+        }
+        DRAWN_AT.set(Some(Instant::now()));
         before_drawing();
     }
     // SAFETY: passed on as it came.
@@ -141,46 +155,57 @@ pub fn step(window: &MainWindow, traffic: &Traffic, frames: i32, frame: f64) {
     LANES.with_borrow_mut(|lanes| {
         let Lanes { places, sheet, .. } = lanes;
         let mut copies = Vec::with_capacity(places.len());
-        for (&(app, up), place) in places.iter() {
+        for (&(app, up), (place, lit)) in places.iter_mut() {
             let list = (place.list.0, place.list.1.min(foot));
-            let Some(strip) = traffic.strip(app, up, place.long, scale) else { continue };
+            if place.y >= list.1 || place.y + glass::lane_height(scale) <= list.0 {
+                continue;
+            }
+            let light = traffic.level(app, up) > 0;
+            if !std::mem::replace(lit, light) && !light {
+                continue;
+            }
+            let Some(one) = traffic.light(app, up, scale) else { continue };
             let from = if up { glass::period(scale) - moved } else { moved };
-            let (top, end) = (place.y.max(list.0), (place.y + strip.height() as i32).min(list.1));
-            if top < end && from >= 0 && from + place.long <= strip.width() as i32 {
-                copies.push((strip, from as usize, *place, top, end));
+            let (top, end) = (place.y.max(list.0), (place.y + one.height() as i32).min(list.1));
+            if top < end && place.long > 0 {
+                copies.push((one, from as usize % glass::period(scale) as usize, *place, top, end));
             }
         }
         let long = copies.iter().map(|copy| copy.2.long).max().unwrap_or(0);
-        let lines = copies.iter().map(|copy| copy.4 - copy.3).sum();
-        if long == 0 || !Sheet::fits(sheet, long, lines) {
+        let tallest = copies.iter().map(|copy| copy.4 - copy.3).max().unwrap_or(0);
+        if long == 0 || !Sheet::fits(sheet, long, tallest) {
             return;
         }
         let sheet = sheet.as_mut().expect("just made");
+        // SAFETY: only for as long as this frame takes, and given back.
+        let to = unsafe { GetDC(Some(handle)) };
         let mut line = 0;
-        for (strip, from, place, top, end) in &copies {
+        for (one, from, place, top, end) in &copies {
+            if line + end - top > sheet.size.1 {
+                // The lanes so far have to be copied before others take their place.
+                // SAFETY: plain call.
+                _ = unsafe { GdiFlush() };
+                line = 0;
+            }
+            let wide = one.width() as usize;
             for y in *top..*end {
-                let start = (y - place.y) as usize * strip.width() as usize + from;
-                sheet.write(line, &strip.as_slice()[start..start + place.long as usize]);
-                line += 1;
+                let start = (y - place.y) as usize * wide;
+                sheet.write(line + y - top, &one.as_slice()[start..start + wide], *from, place.long as usize);
             }
+            // SAFETY: both are there, and the sheet has these lines.
+            _ = unsafe { BitBlt(to, place.x, *top, place.long, end - top, Some(sheet.dc), 0, line, SRCCOPY) };
+            line += end - top;
         }
-        // SAFETY: only for as long as this frame takes, and given back. The sheet has as many
-        // lines as were just written.
+        // SAFETY: as above. The next frame must not be written before this one was copied.
         unsafe {
-            let to = GetDC(Some(handle));
-            let mut line = 0;
-            for (_, _, place, top, end) in &copies {
-                _ = BitBlt(to, place.x, *top, place.long, end - top, Some(sheet.dc), 0, line, SRCCOPY);
-                line += end - top;
-            }
-            // Or the next frame could be written before this one was copied.
             _ = GdiFlush();
             ReleaseDC(Some(handle), to);
         }
     });
 }
 
-/// A picture that Windows can copy from quickly. All lanes of a frame are below each other.
+/// A picture that Windows can copy from quickly. A few lanes fit below each other, and then it
+/// is used again, so that it stays small in a large window.
 struct Sheet {
     dc: HDC,
     picture: HBITMAP,
@@ -190,9 +215,10 @@ struct Sheet {
 }
 
 impl Sheet {
-    /// Makes a new one if there is none or it is too small. False if Windows can't.
+    /// Makes a new one if there is none, or it is too small or much too large. False if
+    /// Windows can't.
     fn fits(sheet: &mut Option<Self>, wide: i32, high: i32) -> bool {
-        if sheet.as_ref().is_none_or(|sheet| sheet.size.0 < wide || sheet.size.1 < high) {
+        if sheet.as_ref().is_none_or(|sheet| sheet.size.0 < wide || sheet.size.0 / 4 * 3 > wide || sheet.size.1 < high) {
             *sheet = None;
             *sheet = Self::new(wide, high.max(120));
         }
@@ -219,12 +245,17 @@ impl Sheet {
         }
     }
 
-    fn write(&mut self, line: i32, from: &[Rgba8Pixel]) {
-        assert!((0..self.size.1).contains(&line) && from.len() <= self.size.0 as usize);
+    /// One line: the same light again and again, the first one from its dot `first` on.
+    fn write(&mut self, line: i32, one: &[Rgba8Pixel], first: usize, long: usize) {
+        assert!((0..self.size.1).contains(&line) && long <= self.size.0 as usize && first < one.len());
         // SAFETY: a whole line of the picture, as checked, and Windows is done with it.
-        let to = unsafe { std::slice::from_raw_parts_mut(self.dots.add((line * self.size.0) as usize), from.len()) };
-        for (to, p) in to.iter_mut().zip(from) {
+        let to = unsafe { std::slice::from_raw_parts_mut(self.dots.add((line * self.size.0) as usize), long) };
+        let (start, rest) = to.split_at_mut(long.min(one.len()));
+        for (to, p) in start.iter_mut().zip(one[first..].iter().chain(&one[..first])) {
             *to = u32::from_le_bytes([p.b, p.g, p.r, 255]);
+        }
+        for part in rest.chunks_mut(one.len()) {
+            part.copy_from_slice(&start[..part.len()]);
         }
     }
 }

@@ -24,7 +24,7 @@ $env:PSModulePath = [IO.Path]::Combine($System, 'WindowsPowerShell\v1.0\Modules'
 $Files = 'alefwall.exe', 'alefwall-counter.exe', 'alefwall-recovery.exe', 'alefwall-service.exe', 'alefwall-tray.exe', 'Reset-Alefwall.cmd', 'sha256.txt'
 $Service = 'alefwall-service.exe'; $Tray = 'alefwall-tray.exe'; $ServiceName = 'Alefwall'
 $Sessions = 'Alefwall data counter', 'Alefwall watcher'
-$DataFiles = 'history.txt', 'history.recent', 'history.days', 'history.new', 'history.recent-new', 'history.days-new', 'history.damaged', 'history.days-damaged', 'groups.txt', 'groups.new', 'settings.txt', 'settings.new', 'settings-damaged.txt', 'window.txt', 'window.new', 'log.txt', 'log-older.txt', 'opening', 'vpn'
+$DataFiles = 'history.txt', 'history.recent', 'history.days', 'history.hours', 'history.hours-new', 'history.new', 'history.recent-new', 'history.days-new', 'history.damaged', 'history.days-damaged', 'history.before', 'history.before-days', 'history.before-recent', 'history.before-new', 'makers.txt', 'makers.new', 'fine.txt', 'fine.new', 'groups.txt', 'groups.new', 'settings.txt', 'settings.new', 'settings-damaged.txt', 'window.txt', 'window.new', 'log.txt', 'log-older.txt', 'opening', 'vpn'
 # Why it stopped, as exit codes, because the administrator part has no window.
 $Why = @{
     0 = 'Done.'

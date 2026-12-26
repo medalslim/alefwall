@@ -2,7 +2,7 @@
 //! small file on this PC. No addresses or sites are kept. Older days leave only totals for
 //! each app, for as long as the person chooses: see `years.rs`.
 
-use crate::years;
+use crate::{hours, programs, years};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -14,9 +14,9 @@ use std::{
 /// The file never gets larger than this. The oldest hours make room.
 pub const MOST_BYTES: usize = 1024 * 1024;
 /// A week, and the day that is not over yet.
-const HOURS_KEPT: u32 = 8 * 24;
+pub(crate) const HOURS_KEPT: u32 = 8 * 24;
 /// The newest changes, kept beside the file between two saves of it.
-pub const MOST_RECENT_BYTES: usize = 64 * 1024;
+pub const MOST_RECENT_BYTES: usize = 80 * 1024;
 const FIRST_LINE: &str = "alefwall history 3";
 const SECOND: &str = "alefwall history 2";
 const OLDER: &str = "alefwall history 1";
@@ -28,6 +28,11 @@ pub const OTHERS: &str = "*others";
 pub const MOST_NEW: usize = 200;
 /// A history never has more rows. The rest share one, as they do when the file is full.
 const MOST_ROWS: usize = 20_000;
+/// The files as they were before their rows got other names, without companies: the history,
+/// the packed days and what was newest. The first one is written last.
+const BACKUP: [&str; 3] = ["before", "before-days", "before-recent"];
+/// For how long, in seconds.
+const BACKUP_KEPT: u64 = 7 * 24 * 3600;
 /// Everything is new on the first day, so nothing is called new then.
 const SETTLING: u64 = 24 * 60;
 
@@ -66,7 +71,9 @@ pub struct Page {
     /// The minutes it was first and last online.
     pub first: u64,
     last: u64,
-    days: BTreeMap<u32, Day>,
+    pub(crate) days: BTreeMap<u32, Day>,
+    /// Bytes in each hour, as long as the minutes are kept.
+    pub(crate) loads: BTreeMap<u32, Day>,
     /// The days before those, packed.
     pub(crate) old: Vec<u8>,
     /// Whose networks it reached, and the first and last day of that.
@@ -95,7 +102,12 @@ impl fmt::Write for Length {
 }
 
 impl Page {
-    fn write(&self, key: &str, out: &mut impl fmt::Write) -> fmt::Result {
+    pub fn last(&self) -> u64 {
+        self.last
+    }
+
+    /// `loads` are kept in a file of their own, so the main one goes without.
+    fn write(&self, key: &str, loads: bool, out: &mut impl fmt::Write) -> fmt::Result {
         writeln!(out, "app\t{key}\t{}\t{}\t{:x}\t{:x}\t{:x}", self.path, self.name, self.first, self.last, self.accepted)?;
         for (day, Day { links, sent, received }) in &self.days {
             writeln!(out, "day {day:x} {sent:x} {received:x} {links:x}")?;
@@ -103,13 +115,22 @@ impl Page {
         for (name, (first, last)) in &self.companies {
             writeln!(out, "to\t{first:x}\t{last:x}\t{name}")?;
         }
+        for (hour, one) in self.loads.iter().filter(|_| loads) {
+            writeln!(out, "in {hour:x} {:x} {:x}", one.sent, one.received)?;
+        }
         self.hours.iter().try_for_each(|(hour, bits)| writeln!(out, "{hour:x} {bits:x}"))
     }
 
     fn size(&self, key: &str) -> usize {
         let mut length = Length(0);
-        let _ = self.write(key, &mut length);
+        let _ = self.write(key, false, &mut length);
         length.0
+    }
+
+    /// What this row is called now, if it still has a name from before 0.9.4. Different apps
+    /// could share one then. It goes to the program that was seen last.
+    pub(crate) fn new_key(&self, key: &str) -> Option<String> {
+        (*short(&programs::earlier(&self.path)) == *key).then(|| short(&programs::key(&self.path)).into_owned()).filter(|new| new != key)
     }
 
     /// Adds what another app did, but not its companies. `packed` are this one's packed days,
@@ -122,19 +143,24 @@ impl Page {
         for (day, one) in other.days {
             self.days.entry(day).or_default().add(one);
         }
+        for (hour, one) in other.loads {
+            self.loads.entry(hour).or_default().add(one);
+        }
         years::days(&other.old).for_each(|(day, one)| packed.entry(day).or_default().add(one));
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Diary {
-    pages: BTreeMap<String, Page>,
+    pub(crate) pages: BTreeMap<String, Page>,
     /// The first minute of this history.
     began: Option<u64>,
     /// Days on which Alefwall was open, and how long bytes were counted then.
     open: BTreeMap<u32, Counted>,
     /// For how many days totals are kept, once chosen.
     keep: Option<u32>,
+    /// The last minute in which different apps could share a row, if any did.
+    shared: Option<u64>,
 }
 
 /// Days before a company can be called new for an app.
@@ -147,11 +173,11 @@ const DAYS_ALIKE: usize = 28;
 /// Days of amounts before today.
 const DAYS_COUNTED: u32 = HOURS_KEPT / 24 - 1;
 
-fn day(minute: u64) -> u32 {
+pub(crate) fn day(minute: u64) -> u32 {
     (minute / (24 * 60)) as u32
 }
 
-fn hour(minute: u64) -> u32 {
+pub(crate) fn hour(minute: u64) -> u32 {
     (minute / 60) as u32
 }
 
@@ -169,6 +195,11 @@ pub fn short(text: &str) -> Cow<'_, str> {
         at
     };
     format!("{}…{:016x}…{}", &text[..edge(100)], years::sum(text.as_bytes()), &text[edge(text.len() - 200)..]).into()
+}
+
+/// Whether this may be one that was cut, so that it leads to no file.
+pub fn is_cut(text: &str) -> bool {
+    text.len() > 300 && text.split('…').any(|part| part.len() == 16 && part.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 impl Diary {
@@ -208,11 +239,12 @@ impl Diary {
             return false;
         }
         let Some(old) = self.pages.remove(part) else { return false };
-        let companies = old.companies.clone();
+        let (companies, accepted) = (old.companies.clone(), old.accepted);
         let page = self.pages.get_mut(main).expect("looked at above");
         let mut packed = years::days(&page.old).collect();
         page.pour(old, &mut packed);
         page.old = years::pack(&packed);
+        page.accepted = page.accepted.max(accepted);
         for (name, days) in companies {
             if page.companies.len() < MOST_COMPANIES || page.companies.contains_key(&name) {
                 let known = page.companies.entry(name).or_insert(days);
@@ -220,6 +252,45 @@ impl Diary {
             }
         }
         true
+    }
+
+    /// Gives rows from before 0.9.4 the names they have now. Returns whether there were any.
+    fn rename(&mut self) -> bool {
+        let moves: Vec<_> = self.pages.iter().filter_map(|(key, page)| Some((key.clone(), page.new_key(key)?))).collect();
+        for (old, new) in &moves {
+            if !self.unite(old, new) {
+                let page = self.pages.remove(old).expect("listed above");
+                self.pages.insert(new.clone(), page);
+            }
+        }
+        if !moves.is_empty() && self.shared.is_none() {
+            self.shared = self.pages.values().map(|page| page.last).max();
+        }
+        !moves.is_empty()
+    }
+
+    /// Whether the amounts of this app for the last `days` can include those of another, from
+    /// when they shared a row. They can't be told apart any more.
+    pub fn mixed(&self, key: &str, now: u64, days: u32) -> bool {
+        let Some((shared, page)) = self.shared.zip(self.pages.get(&*short(key))) else { return false };
+        day(shared) + days > day(now) && page.first <= shared && programs::earlier(&page.path).contains("\\*\\")
+    }
+
+    /// The same history with the names that rows have now.
+    pub fn renamed(mut self) -> Self {
+        self.rename();
+        self
+    }
+
+    /// The newest changes, which can still have a name that the file has given up already.
+    fn add_recent(&mut self, mut recent: Self) {
+        let gone: Vec<_> = recent.pages.iter().filter(|(key, _)| !self.pages.contains_key(*key)).filter_map(|(key, page)| Some((key.clone(), page.new_key(key)?))).collect();
+        for (old, new) in gone.into_iter().filter(|(_, new)| self.pages.contains_key(new)) {
+            if let Some(page) = recent.pages.remove(&old) {
+                recent.pages.insert(new, page);
+            }
+        }
+        self.add(recent);
     }
 
     /// Whether some programs had to share a row today or on one of the days before, `days` in all.
@@ -253,10 +324,17 @@ impl Diary {
         self.open.range((day(now) + 1).saturating_sub(days)..=day(now)).any(|(_, counted)| counted.missed)
     }
 
+    /// Whether bytes were counted on any of these days.
+    pub(crate) fn counted_between(&self, from: u32, to: u32) -> bool {
+        self.open.range(from..to.max(from)).any(|(_, counted)| counted.minutes > 0)
+    }
+
     /// Adds bytes sent and received by an app that is already here.
     pub fn count(&mut self, key: &str, minute: u64, sent: u64, received: u64) {
         if let Some(page) = self.row(key) {
-            page.days.entry(day(minute)).or_default().add(Day { links: 0, sent, received });
+            let one = Day { links: 0, sent, received };
+            page.days.entry(day(minute)).or_default().add(one);
+            page.loads.entry(hour(minute)).or_default().add(one);
             self.open(minute, true);
         }
     }
@@ -327,6 +405,12 @@ impl Diary {
         if let Some(page) = self.pages.get_mut(&*short(key)) {
             page.accepted = bytes;
         }
+    }
+
+    /// The most it sent on one of the last eight days. More isn't told of in the window.
+    pub fn most_sent(&self, key: &str, now: u64) -> u64 {
+        let days = self.pages.get(&*short(key)).map(|page| page.days.range((day(now) + 1).saturating_sub(HOURS_KEPT / 24)..=day(now)));
+        days.into_iter().flatten().map(|(_, one)| one.sent).max().unwrap_or_default()
     }
 
     pub fn today(&self, key: &str, now: u64) -> Day {
@@ -404,6 +488,7 @@ impl Diary {
             stays
         });
         self.shorten(oldest, now);
+        self.shorten_loads(hours::MOST);
         let mut size = self.size();
         // First programs that were there on one day only make room, the newest first: there
         // are never this many of them on a usual PC, and the others are what matters.
@@ -422,6 +507,7 @@ impl Diary {
     fn shorten(&mut self, oldest: u32, now: u64) {
         for page in self.pages.values_mut() {
             page.hours = page.hours.split_off(&oldest);
+            page.loads = page.loads.split_off(&oldest);
             page.companies.retain(|_, days| days.1 + DAYS_COUNTED >= day(now) && oldest <= hour(now));
         }
     }
@@ -462,6 +548,9 @@ impl Diary {
 
     fn write_head(&self, out: &mut impl fmt::Write) -> fmt::Result {
         write!(out, "{FIRST_LINE}\nbegan {:x}\nkeep {:x}\n", self.began.unwrap_or_default(), self.keep.unwrap_or_default())?;
+        if let Some(shared) = self.shared {
+            writeln!(out, "shared {shared:x}")?;
+        }
         for (day, counted) in &self.open {
             writeln!(out, "open {day:x} {:x} {:x}{}", counted.minutes, counted.last, if counted.missed { " 1" } else { "" })?;
         }
@@ -469,13 +558,17 @@ impl Diary {
     }
 
     pub fn text(&self) -> String {
+        self.written(true)
+    }
+
+    fn written(&self, loads: bool) -> String {
         let mut text = String::new();
         let _ = self.write_head(&mut text);
-        self.pages.iter().for_each(|(key, page)| _ = page.write(key, &mut text));
+        self.pages.iter().for_each(|(key, page)| _ = page.write(key, loads, &mut text));
         text
     }
 
-    /// How long `text` is.
+    /// How long the main file gets.
     fn size(&self) -> usize {
         let mut head = Length(0);
         let _ = self.write_head(&mut head);
@@ -514,6 +607,8 @@ impl Diary {
                 let mut day = || u32::try_from(number(parts.next()?)?).ok();
                 let days = (day()?, day()?);
                 page.as_mut()?.companies.insert(parts.next()?.into(), days);
+            } else if let Some(shared) = line.strip_prefix("shared ") {
+                diary.shared = Some(number(shared)?);
             } else if let Some(open) = line.strip_prefix("open ") {
                 let mut parts = open.split(' ').map(number);
                 let (day, minutes) = (u32::try_from(parts.next()??).ok()?, u32::try_from(parts.next()??).ok()?);
@@ -528,6 +623,11 @@ impl Diary {
                 let links = parts.next().unwrap_or(Some(0))?;
                 parts.next().is_none().then_some(())?;
                 page.as_mut()?.days.insert(u32::try_from(day).ok()?, Day { links, sent, received });
+            } else if let Some(load) = line.strip_prefix("in ") {
+                let mut parts = load.split(' ').map(number);
+                let (hour, sent, received) = (parts.next()??, parts.next()??, parts.next()??);
+                parts.next().is_none().then_some(())?;
+                page.as_mut()?.loads.insert(u32::try_from(hour).ok()?, Day { links: 0, sent, received });
             } else {
                 let (hour, bits) = line.split_once(' ')?;
                 let bits = u64::from_str_radix(bits, 16).ok()?;
@@ -559,6 +659,7 @@ impl Diary {
             name: page.name.clone(),
             hours: page.hours.range(hour(minute)..).map(|(&hour, &bits)| (hour, bits)).collect(),
             days: page.days.range(day(minute)..).map(|(&day, &one)| (day, one)).collect(),
+            loads: page.loads.range(hour(minute)..).map(|(&hour, &one)| (hour, one)).collect(),
             companies: page.companies.iter().filter(|(_, days)| days.1 >= day(minute)).map(|(name, &days)| (name.clone(), days)).collect(),
             old: Vec::new(),
             ..*page
@@ -574,6 +675,7 @@ impl Diary {
     /// the newer one, and adding it twice changes nothing.
     fn add(&mut self, recent: Self) {
         self.began = self.began.into_iter().chain(recent.began).min();
+        self.shared = self.shared.or(recent.shared);
         for (day, new) in recent.open {
             let counted = self.open.entry(day).or_default();
             counted.minutes = counted.minutes.max(new.minutes);
@@ -594,6 +696,7 @@ impl Diary {
                 let one = page.days.entry(day).or_default();
                 *one = one.larger(new);
             }
+            page.larger_loads(new.loads);
             for (name, days) in new.companies {
                 let known = page.companies.entry(name).or_insert(days);
                 known.1 = known.1.max(days.1);
@@ -605,6 +708,7 @@ impl Diary {
     /// `add`, the larger number counts where both know something.
     pub fn join(&mut self, newer: Self) {
         self.keep = newer.keep.or(self.keep);
+        self.shared = self.shared.max(newer.shared);
         for (key, new) in &newer.pages {
             let Some(page) = self.pages.get_mut(key) else { continue };
             page.first = page.first.min(new.first);
@@ -629,6 +733,7 @@ impl Diary {
         for page in self.pages.values_mut() {
             page.hours.retain(|&hour, _| hour < end * 24);
             page.days.retain(|&day, _| day < end);
+            page.loads.retain(|&hour, _| hour < end * 24);
             page.companies.retain(|_, days| days.0 <= days.1 && days.1 < end);
             page.old = years::pack(&years::days(&page.old).filter(|(day, _)| *day < end).collect());
             (page.first, page.last) = (page.first.min(now), page.last.min(now));
@@ -669,37 +774,61 @@ impl Diary {
         let read = |file: &Path, most: usize| fs::metadata(file).ok().filter(|about| about.len() <= most as u64).and_then(|_| fs::read(file).ok());
         let text = |file: &Path, most: usize| String::from_utf8(read(file, most)?).ok().and_then(|text| Self::parse(&text));
         let mut diary = text(file, 2 * MOST_BYTES).unwrap_or_default();
+        if let Some(recent) = text(&file.with_extension("recent"), MOST_RECENT_BYTES) {
+            diary.add_recent(recent);
+        }
         if let Some(days) = read(&file.with_extension("days"), 2 * years::MOST_BYTES) {
             years::unpack(&mut diary.pages, &days);
         }
-        if let Some(recent) = text(&file.with_extension("recent"), MOST_RECENT_BYTES) {
-            diary.add(recent);
+        if let Some(loads) = read(&file.with_extension("hours"), hours::MOST_BYTES) {
+            diary.unpack_hours(&loads);
         }
-        diary
+        diary.renamed()
     }
 
     /// What was kept, or an empty one and whether a damaged file was set aside.
     pub fn load(file: &Path) -> (Self, bool) {
-        let (mut diary, damaged) = Self::load_file(file);
+        let (diary, damaged) = Self::load_as_it_is(file);
+        // If the files can't be written, the rows keep their names until the next start.
+        let new = diary.clone();
+        match new.move_rows(file) {
+            Some(new) => (new, damaged),
+            None => (diary, damaged),
+        }
+    }
+
+    /// Writes the history with the names that rows have now. It can stop anywhere: `load`
+    /// understands the packed days with either name, and does the rest again.
+    fn move_rows(mut self, file: &Path) -> Option<Self> {
+        self.rename().then_some(())?;
+        back_up(file).and_then(|()| self.save_old(file)).and_then(|()| self.save(file)).ok()?;
+        Some(self)
+    }
+
+    fn load_as_it_is(file: &Path) -> (Self, bool) {
+        let (mut diary, damaged) = Self::load_text(file);
         let recent = file.with_extension("recent");
         if fs::metadata(&recent).is_ok_and(|about| about.len() <= MOST_RECENT_BYTES as u64) {
             let text = fs::read_to_string(recent).ok();
-            text.as_deref().and_then(Self::parse).into_iter().for_each(|recent| diary.add(recent));
+            text.as_deref().and_then(Self::parse).into_iter().for_each(|recent| diary.add_recent(recent));
         }
-        (diary, damaged)
+        // Last, because the days can belong to a row that is only among the newest changes.
+        let fine = damaged || years::load(&mut diary.pages, &file.with_extension("days"));
+        // They are only for pictures of the last days, so without them everything else goes on.
+        if fs::metadata(file.with_extension("hours")).is_ok_and(|about| about.len() <= hours::MOST_BYTES as u64) {
+            if let Ok(loads) = fs::read(file.with_extension("hours")) { diary.unpack_hours(&loads); }
+        }
+        (diary, damaged || !fine)
     }
 
-    fn load_file(file: &Path) -> (Self, bool) {
+    fn load_text(file: &Path) -> (Self, bool) {
         let bytes = match fs::metadata(file) {
             Ok(about) if about.len() <= 2 * MOST_BYTES as u64 => fs::read(file).unwrap_or_default(),
             Ok(_) => Vec::new(),
             Err(_) => return Default::default(),
         };
         match std::str::from_utf8(&bytes).ok().and_then(Self::parse) {
-            Some(mut diary) => {
-                let fine = years::load(&mut diary.pages, &file.with_extension("days"));
-                (diary, !fine)
-            }
+            Some(diary) => (diary, false),
             None => {
                 let _ = fs::rename(file, file.with_extension("damaged"));
                 // Its names were in the damaged file.
@@ -711,8 +840,9 @@ impl Diary {
 
     /// Writes a new file completely before it replaces the old one.
     pub fn save(&self, file: &Path) -> io::Result<()> {
-        replace(file, self.text().as_bytes(), "new")?;
-        // All of it is in the file now.
+        replace(&file.with_extension("hours"), &self.packed_hours(), "hours-new")?;
+        replace(file, self.written(false).as_bytes(), "new")?;
+        // All of it is in the files now.
         let _ = fs::remove_file(file.with_extension("recent"));
         Ok(())
     }
@@ -735,7 +865,7 @@ impl Diary {
     /// Deletes everything, in memory and on disk, with every older copy.
     pub fn delete(&mut self, file: &Path) -> io::Result<()> {
         self.clear();
-        for old in ["recent", "recent-new", "txt", "new", "damaged", "days", "days-new", "days-damaged"] {
+        for old in ["recent", "recent-new", "txt", "new", "damaged", "days", "days-new", "days-damaged", "before-new", "hours", "hours-new"].into_iter().chain(BACKUP) {
             match fs::remove_file(file.with_extension(old)) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
@@ -749,6 +879,32 @@ impl Diary {
 fn point(today: u32, then: u32, points: usize, step: u32) -> Option<usize> {
     let back = today.checked_sub(then)? / step;
     (points - 1).checked_sub(back as usize)
+}
+
+/// Copies the files before their rows get other names. A second try after a crash finds the
+/// history unchanged, and must not copy packed days that are new already.
+fn back_up(file: &Path) -> io::Result<()> {
+    let read = |file: &Path| match fs::read(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        other => other,
+    };
+    let lean = |bytes: Vec<u8>| bytes.split_inclusive(|&b| b == b'\n').filter(|line| !line.starts_with(b"to\t")).collect::<Vec<_>>().concat();
+    let [text, days, recent] = BACKUP;
+    let now = lean(read(file)?);
+    if fs::read(file.with_extension(text)).is_ok_and(|before| before == now) {
+        return Ok(());
+    }
+    replace(&file.with_extension(days), &read(&file.with_extension("days"))?, "before-new")?;
+    replace(&file.with_extension(recent), &lean(read(&file.with_extension("recent"))?), "before-new")?;
+    replace(&file.with_extension(text), &now, "before-new")
+}
+
+/// Deletes the copies, at once or when they are a week old.
+pub fn forget_backup(file: &Path, at_once: bool) {
+    let old = |file: &Path| fs::metadata(file).and_then(|about| about.modified()).is_ok_and(|then| then.elapsed().map_or(true, |age| age.as_secs() > BACKUP_KEPT));
+    if at_once || old(&file.with_extension(BACKUP[0])) {
+        BACKUP.iter().for_each(|copy| _ = fs::remove_file(file.with_extension(copy)));
+    }
 }
 
 fn replace(file: &Path, bytes: &[u8], new: &str) -> io::Result<()> {
@@ -886,7 +1042,7 @@ mod tests {
                 diary.count(&key, now + day * DAY, 1, 2);
             }
             diary.trim(now + day * DAY, MOST_BYTES);
-            assert!(diary.text().len() <= MOST_BYTES);
+            assert!(diary.size() <= MOST_BYTES);
         }
         assert_eq!(real(&diary), before);
         assert!(!diary.page("c:\\real 3.exe").unwrap().hours.is_empty(), "nor the hours of the week");

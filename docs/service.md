@@ -52,7 +52,8 @@ exact file in the protected folder, with the hash in `sha256.txt`. The window al
 process the service is. Messages have a fixed largest size, and whoever asks too often is sent away.
 
 The questions are: how are you, what is new, save, how long to keep the history, this is normal, delete
-my history, take over my earlier history, and which connections are there.
+my history, take over my earlier history, and which connections are there. The icon may only ask the
+first one.
 
 ## The icon
 

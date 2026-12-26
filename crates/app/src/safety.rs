@@ -44,7 +44,9 @@ impl Opening {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
-    pub range: i32,
+    /// The time that the chart shows, and the order of the list.
+    pub bars: i32,
+    pub order: i32,
     pub hide_verified: bool,
     pub tips: bool,
     /// The tip shown last.
@@ -56,7 +58,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            range: 0,
+            bars: 0,
+            order: 0,
             hide_verified: false,
             tips: true,
             tip: 0,
@@ -68,8 +71,13 @@ impl Default for Settings {
 impl Settings {
     fn parse(text: &str) -> Option<Self> {
         let mut lines = text.lines();
+        let first = lines.next()?;
         let mut settings = Self {
-            range: lines.next()?.strip_prefix("range=")?.parse().ok()?,
+            // Up to 0.9.3 this was a time for the whole list.
+            bars: match first.strip_prefix("range=") {
+                Some(old) => old.parse::<i32>().ok().filter(|old| (0..=4).contains(old)).map(|_| 0)?,
+                None => first.strip_prefix("bars=")?.parse().ok()?,
+            },
             hide_verified: lines.next()?.strip_prefix("hide_verified=")?.parse().ok()?,
             ..Self::default()
         };
@@ -82,7 +90,10 @@ impl Settings {
         if let Some(list) = lines.next() {
             settings.list = list.strip_prefix("list=")?.parse().ok()?;
         }
-        ((0..=4).contains(&settings.range) && lines.next().is_none()).then_some(settings)
+        if let Some(order) = lines.next() {
+            settings.order = order.strip_prefix("order=")?.parse().ok()?;
+        }
+        ((0..4).contains(&settings.bars) && (0..3).contains(&settings.order) && lines.next().is_none()).then_some(settings)
     }
 
     /// The saved settings, or the defaults and whether a damaged file was set aside.
@@ -111,8 +122,8 @@ impl Settings {
         let mut file = fs::File::create(&new)?;
         write!(
             file,
-            "range={}\nhide_verified={}\ntips={}\ntip={}\nlist={}\n",
-            self.range, self.hide_verified, self.tips, self.tip, self.list
+            "bars={}\nhide_verified={}\ntips={}\ntip={}\nlist={}\norder={}\n",
+            self.bars, self.hide_verified, self.tips, self.tip, self.list, self.order
         )?;
         file.sync_all()?;
         drop(file);
@@ -277,7 +288,8 @@ mod tests {
         let folder = empty_folder("settings");
         assert_eq!(Settings::load(&folder), (Settings::default(), false));
         let wanted = Settings {
-            range: 2,
+            bars: 2,
+            order: 1,
             hide_verified: true,
             tips: false,
             tip: 7,
@@ -291,7 +303,6 @@ mod tests {
         // Saved by a version without tips.
         fs::write(folder.join("settings.txt"), "range=1\nhide_verified=true\n").unwrap();
         let older = Settings {
-            range: 1,
             hide_verified: true,
             ..Settings::default()
         };
@@ -301,7 +312,7 @@ mod tests {
         assert_eq!(Settings::load(&folder), (older, false));
         for damaged in [
             &b"range=1\nhide_verified=true\ntips=true\ntip=1\nlist=maybe\n"[..],
-            b"range=9\nhide_verified=true\n",
+            b"bars=9\nhide_verified=true\n",
             b"range=1\n",
             b"range=1\nhide_verified=true\ntips=perhaps\ntip=1\n",
             b"",

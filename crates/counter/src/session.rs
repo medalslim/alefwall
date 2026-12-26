@@ -47,16 +47,20 @@ pub fn end_leftover(name: &str) {
     stop(&HSTRING::from(name));
 }
 
-fn stop(name: &HSTRING) {
+/// Returns how many events were dropped in all, if Windows says.
+fn stop(name: &HSTRING) -> Option<u32> {
     let mut properties = properties();
     // SAFETY: the properties are as long as they say.
-    let _ = unsafe { ControlTraceW(CONTROLTRACE_HANDLE::default(), name, &raw mut properties.of, EVENT_TRACE_CONTROL_STOP) };
+    let answer = unsafe { ControlTraceW(CONTROLTRACE_HANDLE::default(), name, &raw mut properties.of, EVENT_TRACE_CONTROL_STOP) };
+    (answer == ERROR_SUCCESS).then(|| properties.of.EventsLost.saturating_add(properties.of.RealTimeBuffersLost))
 }
 
 pub struct Events {
     name: HSTRING,
     session: CONTROLTRACE_HANDLE,
     dropped: Dropped,
+    /// All that were dropped, once it has ended.
+    at_the_end: Option<u32>,
     reading: Option<(PROCESSTRACE_HANDLE, JoinHandle<()>)>,
 }
 
@@ -69,10 +73,10 @@ impl Events {
             // SAFETY: the properties are as long as they say.
             unsafe { StartTraceW(&mut session, &name, &raw mut properties.of) }.0
         };
-        let answer = begin_anew(begin, || stop(&name), || std::thread::sleep(Duration::from_millis(200)));
+        let answer = begin_anew(begin, || _ = stop(&name), || std::thread::sleep(Duration::from_millis(200)));
         worked(WIN32_ERROR(answer))?;
         // From here on, dropping this ends the session.
-        let mut events = Self { name: name.clone(), session, dropped: Dropped::default(), reading: None };
+        let mut events = Self { name: name.clone(), session, dropped: Dropped::default(), at_the_end: None, reading: None };
         // SAFETY: plain call.
         worked(unsafe { EnableTraceEx2(session, &PROVIDER, EVENT_CONTROL_CODE_ENABLE_PROVIDER.0, TRACE_LEVEL_INFORMATION as u8, BOTH, 0, 0, None) })?;
         let mut from = EVENT_TRACE_LOGFILEW { LoggerName: PWSTR(name.as_ptr().cast_mut()), ..Default::default() };
@@ -97,8 +101,24 @@ impl Events {
         self.reading.as_ref().is_some_and(|(_, thread)| !thread.is_finished())
     }
 
+    /// Ends the session and waits a moment for what Windows still had.
+    pub fn end(&mut self) {
+        if self.running() {
+            self.at_the_end = stop(&self.name);
+        }
+        for _ in 0..40 {
+            if !self.running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Windows drops events when they come faster than they are read.
     fn dropped_so_far(&self) -> Option<u32> {
+        if self.at_the_end.is_some() {
+            return self.at_the_end;
+        }
         let mut now = properties();
         // SAFETY: the properties are as long as they say.
         let answer = unsafe { ControlTraceW(self.session, PCWSTR::null(), &raw mut now.of, EVENT_TRACE_CONTROL_QUERY) };

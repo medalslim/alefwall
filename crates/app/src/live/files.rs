@@ -22,6 +22,7 @@ use crate::{
     safety::{contained, locked},
     search::plain,
 };
+use alefwall_service::who::fingerprint;
 use alefwall_watch::apps::hands_off;
 use alefwall_core::{
     misused,
@@ -47,6 +48,8 @@ pub struct About {
     /// What an unsigned file says about itself. It can be a lie, so it is only ever shown as
     /// what the file says, and nothing else may depend on it.
     pub says: Option<String>,
+    /// The fingerprint of a file without a valid signature, to know this exact one again.
+    pub print: Option<String>,
 }
 
 /// Checking a signature reads the whole file.
@@ -83,13 +86,13 @@ fn to_line(about: &About) -> String {
     let plain = |text: &str| text.replace(char::is_control, " ");
     let tool = if about.tool { "tool" } else { "" };
     let text = |text: &Option<String>| plain(text.as_deref().unwrap_or_default());
-    format!("{kind}\t{}\t{}\t{tool}\t{}", plain(publisher), text(&about.name), text(&about.says))
+    format!("{kind}\t{}\t{}\t{tool}\t{}\t{}", plain(publisher), text(&about.name), text(&about.says), text(&about.print))
 }
 
 fn from_line(line: &str) -> About {
     let mut parts = line.trim_end_matches(['\r', '\n']).split('\t');
     let mut next = || parts.next().unwrap_or_default();
-    let (kind, publisher, name, tool, says) = (next(), next(), next(), next(), next());
+    let (kind, publisher, name, tool, says, print) = (next(), next(), next(), next(), next(), next());
     let signature = match kind {
         "valid" if !publisher.is_empty() => Signature::Valid(publisher.into()),
         "bad" => Signature::Bad,
@@ -98,7 +101,8 @@ fn from_line(line: &str) -> About {
     };
     let valid = matches!(signature, Signature::Valid(_));
     let says = (signature == Signature::None).then(|| claim([says])).flatten();
-    About { name: valid.then(|| tidy(name)).flatten(), signature, tool: valid && tool == "tool", says }
+    let print = (print.len() == 64 && print.bytes().all(|b| b.is_ascii_hexdigit())).then(|| print.into());
+    About { name: valid.then(|| tidy(name)).flatten(), signature, tool: valid && tool == "tool", says, print }
 }
 
 /// Has the files read. Tells `found` about each as soon as it is known; those without an
@@ -135,7 +139,7 @@ fn have_read(paths: &[PathBuf], mut found: impl FnMut(&Path, About)) {
 }
 
 fn unread() -> About {
-    About { name: None, signature: Signature::Unknown, tool: false, says: None }
+    About { name: None, signature: Signature::Unknown, tool: false, says: None, print: None }
 }
 
 /// The answer about a file, and which file it was. Without an answer it is being read.
@@ -230,7 +234,7 @@ impl Files {
     /// What is known so far. The first question has it read, for a later one.
     pub fn about(&self, path: &Path) -> Option<About> {
         if hands_off(path) {
-            return Some(About { name: None, signature: Signature::Unknown, tool: false, says: None });
+            return Some(About { name: None, signature: Signature::Unknown, tool: false, says: None, print: None });
         }
         let mut known = locked(&self.known);
         if let Some(entry) = known.get(path) {
@@ -254,14 +258,15 @@ impl Files {
 fn read(path: &Path) -> About {
     let small = path.metadata().is_ok_and(|about| about.len() <= LARGEST);
     let signature = if small { signature::check(path) } else { Signature::Unknown };
+    let print = matches!(signature, Signature::None | Signature::Bad).then(|| fingerprint(path)).flatten();
     let [name, original, maker] = match signature {
         Signature::Valid(_) | Signature::None if small => texts(path).unwrap_or_default(),
         _ => Default::default(),
     };
     if signature == Signature::None {
-        return About { says: claim([name, maker].into_iter().flatten()), signature, name: None, tool: false };
+        return About { says: claim([name, maker].into_iter().flatten()), signature, name: None, tool: false, print };
     }
-    About { name, signature, tool: original.is_some_and(|name| misused::is_tool(&name)), says: None }
+    About { name, signature, tool: original.is_some_and(|name| misused::is_tool(&name)), says: None, print }
 }
 
 /// What an unsigned file says, as one short text. Without quotation marks, so that it can't
@@ -316,7 +321,7 @@ mod tests {
 
     #[test]
     fn answers_survive_the_way_back() {
-        let about = |name: Option<&str>, signature| About { name: name.map(Into::into), signature, tool: false, says: None };
+        let about = |name: Option<&str>, signature| About { name: name.map(Into::into), signature, tool: false, says: None, print: None };
         for same in [
             about(Some("Google Chrome"), Signature::Valid("Google LLC".into())),
             about(None, Signature::Valid("Ünï Co., Ltd.".into())),
@@ -342,7 +347,7 @@ mod tests {
     fn files_without_an_answer_are_not_checked() {
         let mut seen = 0;
         have_read(&["C:\\a.exe".into(), "C:\\b.exe".into()], |_, about| {
-            assert_eq!(about, About { name: None, signature: Signature::Unknown, tool: false, says: None });
+            assert_eq!(about, About { name: None, signature: Signature::Unknown, tool: false, says: None, print: None });
             seen += 1;
         });
         assert_eq!(seen, 2);
@@ -381,7 +386,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("alefwall-place-{}.exe", std::process::id()));
         std::fs::copy(windows.join("explorer.exe"), &file).unwrap();
         let known = Known::default();
-        let answer = About { name: Some("Good".into()), signature: Signature::Valid("Maker".into()), tool: false, says: None };
+        let answer = About { name: Some("Good".into()), signature: Signature::Valid("Maker".into()), tool: false, says: None, print: None };
         locked(&known).insert(file.clone(), Entry { stamp: Stamp::of(&file), about: Some(answer.clone()) });
         assert!(changed(&known, None).is_empty());
         std::fs::write(&file, "something else").unwrap();
@@ -412,14 +417,17 @@ mod tests {
 
     #[test]
     fn an_unsigned_file_cannot_name_itself() {
-        assert_eq!(read(&std::env::current_exe().unwrap()), About { name: None, signature: Signature::None, tool: false, says: Some("Alefwall".into()) });
+        let about = read(&std::env::current_exe().unwrap());
+        assert!(about.print.as_ref().is_some_and(|print| print.len() == 64), "to know this exact file again");
+        assert_eq!(from_line(&to_line(&about)), about);
+        assert_eq!(about, About { name: None, signature: Signature::None, tool: false, says: Some("Alefwall".into()), print: about.print.clone() });
     }
 
     /// What an unsigned file says stays apart from its name and its maker.
     #[test]
     fn what_a_file_says_never_looks_proven() {
         let about = from_line("none\tMicrosoft\tWindows\ttool\tMicrosoft Windows, Microsoft");
-        assert_eq!(about, About { name: None, signature: Signature::None, tool: false, says: Some("Microsoft Windows, Microsoft".into()) });
+        assert_eq!(about, About { name: None, signature: Signature::None, tool: false, says: Some("Microsoft Windows, Microsoft".into()), print: None });
         for kind in ["valid\tMaker", "bad\t", "unknown\t"] {
             assert_eq!(from_line(&format!("{kind}\tName\t\tA claim")).says, None, "{kind}");
         }

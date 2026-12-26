@@ -2,13 +2,13 @@
 
 use std::{
     collections::HashMap,
-    os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
 
 use alefwall_core::{
     diary::short,
+    programs,
     signature::{self, Stamp},
     verified::Signature,
 };
@@ -31,7 +31,7 @@ pub fn key(path: Option<&PathBuf>, pid: u32) -> String {
         _ if pid == 4 => WINDOWS_ITSELF.into(),
         None => LOST.into(),
         Some(path) if is_service_host(path) => SERVICES.into(),
-        Some(path) => short(&same_after_update(path)).into_owned(),
+        Some(path) => short(&programs::key(&path.to_string_lossy())).into_owned(),
     }
 }
 
@@ -42,24 +42,12 @@ fn system() -> &'static str {
         let mut path = [0; 300];
         // SAFETY: Windows writes at most that many letters and says how many.
         let length = unsafe { GetSystemDirectoryW(Some(&mut path)) } as usize;
-        String::from_utf16_lossy(path.get(..length).unwrap_or_default()).to_lowercase()
+        programs::small(&String::from_utf16_lossy(path.get(..length).unwrap_or_default()))
     })
 }
 
 fn is_service_host(path: &Path) -> bool {
-    path.to_string_lossy().to_lowercase().strip_prefix(system()) == Some("\\svchost.exe") && !system().is_empty()
-}
-
-/// The same app after an update, when its folder is named after its version. Only used to
-/// keep one line of history; the signature is always checked for the real file.
-fn same_after_update(path: &Path) -> String {
-    let part = |part: &std::ffi::OsStr| {
-        let part = part.to_string_lossy().to_lowercase();
-        let version = part.split(|c: char| !c.is_ascii_digit() && c != '.').any(|p| p.trim_matches('.').contains('.'));
-        if version && !part.ends_with(".exe") { "*".into() } else { part }
-    };
-    debug_assert!(path.as_os_str().encode_wide().count() < 32_768);
-    path.iter().map(part).collect::<Vec<_>>().join("\\")
+    programs::small(&path.to_string_lossy()).strip_prefix(system()) == Some("\\svchost.exe") && !system().is_empty()
 }
 
 /// Games and their anti-cheat. Their files are left alone, not even read.
@@ -88,8 +76,8 @@ pub fn program_files() -> Option<&'static Path> {
 
 fn in_mullvads_folder(path: &str) -> bool {
     let Some(folder) = program_files() else { return false };
-    let folder = format!("{}\\mullvad vpn\\", folder.to_string_lossy()).to_lowercase();
-    path.to_lowercase().strip_prefix(&folder).is_some_and(|rest| !rest.contains(".."))
+    let folder = programs::small(&format!("{}\\mullvad vpn\\", folder.to_string_lossy()));
+    programs::small(path).strip_prefix(&folder).is_some_and(|rest| !rest.contains(".."))
 }
 
 /// Mullvad's own program, in the place where it is installed. Its folder alone proves nothing.
@@ -127,6 +115,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn letters_are_the_same_only_where_windows_says_so() {
+        use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+        let mut groups = std::collections::HashMap::<String, Vec<char>>::new();
+        for c in (1..0x1_0000).filter_map(char::from_u32) {
+            groups.entry(programs::small(&c.to_string())).or_default().push(c);
+        }
+        let text = |c: char| c.encode_utf16(&mut [0; 2]).to_vec();
+        // SAFETY: compares two short texts.
+        let wrong = |pair: &&[char]| unsafe { CompareStringOrdinal(&text(pair[0]), &text(pair[1]), true) } != CSTR_EQUAL;
+        let wrong: Vec<_> = groups.values().flat_map(|group| group.windows(2)).filter(wrong).collect();
+        assert!(wrong.is_empty(), "{wrong:x?}");
+        assert!(groups.values().filter(|group| group.len() == 2).count() > 500, "and most capitals are known");
+    }
+
+    #[test]
     fn only_windows_own_service_host_counts_as_windows() {
         let host = |path: &str| key(Some(&path.into()), 8);
         let real = format!("{}\\svchost.exe", system());
@@ -149,13 +152,5 @@ mod tests {
         }
         let mut own = Own::default();
         assert!(!own.is(Path::new(&there)) && !own.is(&std::env::current_exe().unwrap()) && own.0.is_empty());
-    }
-
-    #[test]
-    fn updates_keep_their_history() {
-        let discord = |v| same_after_update(Path::new(&format!("C:\\Users\\x\\AppData\\Local\\Discord\\app-{v}\\Discord.exe")));
-        assert_eq!(discord("1.0.9100"), discord("1.0.9200"));
-        assert_ne!(same_after_update(Path::new("C:\\a\\one.exe")), same_after_update(Path::new("C:\\b\\one.exe")));
-        assert!(same_after_update(Path::new("C:\\a\\tool-2.1.exe")).ends_with("tool-2.1.exe"));
     }
 }
