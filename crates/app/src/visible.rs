@@ -18,7 +18,7 @@ use windows::{
             },
         },
         System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
-        UI::{Input::KeyboardAndMouse::GetActiveWindow, WindowsAndMessaging::*},
+        UI::WindowsAndMessaging::*,
     },
     core::{BOOL, PCWSTR},
 };
@@ -37,17 +37,6 @@ pub fn animations_on() -> bool {
         )
     };
     asked.is_err() || on.as_bool()
-}
-
-/// Whether the person is using this window: it is the active one.
-pub fn in_front(window: &slint::Window) -> bool {
-    #[cfg(feature = "trial")]
-    if let Ok(front) = std::env::var("ALEFWALL_TRIAL_FRONT") {
-        return front == "1";
-    }
-    // SAFETY: a question about this thread's own windows.
-    let active = unsafe { GetActiveWindow() };
-    !active.is_invalid() && handle(window) == Some(active)
 }
 
 /// Whether a click, a key or a turn of the wheel is waiting to be handled.

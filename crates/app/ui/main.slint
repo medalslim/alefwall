@@ -53,18 +53,22 @@ component Lane inherits Rectangle {
     in property <int> turn;
     in property <bool> up;
     in property <color> ink;
-    property <float> level: Glass.level(root.app, root.up, root.turn);
+    // From where to where the list goes, in the window.
+    in property <length> top;
+    in property <length> bottom;
     clip: true;
-    if root.level > 0 && !Glass.resting: Image {
+    if !Glass.resting && Glass.open(root.app, root.turn): Image {
         property <int> period: Glass.period(1px / 1phx);
         x: (root.up ? Glass.moved - self.period : -Glass.moved) * 1phx;
         width: root.width + self.period * 1phx;
         height: root.height;
-        source: Glass.lights(root.app, root.up, root.turn, root.width / 1px, 1px / 1phx);
+        source: Glass.lights(root.app, root.up, Glass.drawing, root.absolute-position.x / 1px, root.absolute-position.y / 1px, root.width / 1px, root.top / 1px, root.bottom / 1px, 1px / 1phx);
     }
-    if root.level > 0 && Glass.resting: Rectangle {
+    if Glass.resting: Rectangle {
+        property <float> level: Glass.level(root.app, root.up, root.turn);
+        visible: self.level > 0;
         x: root.up ? 0px : root.width - self.width;
-        width: max(root.height, root.width * root.level);
+        width: max(root.height, root.width * self.level);
         border-radius: root.height / 2;
         background: root.ink;
     }
@@ -90,6 +94,8 @@ component Row inherits Press {
     in property <length> pad;
     in property <length> lane-x;
     in property <length> lane-width;
+    in property <length> list-top;
+    in property <length> list-bottom;
     callback flip();
     property <string> amounts: app.down == "" ? root.measure + " " + app.amount : (root.range == 0 ? "Downloading " : "Downloaded ") + (app.down == "–" ? "nothing" : app.down) + (root.range == 0 ? ", uploading " : ", uploaded ") + (app.up == "–" ? "nothing" : app.up);
     height: 46px;
@@ -107,8 +113,8 @@ component Row inherits Press {
         source: Glass.still(root.app.id, root.still-turn[0], self.width / 1px, self.height / 1px, 1px / 1phx);
     }
     // Beside the two amounts on the right: the upper lane and the upper amount are downloads.
-    if root.range == 0: Lane { x: root.lane-x + 12px; y: 12px; width: root.lane-width - 24px; height: 6px; app: root.app.id; turn: root.light-turn[0]; ink: root.app.route-ink; }
-    if root.range == 0: Lane { x: root.lane-x + 12px; y: 28px; width: root.lane-width - 24px; height: 6px; app: root.app.id; turn: root.light-turn[0]; ink: root.app.route-ink; up: true; }
+    if root.range == 0: Lane { x: root.lane-x + 12px; y: 12px; width: root.lane-width - 24px; height: 6px; app: root.app.id; turn: root.light-turn[0]; ink: root.app.route-ink; top: root.list-top; bottom: root.list-bottom; }
+    if root.range == 0: Lane { x: root.lane-x + 12px; y: 28px; width: root.lane-width - 24px; height: 6px; app: root.app.id; turn: root.light-turn[0]; ink: root.app.route-ink; top: root.list-top; bottom: root.list-bottom; up: true; }
     if root.range == 0 && Glass.busy(root.app.id, root.light-turn[0]): Image {
         x: root.lane-x;
         y: 7px;
@@ -1037,6 +1043,8 @@ export component MainWindow inherits Window {
                                 pad: root.cell;
                                 lane-x: root.lane-x;
                                 lane-width: root.lane-width;
+                                list-top: list.absolute-position.y;
+                                list-bottom: list.absolute-position.y + list.visible-height;
                                 chosen: root.open == item.app.id;
                                 activated => { root.tech = false; root.moving-app = false; root.open = root.open == item.app.id ? -1 : item.app.id; root.refresh(); }
                                 flip => { root.flip(item.app.id); }

@@ -65,11 +65,11 @@ pub fn paced(rate: motion::Rate) {
     });
 }
 
-/// Called for each frame of the tubes.
-pub fn stepped(due: Instant, each: f64, full: bool) {
+/// Called when a frame of the lanes is on its way to the screen.
+pub fn stepped(due: Instant, begun: Instant, each: f64, full: bool) {
     LOG.with_borrow_mut(|log| {
         if log.on {
-            log.frames.push(Frame { due, each, begun: Instant::now(), drawn: None, full });
+            log.frames.push(Frame { due, each, begun, drawn: Some(Instant::now()), full });
         }
     });
 }
@@ -108,9 +108,6 @@ impl CustomApplicationHandler for Watcher {
             let (Some(begun), Some(window)) = (log.drawing.take(), log.window.upgrade()) else { return };
             hold_up(log);
             let now = Instant::now();
-            for frame in log.frames.iter_mut().rev().take_while(|f| f.drawn.is_none()) {
-                frame.drawn = Some(now);
-            }
             if log.on {
                 log.drawings.push((now - begun).as_secs_f64() * 1000.0);
             }
@@ -269,7 +266,7 @@ fn report(log: &Log, cycles: f64) {
     let icons = log.window.upgrade().map(|w| crate::mark::sides(w.window())).unwrap_or_default();
     let text = format!(
         "frames {}; one every {:.1} ms; on time {:.2} % ({lates} late); at full rate {:.0} %, changed {changes} times\n\
-         ms between frames {}\nms to draw a frame {}\nms of every drawing {}\n\
+         ms between frames {}\nms for a frame {}\n{} other drawings, ms each {}\n\
          ms from click to drawn {} ({} of {} clicks seen)\nrates{rates}\nicon sizes {icons:?}\ncycles {cycles:.0}",
         frames.len(),
         frames.last().map_or(0.0, |f| f.0.each * 1000.0),
@@ -277,6 +274,7 @@ fn report(log: &Log, cycles: f64) {
         part(frames.iter().filter(|f| f.0.full).count()),
         spread(gaps),
         spread(work),
+        log.drawings.len(),
         spread(log.drawings.clone()),
         spread(log.clicks.clone()),
         log.clicks.len(),

@@ -4,7 +4,7 @@
 
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 
-use slint::{Image, Model, ModelRc, VecModel};
+use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
 use crate::{
     book::{App, State, World},
@@ -45,9 +45,9 @@ struct Flow {
 }
 
 /// A picture of lights: its colour, which lane, how much, and for what size.
-type Which = (u8, bool, usize, u32, u32);
-/// More than one window full of them.
-const MOST: usize = 60;
+type Which = (u8, bool, usize, i32, u32);
+/// Enough for every colour and amount in one window. In bytes.
+const MOST: usize = 3_000_000;
 
 impl Flow {
     fn new(app: &App) -> Self {
@@ -80,7 +80,7 @@ pub struct Traffic {
     /// Nothing moves.
     calm: bool,
     /// Rows with the same colour and amount share a picture.
-    lights: RefCell<HashMap<Which, Image>>,
+    lights: RefCell<HashMap<Which, SharedPixelBuffer<Rgba8Pixel>>>,
 }
 
 impl Traffic {
@@ -133,7 +133,6 @@ impl Traffic {
         for (flow, tone) in self.flows.iter_mut().zip(tones) {
             if flow.tone != tone {
                 flow.tone = tone;
-                flow.still.again();
                 flow.light.again();
             }
         }
@@ -181,22 +180,27 @@ impl Traffic {
     /// look at the PC is done.
     pub fn level(&self, app: usize, up: bool) -> usize {
         match self.flows.get(app) {
-            Some(flow) if self.range == 0 && !self.blocked(app) => glass::level(flow.power[usize::from(up)]),
+            Some(flow) if self.open(app) => glass::level(flow.power[usize::from(up)]),
             _ => 0,
         }
     }
 
-    pub fn lights(&self, app: usize, up: bool, w: f32, s: f32) -> Image {
-        let level = self.level(app, up);
-        if level == 0 {
-            return Image::default();
+    /// The lights of a lane, or nothing for a tube without open lanes.
+    pub fn strip(&self, app: usize, up: bool, long: i32, s: f32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+        if !self.open(app) {
+            return None;
         }
-        let tone = self.flows[app].tone;
+        let (tone, level) = (self.flows[app].tone, self.level(app, up));
         let mut all = self.lights.borrow_mut();
-        if all.len() >= MOST {
+        if all.values().map(|strip| strip.as_bytes().len()).sum::<usize>() > MOST {
             all.clear();
         }
-        all.entry((tone as u8, up, level, w.to_bits(), s.to_bits())).or_insert_with(|| glass::lights(tone, up, level, w, s)).clone()
+        Some(all.entry((tone as u8, up, level, long, s.to_bits())).or_insert_with(|| glass::lights(tone, up, level, long, s)).clone())
+    }
+
+    /// Whether anything can go through the tube of an app.
+    pub fn open(&self, app: usize) -> bool {
+        app < self.flows.len() && self.range == 0 && !self.blocked(app) && !self.tube(app).changing()
     }
 
     /// Whether something else than its lanes moves in a tube: it splits, or a blocked app tries.
@@ -240,6 +244,7 @@ impl Traffic {
         for (app, flow) in self.flows.iter_mut().enumerate() {
             if flow.power != flow.target && (calm || !seen.contains(&app)) {
                 flow.power = flow.target;
+                flow.light.again();
                 flow.light.again();
             }
         }
@@ -290,11 +295,11 @@ impl Traffic {
             if since.is_some() {
                 flow.still.again();
             }
-            if busy || flow.unsettled || since.is_some() || before != now {
+            if busy || flow.unsettled || since.is_some() {
                 flow.light.again();
             }
             flow.unsettled = busy;
-            moving |= busy || since.is_some() || now != [0; 2] || flow.power != flow.target;
+            moving |= busy || since.is_some() || before != now || now != [0; 2] || flow.power != flow.target;
         }
         moving
     }
@@ -338,7 +343,10 @@ mod tests {
         let (still, light) = (stills(&t), lights(&t));
         assert!((0..20).all(|_| t.pass(0.05, ALL)), "the window still moves the lights");
         assert_eq!((stills(&t), lights(&t)), (still, light));
-        assert_eq!(t.lights(0, false, 300.0, 1.0), t.lights(0, false, 300.0, 1.0));
+        assert_eq!(t.lights.borrow().len(), 0);
+        assert!(t.strip(0, false, 300, 1.0).is_some() && t.strip(4, false, 300, 1.0).is_none(), "nothing goes through a blocked one");
+        (0..100).for_each(|_| _ = t.strip(0, false, 300, 1.0));
+        assert_eq!(t.lights.borrow().len(), 1);
     }
 
     #[test]
@@ -427,8 +435,8 @@ mod tests {
         for range in 0..3 {
             t.range = range;
             let empty = Image::default().size();
-            assert_eq!([t.still(1, 90.0, 20.0, 1.0), t.lights(1, true, 90.0, 1.0), t.attempt(1, 90.0, 1.0), t.hour(1, 90.0, 20.0, 1.0)].map(|i| i.size()), [empty; 4]);
-            assert!(t.level(1, false) == 0 && !t.busy(1));
+            assert_eq!([t.still(1, 90.0, 20.0, 1.0), t.attempt(1, 90.0, 1.0), t.hour(1, 90.0, 20.0, 1.0)].map(|i| i.size()), [empty; 3]);
+            assert!(t.level(1, false) == 0 && !t.busy(1) && t.strip(1, true, 90, 1.0).is_none());
             t.turns(1);
         }
     }

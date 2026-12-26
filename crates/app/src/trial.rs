@@ -555,7 +555,7 @@ fn bench() -> Result<(), PlatformError> {
             let start = std::time::Instant::now();
             if moves {
                 let view = crate::in_view(&window, &traffic.borrow());
-                traffic.borrow_mut().pass(0.02, 2, view);
+                traffic.borrow_mut().pass(0.02, view);
             }
             step.push(start.elapsed().as_micros());
             surface.request_redraw();
@@ -928,7 +928,7 @@ fn moves(window: MainWindow, traffic: crate::Shared, scale: f32, step: usize) {
     let seconds = [0.07, 0.13, 0.2, 1.0][step % 4];
     Timer::single_shot(Duration::from_secs_f32(seconds), move || {
         let view = crate::in_view(&window, &traffic.borrow());
-        traffic.borrow_mut().pass(seconds.into(), 3, view);
+        traffic.borrow_mut().pass(seconds.into(), view);
         picture(&window, &name);
         moves(window, traffic, scale, step + 1);
     });

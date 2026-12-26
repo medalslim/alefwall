@@ -41,12 +41,16 @@ export global Glass {
     pure callback still-turn(app: int) -> [int];
     pure callback light-turn(app: int) -> [int];
     pure callback still(app: int, turn: int, width: float, height: float, scale: float) -> image;
-    // How much is in a lane, from 0 to 1, and its lights as one long picture, which moves by
-    // `moved` screen pixels, the same for all, up to one `period`.
+    // Whether anything can go through a tube, and how much is in a lane, from 0 to 1.
+    pure callback open(app: int, turn: int) -> bool;
     pure callback level(app: int, up: bool, turn: int) -> float;
-    pure callback lights(app: int, up: bool, turn: int, width: float, scale: float) -> image;
+    // The lights of a lane as one long picture, which moves by `moved` screen pixels, the same
+    // for all, up to one `period`. Between two drawings lanes.rs moves it, so it is told where
+    // the lane is: x, y and width, and from where to where the list goes.
+    pure callback lights(app: int, up: bool, drawing: int, x: float, y: float, width: float, top: float, bottom: float, scale: float) -> image;
     pure callback period(scale: float) -> int;
     in property <int> moved;
+    in property <int> drawing;
     // Nothing moves, so the lanes show plain bars.
     in property <bool> resting;
     // What moves in the tube of a blocked app.

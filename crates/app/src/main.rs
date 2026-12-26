@@ -6,6 +6,7 @@ mod feed;
 mod glass;
 mod groups;
 mod icons;
+mod lanes;
 mod list;
 mod live;
 mod mark;
@@ -304,7 +305,14 @@ fn draw_glass(window: &MainWindow, traffic: &Shared) {
     let t = traffic.clone();
     glass.on_level(move |app, up, _| t.borrow().level(app as usize, up) as f32 / glass::LEVELS as f32);
     let t = traffic.clone();
-    glass.on_lights(move |app, up, _, w, s| t.borrow().lights(app as usize, up, w, s));
+    glass.on_open(move |app, _| t.borrow().open(app as usize));
+    let t = traffic.clone();
+    glass.on_lights(move |app, up, _, x, y, w, top, bottom, s| {
+        let at = |v: f32| (v * s).round() as i32;
+        let place = lanes::Place { x: at(x), y: at(y), long: at(x + w) - at(x), list: (at(top), at(bottom)) };
+        lanes::place(app as usize, up, place);
+        t.borrow().strip(app as usize, up, place.long, s).map(slint::Image::from_rgba8_premultiplied).unwrap_or_default()
+    });
     glass.on_period(glass::period);
     let t = traffic.clone();
     glass.on_busy(move |app, _| t.borrow().busy(app as usize));
@@ -831,6 +839,7 @@ fn fill(
     traffic.borrow_mut().dye(tones);
     traffic.borrow_mut().show(&open, state, range, moving);
     traffic.borrow_mut().place(tops);
+    lanes::new_list();
     let same = |old: &Item, new: &Item| (old.kind, old.group, old.app.id) == (new.kind, new.group, new.app.id);
     // Only what came or went is made anew. The rest changes in place, which keeps the
     // keyboard focus, also when a group is folded.

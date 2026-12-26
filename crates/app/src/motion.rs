@@ -11,7 +11,7 @@ use std::{
 
 use slint::{ComponentHandle, PhysicalSize, Timer, TimerMode, Weak};
 
-use crate::{Glass, MainWindow, Shared, Theme, glass, visible};
+use crate::{Glass, MainWindow, Shared, Theme, lanes, visible};
 
 /// Seconds between two looks at whether there is time to move again.
 const RESTING: f64 = 0.1;
@@ -91,8 +91,6 @@ struct Mover {
     size: PhysicalSize,
     /// Nothing moved at the last look.
     idle: bool,
-    /// Screen pixels that all lights have moved, up to one full round.
-    moved: i32,
 }
 
 impl Mover {
@@ -150,13 +148,11 @@ impl Mover {
             if !self.idle {
                 // A late frame goes as far as the ones it stands for, in whole steps.
                 let frames = (passed.min(0.15) / self.frame).round().max(1.0) as i32;
-                let scale = window.window().scale_factor();
-                self.moved = (self.moved + frames * glass::stride(scale, self.frame)) % glass::period(scale);
-                glass.set_moved(self.moved);
+                lanes::step(&window, &traffic, frames, self.frame);
             }
             #[cfg(feature = "trial")]
             if !self.idle {
-                crate::trial::stepped(self.due, self.frame, self.pace.rate == Rate::Full);
+                crate::trial::stepped(self.due, now, self.frame, self.pace.rate == Rate::Full);
             }
         }
         drop(traffic);
@@ -185,7 +181,6 @@ pub fn start(window: &MainWindow, traffic: Shared) -> Timer {
         last: None,
         waited: 0,
         idle: false,
-        moved: 0,
         size: PhysicalSize::default(),
     }));
     let look = move |window: &MainWindow| {
@@ -269,7 +264,7 @@ mod tests {
     #[test]
     fn stops_quickly_and_tries_again_slowly() {
         let mut pace = Pace::default();
-        assert_eq!(run(&mut pace, 0.5, |_, _| true), [Rate::Still]);
+        assert_eq!(run(&mut pace, 0.12, |_, _| true), [Rate::Still]);
         assert!(run(&mut pace, 4.0, |_, _| false).is_empty());
         assert_eq!(run(&mut pace, 1.5, |_, _| false), [Rate::Full]);
     }

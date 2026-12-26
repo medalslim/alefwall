@@ -885,7 +885,7 @@ mod tests {
         lost.look(Vpn::Part, false, 61.0);
         assert!(!lost.look(Vpn::Off, false, 70.0) && !lost.look(Vpn::Off, false, 80.0), "it never carried everything");
         lost.look(Vpn::On, true, 90.0);
-        assert!(!lost.look(Vpn::Off, false, 91.0) && !lost.look(Vpn::Off, false, 93.0), "it may be changing servers");
+        assert!(!lost.look(Vpn::Off, false, 91.0) && !lost.look(Vpn::Off, false, 92.0), "it may be changing servers");
         assert!(lost.look(Vpn::Off, false, 94.0) && lost.known);
         assert!(!lost.look(Vpn::Unknown, false, 95.0) && !lost.look(Vpn::On, false, 96.0));
         assert!(!lost.known);

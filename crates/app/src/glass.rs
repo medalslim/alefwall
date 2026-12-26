@@ -41,6 +41,8 @@ pub const TUBE: f32 = 32.0;
 const LANES: [f32; 2] = [5.0, 21.0];
 const LANE: f32 = 6.0;
 const INSET: f32 = 12.0;
+/// The empty lane. Solid, so that a strip of lights needs nothing below it.
+const GROOVE: [u8; 3] = [0x1c, 0x1c, 0x1f];
 /// From one light to the next. The same everywhere, so that nothing ever changes its pace.
 const SPAN: f32 = 120.0;
 /// Steps between no light and the longest and brightest one.
@@ -72,11 +74,6 @@ fn stops(at: f32, list: &[(f32, f32)]) -> f32 {
         last = next;
     }
     last.1
-}
-/// The same made-up "random" number for the same input, from 0 to 1.
-fn hash(n: f32) -> f32 {
-    let x = (f64::from(n) * 127.1 + 11.7).sin() * 43758.5453;
-    (x - x.floor()) as f32
 }
 
 /// A rounded box.
@@ -442,11 +439,11 @@ impl Tube {
         let (shut, parts) = (self.shut(), self.parts(w));
         for (a, b) in parts {
             c.capsule(a, 0.0, b - a, TUBE);
-            let long = b - a - 2.0 * INSET;
+            let long = b - a - 2.0 * INSET + LANE;
             for y in LANES.into_iter().filter(|_| long > LANE) {
                 // A faint groove shows where the lane is, also when nothing is in it.
-                let lane = Rounded { x: a + INSET, y, w: long, h: LANE, r: LANE / 2.0 };
-                c.blend_long([a + INSET, y, b - INSET, y + LANE], LANE, WHITE, |px, py| 0.055 * (0.5 - lane.edge(px, py) * s).clamp(0.0, 1.0), |_| 1.0);
+                let lane = Rounded { x: a + INSET - LANE / 2.0, y, w: long, h: LANE, r: LANE / 2.0 };
+                c.blend_long([a + INSET - LANE, y, b - INSET + LANE, y + LANE], LANE, GROOVE.map(f32::from), |px, py| (0.5 - lane.edge(px, py) * s).clamp(0.0, 1.0), |_| 1.0);
             }
         }
         if self.blocked && shut > 0.02 {
@@ -496,35 +493,35 @@ pub fn stride(s: f32, frame: f64) -> i32 {
     ((60.0 * f64::from(s) * frame).round() as i32).max(1)
 }
 
-/// The lights of one lane in a row, as long as the lane and one more. The window only
-/// moves the picture. Downloads run to the left, uploads to the right.
-pub fn lights(tone: Tone, up: bool, level: usize, w: f32, s: f32) -> Image {
+/// The lights of one lane in a row, as long as the lane and one more. From here on they are
+/// only moved. Downloads run to the left, uploads to the right.
+pub fn lights(tone: Tone, up: bool, level: usize, long: i32, s: f32) -> SharedPixelBuffer<Rgba8Pixel> {
     let (span, rows) = (pixels(SPAN, s), pixels(LANE, s));
     let part = level as f32 / LEVELS as f32;
     let (colour, strength) = tone.light();
     // The weakest steps fade out, so that a lane never goes dark at once.
     let bright = mix(0.5, 1.0, part) * strength * (level as f32 / 4.0).min(1.0);
-    let (long, round) = (mix(14.0, 100.0, part) * s, rows as f32 / 2.0);
-    let mut one = vec![Rgba8Pixel::new(0, 0, 0, 0); span * rows];
+    let (tail, round) = (mix(14.0, 100.0, part) * s, rows as f32 / 2.0);
+    let mut one = vec![Rgba8Pixel::new(GROOVE[0], GROOVE[1], GROOVE[2], 255); span * rows];
     for (i, p) in one.iter_mut().enumerate() {
         let (x, y) = ((i % span) as f32 + 0.5, (i / span) as f32 + 0.5 - round);
         // How far behind the head.
-        let back = if up { long - x } else { x };
-        if back <= 0.0 || back >= long {
+        let back = if up { tail - x } else { x };
+        if back <= 0.0 || back >= tail {
             continue;
         }
         // Round in front, thin at the back.
-        let half = if back < round { (round * round - (round - back).powi(2)).sqrt() } else { round * mix(1.0, 0.45, back / long) };
-        let a = bright * (1.0 - back / long) * (half - y.abs() + 0.5).clamp(0.0, 1.0);
-        let on = |c: f32| (c * a).round() as u8;
-        *p = Rgba8Pixel::new(on(colour[0]), on(colour[1]), on(colour[2]), on(255.0));
+        let half = if back < round { (round * round - (round - back).powi(2)).sqrt() } else { round * mix(1.0, 0.45, back / tail) };
+        let a = bright * (1.0 - back / tail) * (half - y.abs() + 0.5).clamp(0.0, 1.0);
+        let on = |i: usize| mix(GROOVE[i].into(), colour[i], a).round() as u8;
+        *p = Rgba8Pixel::new(on(0), on(1), on(2), 255);
     }
-    let wide = pixels(w, s) + span;
+    let wide = long.max(0) as usize + span;
     let mut out = SharedPixelBuffer::<Rgba8Pixel>::new(wide as u32, rows as u32);
     for (line, one) in out.make_mut_slice().chunks_exact_mut(wide).zip(one.chunks_exact(span)) {
         line.chunks_mut(span).for_each(|part| part.copy_from_slice(&one[..part.len()]));
     }
-    Image::from_rgba8_premultiplied(out)
+    out
 }
 
 /// The red end of a blocked tube, and the red light inside it.
@@ -685,8 +682,8 @@ mod tests {
                 let size = (pixels(402.0, s) as u32, pixels(TUBE, s) as u32);
                 assert_eq!([t.still(402.0, s), t.attempt(402.0, s)].map(|i| (i.size().width, i.size().height)), [size; 2]);
             }
-            let lights = lights(Tone::Through, true, 9, 378.0, s).size();
-            assert_eq!((lights.width as i32, lights.height as usize), (pixels(378.0, s) as i32 + period(s), pixels(LANE, s)));
+            let lights = lights(Tone::Through, true, 9, 378, s);
+            assert_eq!((lights.width() as i32, lights.height() as usize), (378 + period(s), pixels(LANE, s)));
         }
     }
 
@@ -696,12 +693,12 @@ mod tests {
         for (up, s) in [(false, 1.0), (true, 1.5)] {
             let mut before = 0;
             for level in 1..=LEVELS {
-                let picture = lights(Tone::Open, up, level, 300.0, s).to_rgba8_premultiplied().unwrap();
+                let picture = lights(Tone::Open, up, level, 300, s);
                 let (wide, span) = (picture.width() as usize, period(s) as usize);
                 for line in picture.as_slice().chunks(wide) {
                     assert_eq!(line[..wide - span], line[span..]);
                 }
-                let sum = picture.as_slice().iter().map(|p| u64::from(p.a)).sum();
+                let sum = picture.as_slice().iter().map(|p| u64::from(p.r) + u64::from(p.g)).sum();
                 assert!(sum > before, "{level}");
                 before = sum;
             }
