@@ -24,6 +24,7 @@ cargo build --release --locked -p alefwall-service -p alefwall-tray --features a
 | `tools\compare.ps1` | Start-up, memory, processor time, the app's own connections, and opening and closing 50 times. |
 | `tools\several.ps1` | `compare.ps1` at several display scalings at once. |
 | `tools\tray.ps1` | The icon near the clock, with a taskbar of our own. |
+| `tools\test-removal.ps1` | Whether anything stays after removing a practice copy. |
 | `tools\practice-service.ps1` | The window's code and the service together, in a practice folder. |
 | `tools\shots.py` | Pictures of every view, from sample data. Needs Python and Pillow. |
 

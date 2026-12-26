@@ -1,8 +1,8 @@
 # The copy under Program Files
 
 The [service](service.md) needs it, and so does counting data without the service. The emergency reset
-uses it if it is there. Adding has worked under Program Files on one PC, also over an older copy. Taking it
-away has been tested on ordinary folders.
+uses it if it is there. Adding and taking away have both worked under Program Files on one PC, with the
+service and the history.
 
 ## What it is
 
@@ -36,11 +36,13 @@ that could change the script and its list before the start.
 ## Taking it away: `Remove-Alefwall.cmd`
 
 - First asks whether history and settings should go too. Without a "yes" they stay.
-- Stops if the window is still open. It ends no other program than our service and icon.
+- Asks the window to close, as its X does, before Windows asks for permission. If it stays open, nothing
+  is changed. It ends no other program than our service and icon.
 - Stops and deletes the service, only if it runs the program in this very folder.
 - Ends a leftover event session, by our two exact names only. "Not found" is the usual answer.
 - The folder must be a real one, not a link. Our files go by name, then the folder if it is
   empty. Anything else in it stays and is named.
+- Takes away the line that starts the icon with Windows, and Windows' note about it.
 - With a "yes", the histories of everybody on this PC go, and this person's `%LOCALAPPDATA%\Alefwall`,
   by name too.
 
@@ -67,3 +69,6 @@ libraries in `dist\LIBRARIES.txt`, then `ISCC tools\installer.iss`.
 `tools/test-program-files.ps1`, on folders in `target` only. The question from
 Windows, setting the owner and starting the service worked in real use. In these tests a stand-in plays
 the service, and nothing ends a real leftover session.
+
+`tools/test-removal.ps1` adds, uses and removes a practice copy, and fails if anything of it stays. With
+`-Look` it shows what of Alefwall is on this PC, and changes nothing.

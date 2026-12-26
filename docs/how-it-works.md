@@ -83,6 +83,17 @@ conflict card. Only sample data has switches to block with.
 - **Icons.** The program's own, or one plain window for programs that have none or whose files
   are never read.
 
+- **List.** One row for each connection. The service keeps them in memory, 10,000 at most, and hands them
+  only to the person's own window. Without it the window reads Windows' list of TCP connections itself.
+  Rows that ended stay for a while, dimmed. While the pointer is over the list, rows don't move. What
+  can't be named says why.
+- **Ports page** (`crates/app/src/live/doors.rs`). Windows' lists of waiting TCP ports and open UDP ports,
+  read only while the page is open. Nothing is tested from outside, so it never says that a port can be
+  reached from the internet. It warns only when an app has no verified maker and its port no usual use.
+- **Save report** (`crates/app/src/report.rs`). A page to read and a CSV table, written by the window with
+  the person's own rights and never over another file. Only the table has addresses. Cells that a
+  spreadsheet could take for a formula are made harmless.
+
 ## How the app looks after itself
 
 In `crates/app/src/safety.rs`. No network, no pop-ups, and it never restarts itself.

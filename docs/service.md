@@ -24,7 +24,9 @@ end.
   over IPv4 and IPv6. No names of sites, no contents, no games or other programs.
 - Windows' lists of connections, every 10 seconds, in case an event was dropped. Every 2 seconds if
   there are no events. When events were dropped, the window says so and the history marks that day.
-- Addresses are used at once to find the company, and are never written down or passed on.
+- Addresses find the company, and are never written down. While the List view is open, the service also
+  hands them to that person's own window. They are kept in memory only, at most 10,000 connections at a
+  time, and go when the service stops.
 
 It changes no setting for auditing or filtering. Its event session is called `Alefwall watcher`.
 
@@ -50,13 +52,14 @@ exact file in the protected folder, with the hash in `sha256.txt`. The window al
 process the service is. Messages have a fixed largest size, and whoever asks too often is sent away.
 
 The questions are: how are you, what is new, save, how long to keep the history, this is normal, delete
-my history, and take over my earlier history.
+my history, take over my earlier history, and which connections are there.
 
 ## The icon
 
-`alefwall-tray.exe` shows what the service said last. It never says that the PC is protected. If the
-service doesn't answer, it says so, with the time of the last answer. A click opens the window. Its menu
-can also start it with Windows, or close it. The service goes on without it.
+`alefwall-tray.exe` shows what the service said last, never a guess. Grey means that Alefwall is off: it
+shows activity and blocks nothing. Red means that something is wrong, and pointing at it says what. A
+click opens the window, and so does its menu, which can also hide the icon. The service goes on without
+it. Settings has the switches for the icon and for starting it with Windows.
 
 ## Checked in real use
 
