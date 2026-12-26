@@ -5,12 +5,13 @@ set "SYS=%SystemRoot%\System32"
 set "SELF=%~f0"
 set "TOOL=%~dp0alefwall-recovery.exe"
 set "PROBLEM="
+set "FOUND="
 set "SAFE=%ProgramFiles%\Alefwall"
 set "RUN=%SELF%"
 
 echo Alefwall emergency reset
 echo ------------------------
-echo This removes only Alefwall's own firewall rules.
+echo This stops Alefwall's service and removes only Alefwall's own firewall rules.
 echo It does not change Windows Firewall, your VPN or any other program.
 echo.
 call :protected
@@ -66,6 +67,7 @@ if defined PROBLEM (
   exit /b 1
 )
 echo SUCCESS: no Alefwall firewall rules are left.
+if defined FOUND echo To let Alefwall watch again, run Add-Alefwall.cmd.
 pause
 exit /b 0
 
@@ -109,6 +111,7 @@ if not "%OWNER%"=="0" (
   set "PROBLEM=1"
   exit /b 0
 )
+set "FOUND=1"
 echo Service %SERVICE%: found. Turning it off...
 rem Disable it first, so that Windows does not start it again.
 "%SYS%\sc.exe" config "%SERVICE%" start= disabled >nul 2>&1
@@ -135,7 +138,9 @@ echo   The service could not be stopped.
 set "PROBLEM=1"
 exit /b 0
 :service_off
-echo   The service is stopped.
+rem What it listened to stays behind if its process had to be ended.
+if /i "%SERVICE%"=="Alefwall" "%SYS%\logman.exe" stop "Alefwall watcher" -ets >nul 2>&1
+echo   The service is stopped, and will not start with Windows.
 exit /b 0
 
 rem Reads the type, state and process number. Labels differ between Windows

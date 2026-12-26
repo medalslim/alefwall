@@ -1,9 +1,8 @@
 ; The installer, Alefwall-Setup.exe. For Inno Setup 7.1.1. Not built or tried so far.
 ; First run build.cmd and tools/licences.py, then: ISCC tools\installer.iss
 ;
-; It needs administrator approval, uses no network, adds no service and no firewall rule,
-; and doesn't start with Windows. A service and a tray program would go into [Files], and be
-; stopped by name in PrepareToInstall and before the reset in CurUninstallStepChanged.
+; It needs administrator approval, uses no network and adds no firewall rule. It adds our
+; service, which starts with Windows and only watches, and the icon near the clock.
 
 #define Programs "..\dist\for-program-files"
 #define Version GetStringFileInfo(AddBackslash(SourcePath) + Programs + "\alefwall.exe", "ProductVersion")
@@ -30,7 +29,7 @@ ArchitecturesInstallIn64BitMode=x64os
 ; Windows 11.
 MinVersion=10.0.22000
 PrivilegesRequired=admin
-; Always the same protected folder, because counting starts a program from it as administrator.
+; Always the same protected folder, because Windows runs our service from it.
 DefaultDirName={commonpf64}\Alefwall
 DisableDirPage=yes
 UsePreviousAppDir=no
@@ -45,6 +44,10 @@ AlwaysRestart=no
 ; Also replaces a copy that Add-Alefwall.cmd put there. Files that aren't ours stay.
 Source: "{#Programs}\alefwall.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Programs}\alefwall-counter.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Programs}\alefwall-service.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Programs}\alefwall-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Our programs know each other by this list.
+Source: "{#Programs}\sha256.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; These two go last, and only once the reset has worked. See [Code].
 Source: "{#Programs}\alefwall-recovery.exe"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall
 Source: "{#Programs}\Reset-Alefwall.cmd"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall
@@ -55,6 +58,9 @@ Source: "..\dist\LIBRARIES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{commonprograms}\Alefwall"; Filename: "{app}\alefwall.exe"
 
 [Run]
+Filename: "{app}\alefwall-service.exe"; Parameters: "--install"; StatusMsg: "Starting the Alefwall service..."; Flags: runhidden waituntilterminated
+; The first time it is also set to start with Windows. Its menu can turn that off.
+Filename: "{app}\alefwall-tray.exe"; Parameters: "{code:TrayWords}"; Flags: nowait skipifsilent runasoriginaluser
 ; Through Explorer, so that it never runs as administrator, however Setup was started.
 Filename: "{win}\explorer.exe"; Parameters: """{app}\alefwall.exe"""; Description: "Open Alefwall"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
@@ -63,13 +69,34 @@ const
   Names = 'history.txt|history.recent|history.days|groups.txt|settings.txt|settings.new|settings-damaged.txt|window.txt|window.new|log.txt|log-older.txt|opening';
 
 var
-  RulesGone: Boolean;
+  RulesGone, HadTray, DeleteAll: Boolean;
 
 function Succeeds(const Path, Parameters: String): Boolean;
 var
   Code: Integer;
 begin
   Result := Exec(Path, Parameters, '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+function TrayWords(Unused: String): String;
+begin
+  if HadTray then Result := '' else Result := '--first-time';
+end;
+
+{ Our icon and our service end before their files are replaced. Nothing else is stopped. }
+function StopOurs(const Words: String): Boolean;
+begin
+  if FileExists(ExpandConstant('{app}\alefwall-tray.exe')) then
+    Succeeds(ExpandConstant('{app}\alefwall-tray.exe'), '--quit');
+  Result := not FileExists(ExpandConstant('{app}\alefwall-service.exe')) or
+    Succeeds(ExpandConstant('{app}\alefwall-service.exe'), Words);
+  Sleep(1000);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  HadTray := FileExists(ExpandConstant('{app}\alefwall-tray.exe'));
+  if StopOurs('--remove') then Result := '' else Result := 'The Alefwall service could not be stopped. Nothing was changed. Try again.';
 end;
 
 { Only the files Alefwall makes, by name, and the folder if nothing else is in it. }
@@ -94,12 +121,14 @@ var
 begin
   { The person who approved this, which can be somebody else. So the question names the folder. }
   Folder := ExpandConstant('{localappdata}\Alefwall');
-  if UninstallSilent or not DirExists(Folder) then
+  DeleteAll := False;
+  if UninstallSilent then
     exit;
-  if MsgBox('Delete your history and settings too?' + #13#10#13#10 + Folder + #13#10#13#10 +
+  if MsgBox('Delete history and settings too?' + #13#10#13#10 + Folder + #13#10 +
+    'and the history of everybody who used Alefwall on this PC.' + #13#10#13#10 +
     'This can''t be undone. If you choose No, they stay for the next time you install Alefwall.',
     mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
-    DeleteData(Folder);
+    DeleteAll := True;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -107,10 +136,13 @@ begin
   case CurUninstallStep of
     usUninstall:
       begin
-        { First our firewall rules, if there are any, while everything needed for it is there. }
+        AskAboutData;
+        if DeleteAll then StopOurs('--remove --with-history') else StopOurs('--remove');
+        { Then our firewall rules, if there are any, while everything needed for it is there. }
         RulesGone := Succeeds(ExpandConstant('{app}\alefwall-recovery.exe'), '--remove');
         { A counting session that was left behind, by its exact name. Usually there is none. }
         Succeeds(ExpandConstant('{sys}\logman.exe'), 'stop "Alefwall data counter" -ets');
+        Succeeds(ExpandConstant('{sys}\logman.exe'), 'stop "Alefwall watcher" -ets');
       end;
     usPostUninstall:
       begin
@@ -124,7 +156,7 @@ begin
           MsgBox('Alefwall is removed, but its emergency reset didn''t finish. The reset is still here:' + #13#10#13#10 +
             ExpandConstant('{app}\Reset-Alefwall.cmd') + #13#10#13#10 +
             'Start it, then delete the folder.', mbInformation, MB_OK);
-        AskAboutData;
+        if DeleteAll then DeleteData(ExpandConstant('{localappdata}\Alefwall'));
       end;
   end;
 end;

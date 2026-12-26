@@ -81,11 +81,13 @@ try {
 
     ''; 'Emergency reset'
     if ($ready) {
-        foreach ($name in 'alefwall', 'alefwall-recovery', 'alefwall-counter') { Copy-Item "$Programs\$name.exe" $root }
+        foreach ($name in 'alefwall', 'alefwall-recovery', 'alefwall-counter', 'alefwall-service', 'alefwall-tray') { Copy-Item "$Programs\$name.exe" $root }
         foreach ($library in 'fwpuclnt', 'version', 'wintrust', 'crypt32', 'iphlpapi', 'dwmapi', 'uxtheme', 'dwrite', 'uiautomationcore', 'comctl32', 'bcryptprimitives') { [IO.File]::WriteAllText("$root\$library.dll", 'not a library') }
         # Loading one of the planted files would keep the program from starting.
         Try-It 'the reset ignores libraries planted beside it' { (Start-One "$root\alefwall-recovery.exe" '--help').Code -eq 2 }
         Try-It 'the window program ignores them too' { (Start-One "$root\alefwall.exe" '--read-files' "$system\notepad.exe`n").Text.StartsWith('valid') }
+        # Outside its folder the service refuses to be added, and the icon has none to close.
+        Try-It 'and so do the service and the tray icon' { (Start-One "$root\alefwall-service.exe" '--install').Code -eq 3 -and (Start-One "$root\alefwall-tray.exe" '--quit').Code -eq 0 }
         Try-It 'and so does the counting helper' { $code = (Start-One "$root\alefwall-counter.exe" '').Code; $code -ge 0 -and $code -lt 256 }
         [void][IO.Directory]::CreateDirectory("$root\from")
         Copy-Item "$Programs\*" "$root\from"
@@ -107,10 +109,28 @@ try {
 
     ''; 'Connections and counting'
     if ($rust) {
-        Try-It 'IPv4 and IPv6 connections are both seen' { Test-Rust 'alefwall' 'both_kinds_of_connections_are_seen' }
+        Try-It 'IPv4 and IPv6 connections are both seen' { Test-Rust 'alefwall-watch' 'both_kinds_of_connections_are_seen' }
         Try-It 'a stranger on the counting pipe is turned away' { Test-Rust 'alefwall-counter' 'a_stranger_on_the_pipe_is_turned_away' '--features trial --target-dir target/counter-trial' }
         Try-It 'the counting helper serves only the window that started it' { Test-Rust 'alefwall-counter' 'the_helper_serves_only_the_window_that_started_it' '--features trial --target-dir target/counter-trial' }
     } else { Say 'NOT TESTED' 'connections and the counting pipe: Rust is missing' }
+
+    ''; 'The service, in a practice folder'
+    if ($rust) {
+        $trial = '--features trial --target-dir target/counter-trial'
+        Try-It 'a fake service is recognised' { Test-Rust 'alefwall-service' 'a_fake_service_is_recognised' $trial }
+        Try-It 'a fake window or another stranger gets no answer' { Test-Rust 'alefwall-service' 'a_stranger_gets_no_answer' $trial }
+        Try-It 'damaged and oversized messages end only that talk' { Test-Rust 'alefwall-service' 'damaged_and_oversized_messages_end_only_that_talk' $trial }
+        Try-It 'asking too often ends the talk' { Test-Rust 'alefwall-service' 'asking_too_often_or_with_too_many_ends_it' $trial }
+        Try-It 'a changed history file does no harm' { Test-Rust 'alefwall-service' 'a_changed_history_does_no_harm' $trial }
+        Try-It 'nobody sees what other people do' { Test-Rust 'alefwall-service' 'nobody_sees_what_others_do' $trial }
+        Try-It 'a killed service comes back with its history' { Test-Rust 'alefwall-service' 'a_killed_service_comes_back_with_its_history' $trial }
+        Try-It 'nothing in it can block or filter' { Test-Rust 'alefwall-service' 'the_program_has_nothing_to_filter_with' }
+    } else { Say 'NOT TESTED' 'the service: Rust is missing' }
+    if ((Get-CimInstance Win32_Service -Filter "Name='Alefwall'" -ErrorAction SilentlyContinue)) {
+        Try-It 'the installed service runs without administrator rights' { (Get-CimInstance Win32_Service -Filter "Name='Alefwall'").StartName -eq 'NT AUTHORITY\LocalService' }
+        Try-It 'and this person cannot stop it' { (Start-One "$system\sc.exe" 'stop Alefwall').Code -eq 5 }
+        Try-It 'or add files to its folder' { try { [IO.File]::WriteAllText("$env:ProgramData\Alefwall\x.txt", 'x'); [IO.File]::Delete("$env:ProgramData\Alefwall\x.txt"); $false } catch { $true } }
+    } else { Say 'NOT TESTED' 'the installed service: there is none' }
 } finally {
     Pop-Location
     if (Test-Path $root) { [IO.Directory]::Delete($root, $true) }

@@ -1,25 +1,28 @@
 <# Puts Alefwall's programs and its emergency reset in one folder under Program Files, or takes them away.
-Counting data for each app needs that, because a program that is started as administrator
-must not lie where ordinary programs can swap it. See docs/program-files.md.
+The service that watches needs that, because a program that Windows runs by itself must not
+lie where ordinary programs can swap it. See docs/program-files.md.
 
   Add-Alefwall.cmd, Remove-Alefwall.cmd   what a person starts
   -Target <folder>                        practice on an ordinary folder: Windows asks nothing
 
-It ends no program, and removes only our own files, by name, from a real folder. #>
+It ends no program but our own service and tray icon, and removes only our own files, by
+name, from a real folder. #>
 param(
     [ValidateSet('Add', 'Remove', '')][string]$Action = '',
     [string]$Target = '',
     [string]$From = '',
     # Set only by this script itself, for the part that runs as administrator.
     [string]$Hashes = '',
+    [switch]$History,
     [switch]$Part
 )
 $ErrorActionPreference = 'Stop'
 # Only Windows' own tools and modules, never ones a person's own settings point to.
 $System = [Environment]::GetFolderPath('System')
 $env:PSModulePath = Join-Path $System 'WindowsPowerShell\v1.0\Modules'
-$Files = 'alefwall.exe', 'alefwall-counter.exe', 'alefwall-recovery.exe', 'Reset-Alefwall.cmd'
-$Session = 'Alefwall data counter'
+$Files = 'alefwall.exe', 'alefwall-counter.exe', 'alefwall-recovery.exe', 'alefwall-service.exe', 'alefwall-tray.exe', 'Reset-Alefwall.cmd', 'sha256.txt'
+$Service = 'alefwall-service.exe'; $Tray = 'alefwall-tray.exe'; $ServiceName = 'Alefwall'
+$Sessions = 'Alefwall data counter', 'Alefwall watcher'
 $DataFiles = 'history.txt', 'history.recent', 'history.days', 'groups.txt', 'settings.txt', 'settings.new', 'settings-damaged.txt', 'window.txt', 'window.new', 'log.txt', 'log-older.txt', 'opening'
 # Why it stopped, as exit codes, because the administrator part has no window.
 $Why = @{
@@ -33,6 +36,8 @@ $Why = @{
     8 = 'The removal is not finished. Try again.'
     9 = 'You said no, so nothing was changed.'
     10 = 'This copy came with the installer, so it was left alone. Remove or update it in Settings, Apps, Installed apps.'
+    11 = 'The programs are in place, but the service did not start. Alefwall works without it, and watches only while it is open.'
+    12 = 'Another program has a service with the name Alefwall, so it was left alone. Alefwall works without its own.'
 }
 function Stop-With([int]$Code) { throw [InvalidOperationException]::new("STOP:$Code") }
 function Get-Code($Problem) { if ("$($Problem.Exception.Message)" -match '^STOP:(\d+)$') { [int]$Matches[1] } else { 0 } }
@@ -55,8 +60,8 @@ function Get-Others([string]$Path) {
 # What the installer leaves beside its programs.
 function Test-Installed([string]$Path) { (Test-There $Path) -and [IO.Directory]::GetFiles($Path, 'unins*.exe').Count -gt 0 }
 # Windows does not let anyone write to a program that is running. Asks that and changes nothing.
-function Assert-Closed([string]$Path) {
-    foreach ($name in $Files) {
+function Assert-Closed([string]$Path, [string[]]$Names = $Files) {
+    foreach ($name in $Names) {
         $file = Join-Path $Path $name
         if (-not (Test-There $file) -or (Test-Link $file) -or (Test-Folder $file)) { continue }
         try { [IO.File]::Open($file, 'Open', 'ReadWrite', 'None').Dispose() }
@@ -120,6 +125,36 @@ function Set-Owner([string]$Path) {
     }
 }
 
+# Our service, by its own program in that folder. It touches no other service.
+function Invoke-Service([string]$Path, [string]$What) {
+    $one = Start-Process (Join-Path $Path $Service) -ArgumentList $What -PassThru -WindowStyle Hidden
+    [void]$one.Handle
+    if ($one.WaitForExit(90000)) { $one.ExitCode } else { $one.Kill(); 7 }
+}
+# Whether Windows has a service that runs our program from that folder.
+function Test-Service([string]$Path) {
+    $there = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'" -ErrorAction SilentlyContinue
+    [bool]($there -and "$($there.PathName)".Trim('"') -eq (Join-Path $Path $Service))
+}
+# Its file is free only when the program has ended, a moment after Windows calls it stopped.
+function Wait-Service([string]$Path) {
+    for ($i = 0; $i -lt 50; $i++) { try { Assert-Closed $Path @($Service); return } catch { Start-Sleep -Milliseconds 100 } }
+}
+# Stops and removes it before its file is replaced or deleted.
+function Remove-Service([string]$Path, [bool]$Everything = $false) {
+    if (Test-There (Join-Path $Path $Service)) {
+        $code = Invoke-Service $Path $(if ($Everything) { '--remove --with-history' } else { '--remove' })
+        # 5: the service with our name is not ours, so there is none to remove.
+        if ($code -and $code -ne 5) { Stop-With 8 }
+        Wait-Service $Path
+    } elseif (Test-Service $Path) {
+        # Its program is gone, such as after a virus scanner took it.
+        & (Join-Path $System 'sc.exe') stop $ServiceName | Out-Null
+        & (Join-Path $System 'sc.exe') delete $ServiceName | Out-Null
+        if ($LASTEXITCODE) { Stop-With 8 }
+    }
+}
+
 # If the last time was cut short: the old folder goes back, and a half-made one goes away.
 function Repair([string]$Path) {
     foreach ($one in $Path, "$Path.old", "$Path.new") { Assert-Real $one }
@@ -131,10 +166,11 @@ function Repair([string]$Path) {
 
 function Add-Copy([string]$Path, [string]$Source, [string[]]$Expected, [bool]$Protected) {
     Assert-Real $Path
-    Assert-Closed $Path
+    Assert-Closed $Path ($Files | Where-Object { $_ -ne $Service })
     Repair $Path
     if (@(Get-Others $Path).Count) { Stop-With 4 }
     $new = "$Path.new"; $old = "$Path.old"; $moved = $false
+    $had = $Protected -and (Test-Service $Path)
     try {
         [void][IO.Directory]::CreateDirectory($new)
         for ($i = 0; $i -lt $Files.Count; $i++) {
@@ -146,6 +182,9 @@ function Add-Copy([string]$Path, [string]$Source, [string[]]$Expected, [bool]$Pr
             Set-Owner $new
             if (@(Get-AllChangers $new).Count) { Stop-With 7 }
         }
+        # Only now, so that it stops for as short as possible.
+        if ($had) { Remove-Service $Path }
+        Assert-Closed $Path
         # Two renames. Before them the old copy is whole, and after them the new one.
         if (Test-There $Path) { [IO.Directory]::Move($Path, $old); $moved = $true }
         [IO.Directory]::Move($new, $Path)
@@ -153,46 +192,53 @@ function Add-Copy([string]$Path, [string]$Source, [string[]]$Expected, [bool]$Pr
         $code = Get-Code $_
         if ($moved -and -not (Test-There $Path)) { [IO.Directory]::Move($old, $Path) }
         try { [void](Remove-Ours $new) } catch { }
+        if ($had -and (Test-There (Join-Path $Path $Service)) -and -not (Test-Service $Path)) { [void](Invoke-Service $Path '--install') }
         if ($code) { Stop-With $code }
         Stop-With 6
     }
     # The new copy is in place. An old one that can't go now goes next time.
     try { [void](Remove-Ours $old) } catch { }
+    if ($Protected) {
+        $code = Invoke-Service $Path '--install'
+        if ($code) { Stop-With $(if ($code -eq 5) { 12 } else { 11 }) }
+    }
 }
 
-function Remove-Copy([string]$Path, [bool]$Protected) {
-    foreach ($one in $Path, "$Path.old", "$Path.new") { Assert-Real $one; Assert-Closed $one }
+function Remove-Copy([string]$Path, [bool]$Protected, [bool]$Everything = $false) {
+    foreach ($one in $Path, "$Path.old", "$Path.new") { Assert-Real $one; Assert-Closed $one ($Files | Where-Object { $_ -ne $Service }) }
     if ($Protected) {
-        # Ends a counting session that a helper left behind, by our exact name. "Not found" is usual.
+        Remove-Service $Path $Everything
+        # Ends a counting session that was left behind, by our exact names. "Not found" is usual.
         $before = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        & (Join-Path $System 'logman.exe') stop $Session -ets *> $null
+        foreach ($session in $Sessions) { & (Join-Path $System 'logman.exe') stop $session -ets *> $null }
         $ErrorActionPreference = $before
     }
+    foreach ($one in $Path, "$Path.old", "$Path.new") { Assert-Closed $one }
     $gone = $true
     try { foreach ($one in $Path, "$Path.old", "$Path.new") { if (-not (Remove-Ours $one)) { $gone = $false } } } catch { if (Get-Code $_) { throw }; Stop-With 8 }
     if (-not $gone) { Stop-With 4 }
 }
 
 # The part that changes something. Returns an exit code.
-function Invoke-Part([string]$What, [string]$Path, [string]$Source, [string[]]$Expected) {
+function Invoke-Part([string]$What, [string]$Path, [string]$Source, [string[]]$Expected, [bool]$Everything = $false) {
     # Compared as Windows itself writes it, so that no detour leads there unnoticed.
     $real = [IO.Path]::GetFullPath($Path) -eq (Get-Folder)
     if (-not $real -and [IO.Path]::GetFullPath($Path).StartsWith([Environment]::GetFolderPath('ProgramFiles'), 'OrdinalIgnoreCase')) { return 3 }
     try {
         Assert-Real $Path
         if (Test-Installed $Path) { Stop-With 10 }
-        if ($What -eq 'Add') { Add-Copy $Path $Source $Expected $real } else { Remove-Copy $Path $real }
+        if ($What -eq 'Add') { Add-Copy $Path $Source $Expected $real } else { Remove-Copy $Path $real $Everything }
         0
     } catch { $code = Get-Code $_; if ($code) { $code } elseif ($What -eq 'Add') { 6 } else { 8 } }
 }
 
 # Runs that part in a program of its own. It gets the hash of this script, so it runs exactly
 # what the person started, even if somebody changes the file in the meantime.
-function Get-Order([string]$Script, [string]$What, [string]$Path, [string]$Source, [string[]]$Expected) {
+function Get-Order([string]$Script, [string]$What, [string]$Path, [string]$Source, [string[]]$Expected, [bool]$Everything = $false) {
     $quote = { param($text) "'" + $text.Replace("'", "''") + "'" }
     $code = '$b=[IO.File]::ReadAllBytes(' + (& $quote $Script) + ');$h=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)).Replace("-","");' +
         'if($h -ne "' + (Get-Hash $Script) + '"){exit 5};' +
-        '& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($b))) -Part -Action ' + $What + ' -Target ' + (& $quote $Path) + ' -From ' + (& $quote $Source) + ' -Hashes ' + (& $quote ($Expected -join ','))
+        '& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($b))) -Part -Action ' + $What + ' -Target ' + (& $quote $Path) + ' -From ' + (& $quote $Source) + ' -Hashes ' + (& $quote ($Expected -join ',')) + $(if ($Everything) { ' -History' })
     '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
 }
 function Invoke-Order([string]$Order, [bool]$AsAdministrator) {
@@ -202,12 +248,34 @@ function Invoke-Order([string]$Order, [bool]$AsAdministrator) {
 }
 
 function Read-Expected([string]$Source) {
-    $listed = @{}
-    foreach ($line in [IO.File]::ReadAllLines((Join-Path $Source 'sha256.txt'))) { if ($line -match '^([0-9A-Fa-f]{64}) [ *](\S+)$') { $listed[$Matches[2]] = $Matches[1].ToUpperInvariant() } }
+    # The list is copied too, for our programs to know each other by. Read once, so that what
+    # is checked here is what gets copied.
+    $listed = @{}; $list = [IO.File]::ReadAllBytes((Join-Path $Source 'sha256.txt'))
+    foreach ($line in [Text.Encoding]::ASCII.GetString($list).TrimEnd() -split "`r?`n") {
+        if ($line -notmatch '^([0-9A-Fa-f]{64}) [ *](\S+)$' -or $listed[$Matches[2]] -or $Files -notcontains $Matches[2]) { Stop-With 5 }
+        $listed[$Matches[2]] = $Matches[1].ToUpperInvariant()
+    }
+    $listed['sha256.txt'] = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($list)).Replace('-', '')
     foreach ($name in $Files) { if (-not $listed[$name] -or (Get-Hash (Join-Path $Source $name)) -ne $listed[$name]) { Stop-With 5 }; $listed[$name] }
 }
 
-function Start-Work([string]$What, [string]$Path, [string]$Source, [string]$Script) {
+# The icon near the clock runs as the person, so it is closed and shown from here.
+function Test-Tray([string]$Path) {
+    $file = Join-Path $Path $Tray
+    @(Get-Process ([IO.Path]::GetFileNameWithoutExtension($Tray)) -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $file }).Count -gt 0
+}
+function Close-Tray([string]$Path) {
+    Start-Process (Join-Path $Path $Tray) -ArgumentList '--quit' -Wait
+    for ($i = 0; $i -lt 30 -and (Test-Tray $Path); $i++) { Start-Sleep -Milliseconds 100 }
+}
+# It no longer starts with Windows, if that was the one from this folder.
+function Remove-Start([string]$Path) {
+    $run = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run', $true)
+    if (-not $run) { return }
+    try { if ("$($run.GetValue('Alefwall'))".Trim('"') -eq (Join-Path $Path $Tray)) { $run.DeleteValue('Alefwall', $false) } } finally { $run.Dispose() }
+}
+
+function Start-Work([string]$What, [string]$Path, [string]$Source, [string]$Script, [bool]$Everything = $false) {
     $real = -not $Path
     if ($real) { $Path = Get-Folder }
     $code = 0; $expected = @('')
@@ -220,14 +288,24 @@ function Start-Work([string]$What, [string]$Path, [string]$Source, [string]$Scri
     } catch { $code = Get-Code $_; if (-not $code) { $code = 5 } }
     if (-not $code) {
         if ($real) {
-            Write-Host "$(if ($What -eq 'Add') { 'This copies Alefwall and its emergency reset to' } else { 'This removes Alefwall and its emergency reset from' }) $Path"
+            if ($What -eq 'Add') {
+                Write-Host "This copies Alefwall and its emergency reset to $Path"
+                Write-Host 'It also adds the Alefwall service, which starts with Windows and watches connections. It blocks nothing.'
+            } else { Write-Host "This removes Alefwall, its service and its emergency reset from $Path" }
             Write-Host 'Windows now asks for permission for "Windows PowerShell". Choose No to change nothing.'
         }
-        $code = Invoke-Order (Get-Order $Script $What $Path $Source $expected) $real
+        $first = -not (Test-There (Join-Path $Path $Tray)); $shown = $real -and (Test-Tray $Path)
+        if ($shown) { Close-Tray $Path }
+        $code = Invoke-Order (Get-Order $Script $What $Path $Source $expected $Everything) $real
+        if ($real -and $What -eq 'Remove' -and -not $code) { Remove-Start $Path }
+        # The first time it is also set to start with Windows. Its menu can turn that off.
+        elseif ($real -and (Test-There (Join-Path $Path $Tray))) {
+            if ($first) { Start-Process (Join-Path $Path $Tray) -ArgumentList '--first-time' } elseif ($shown) { Start-Process (Join-Path $Path $Tray) }
+        }
     }
     Write-Host $(if ($Why.ContainsKey($code)) { $Why[$code] } else { "It stopped with code $code." })
     if ($code -eq 4) { foreach ($one in $Path, "$Path.old", "$Path.new") { foreach ($name in @(Get-Others $one)) { Write-Host "  not ours: $(Join-Path $one $name)" } } }
-    if (-not $code -and $What -eq 'Add') {
+    if (($code -eq 0 -or $code -ge 11) -and $What -eq 'Add') {
         # Looked at again from here, without administrator rights.
         for ($i = 0; $i -lt $Files.Count; $i++) { if ((Get-Hash (Join-Path $Path $Files[$i])) -ne $expected[$i]) { Write-Host 'But a copied file differs.'; return 5 } }
         Write-Host 'All copies are the tested files.'
@@ -250,16 +328,19 @@ function Remove-Data([string]$Path) {
     -not (Test-There $Path)
 }
 
-if ($Part) { exit (Invoke-Part $Action $Target $From $Hashes.Split(',')) }
+if ($Part) { exit (Invoke-Part $Action $Target $From $Hashes.Split(',') $History) }
 if ($Action) {
     if (-not $From) { $From = Join-Path (Split-Path $PSScriptRoot) 'dist\for-program-files' }
-    $code = Start-Work $Action $Target $From $PSCommandPath
-    if (-not $code -and $Action -eq 'Remove' -and -not $Target) {
+    $all = $false
+    if ($Action -eq 'Remove' -and -not $Target) {
+        Write-Host 'Alefwall keeps its history and settings unless you say otherwise.'
+        Write-Host 'The history is of everybody who used Alefwall on this PC.'
+        $all = (Read-Host 'Delete history and settings as well? This cannot be undone. Type yes to delete, or press Enter to keep them') -eq 'yes'
         Write-Host ''
-        Write-Host 'Your history and settings are still there. Any other copy of Alefwall uses them too.'
-        if ((Read-Host 'Delete them as well? This cannot be undone. Type yes to delete') -eq 'yes') {
-            Write-Host $(if (Remove-Data (Join-Path $env:LOCALAPPDATA 'Alefwall')) { 'Deleted.' } else { 'Our files are deleted. Something else in that folder was kept.' })
-        } else { Write-Host 'Kept.' }
+    }
+    $code = Start-Work $Action $Target $From $PSCommandPath $all
+    if ($all -and -not $code) {
+        Write-Host $(if (Remove-Data (Join-Path $env:LOCALAPPDATA 'Alefwall')) { 'History and settings are deleted.' } else { 'Our files are deleted. Something else in that folder was kept.' })
     }
     exit $code
 }

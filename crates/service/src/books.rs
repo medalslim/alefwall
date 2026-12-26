@@ -545,6 +545,26 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_history_does_no_harm() {
+        let (books_before, root) = books("changed");
+        drop(books_before);
+        let file = home::history(&root, ANN);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "alefwall history 3\nnonsense\t\n".repeat(50)).unwrap();
+        fs::write(file.with_extension("days"), [0xff; 999]).unwrap();
+        fs::write(file.with_extension("recent"), [0; 999]).unwrap();
+        let mut person = Person::load(&root, ANN, 1);
+        assert_eq!(person.kept.diary.apps().count(), 0);
+        // It goes on with a new one.
+        person.kept.diary.mark("a", "a", "a", local_minute());
+        person.kept.unsaved = true;
+        person.save(2);
+        assert!(person.saves);
+        assert_eq!(Person::load(&root, ANN, 3).kept.diary.apps().count(), 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn the_history_from_before_is_taken_over_once() {
         let (mut books, root) = books("before");
         let now = local_minute();

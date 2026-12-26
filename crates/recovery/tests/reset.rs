@@ -38,7 +38,7 @@ fn run_with(test: &str, owners: [i32; 3], stubborn: bool, safe: Safe, admin: boo
         .replace(r#""%SYS%\WindowsPowerShell\v1.0\powershell.exe""#, r#"call "%SYS%\powershell.cmd""#)
         .replace("\"%TOOL%\" --", "call \"%TOOL%\" --")
         .replace(r"%SYS%\sc.exe queryex", r"%SYS%\sc.cmd queryex");
-    for tool in ["fltmc", "sc", "ping", "taskkill"] {
+    for tool in ["fltmc", "sc", "ping", "taskkill", "logman"] {
         script = script.replace(
             &format!("\"%SYS%\\{tool}.exe\""),
             &format!("call \"%SYS%\\{tool}.cmd\""),
@@ -64,6 +64,7 @@ fn run_with(test: &str, owners: [i32; 3], stubborn: bool, safe: Safe, admin: boo
         "taskkill.cmd",
         &format!("{log} taskkill %*\n>\"%~dp0stopped\" echo x\n"),
     );
+    write("logman.cmd", &format!("{log} logman %*\n"));
     let stop = if stubborn {
         ""
     } else {
@@ -149,7 +150,7 @@ fn a_stuck_service_is_ended_by_number() {
     assert_eq!(
         changes,
         "sc config \"Alefwall\" start= disabled\nsc stop \"Alefwall\"\n\
-         taskkill /F /PID 4242\ntool --remove",
+         taskkill /F /PID 4242\nlogman stop \"Alefwall watcher\" -ets\ntool --remove",
         "{printed}"
     );
     assert_eq!(code, 0, "{printed}");

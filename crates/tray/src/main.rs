@@ -381,7 +381,7 @@ fn main() {
         // For the scripts that add and remove Alefwall.
         Some("--quit") => {
             close(&mine);
-            if start::is_on(&mine) && env::args().any(|word| word == "--for-good") {
+            if env::args().any(|word| word == "--for-good") {
                 start::set(&mine, false);
             }
         }
