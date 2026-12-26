@@ -70,7 +70,9 @@ try {
     # The checks for Program Files, on a folder that people can change.
     $listed = Get-Listed
     $code = 0; try { Add-Copy $to $from $listed $true } catch { $code = Get-Code $_ }
-    Check 'without administrator rights nothing stays' "$code $(Get-Rest)" '6 '
+    # An administrator, as on GitHub, gets as far as the check of who can change the files.
+    $administrator = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    Check 'files that people can change never stay' "$code $(Get-Rest)" $(if ($administrator) { '7 ' } else { '6 ' })
     $own = ${function:Set-Owner}; function Set-Owner($Path) { }
     $code = 0; try { Add-Copy $to $from $listed $true } catch { $code = Get-Code $_ }
     Check 'files that people can change are taken away again' "$code $(Get-Rest)" '7 '

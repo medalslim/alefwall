@@ -96,6 +96,8 @@ mod tests {
 
     use std::os::windows::fs::OpenOptionsExt;
 
+    use windows::Win32::UI::Shell::IsUserAnAdmin;
+
     /// READ_CONTROL, WRITE_DAC, and what it takes to open a folder.
     const READ_RIGHTS: u32 = 0x2_0000;
     const CHANGE_RIGHTS: u32 = 0x4_0000;
@@ -117,9 +119,13 @@ mod tests {
             assert_eq!(fs::read_to_string(&file).unwrap(), text);
         }
         fs::remove_file(file).unwrap();
-        // It belongs to whoever made it, and still they can't change who may read it.
+        // It belongs to whoever made it, and still they can't change who may read it. Only an
+        // administrator can, which is what GitHub runs the tests as.
         let ask = |right: u32| fs::OpenOptions::new().access_mode(right).custom_flags(FOLDERS).open(&folder).is_ok();
-        assert!(ask(READ_RIGHTS) && !ask(CHANGE_RIGHTS));
+        // SAFETY: a plain question.
+        let administrator = unsafe { IsUserAnAdmin() }.as_bool();
+        assert!(ask(READ_RIGHTS));
+        assert_eq!(ask(CHANGE_RIGHTS), administrator);
         // In this test the folder belongs to a person, so it is not one the service would use.
         assert!(!is_ours(&root));
         fs::remove_dir_all(root).unwrap();
