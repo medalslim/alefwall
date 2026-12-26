@@ -4,7 +4,7 @@ Usage: python tools/licences.py. Reads only what cargo has already downloaded.""
 import json, pathlib, re, subprocess
 
 root = pathlib.Path(__file__).resolve().parent.parent
-OURS = ["alefwall", "alefwall-counter", "alefwall-recovery"]
+OURS = ["alefwall", "alefwall-counter", "alefwall-recovery", "alefwall-service", "alefwall-tray"]
 TARGET = "x86_64-pc-windows-msvc"
 # For libraries under this licence that come without its text.
 MIT = """Copyright (c) {by}

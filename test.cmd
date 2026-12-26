@@ -9,7 +9,7 @@ where cargo >nul 2>&1 || goto failed
 echo Testing Alefwall and the emergency reset...
 set "STEP=testing"
 cargo test --release --locked || goto failed
-cargo test --release --locked -p alefwall-counter --features trial --target-dir target\counter-trial || goto failed
+cargo test --release --locked -p alefwall-counter -p alefwall-service -p alefwall-tray --features alefwall-counter/trial,alefwall-service/trial,alefwall-tray/trial --target-dir target\counter-trial || goto failed
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-program-files.ps1 || goto failed
 
 echo.
