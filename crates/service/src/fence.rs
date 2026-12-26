@@ -91,6 +91,13 @@ pub fn fence_for(folder: &Path, sid: &str, writer: &str) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// READ_CONTROL, WRITE_DAC, and what it takes to open a folder.
+    const READ_RIGHTS: u32 = 0x2_0000;
+    const CHANGE_RIGHTS: u32 = 0x4_0000;
+    const FOLDERS: u32 = 0x200_0000;
+
     #[test]
     fn a_persons_folder_is_closed_to_others() {
         let me = crate::people::signed_in().into_values().next().unwrap();
@@ -107,6 +114,9 @@ mod tests {
             assert_eq!(fs::read_to_string(&file).unwrap(), text);
         }
         fs::remove_file(file).unwrap();
+        // It belongs to whoever made it, and still they can't change who may read it.
+        let ask = |right: u32| fs::OpenOptions::new().access_mode(right).custom_flags(FOLDERS).open(&folder).is_ok();
+        assert!(ask(READ_RIGHTS) && !ask(CHANGE_RIGHTS));
         // In this test the folder belongs to a person, so it is not one the service would use.
         assert!(!is_ours(&root));
         fs::remove_dir_all(root).unwrap();
