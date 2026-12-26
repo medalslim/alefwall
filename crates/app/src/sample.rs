@@ -340,6 +340,8 @@ pub fn amount(kb: f64, range: usize) -> String {
     };
     let digits = usize::from(unit != "KB" && value < 10.0);
     let per_second = if range == 0 { "/s" } else { "" };
+    // Half goes up, so that what is worth a number never shows as 0.
+    let value = if digits == 0 { value.round() } else { value };
     format!("{value:.digits$} {unit}{per_second}")
 }
 
@@ -364,6 +366,12 @@ mod tests {
 
     fn at(key: &str) -> usize {
         APPS.iter().position(|app| app.name == key).unwrap()
+    }
+
+    #[test]
+    fn what_is_worth_a_number_is_never_0() {
+        assert_eq!([0.0, 0.49, 0.5, 1.5, 999.0].map(|kb| some(kb, 0)), ["–", "–", "1 KB/s", "2 KB/s", "999 KB/s"]);
+        assert!(power(0.49) == 0.0 && power(0.5) > 0.0);
     }
 
     #[test]

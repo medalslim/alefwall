@@ -206,7 +206,7 @@ mod tests {
         let mut diary = year(3);
         diary.save_old(&file).unwrap();
         diary.save(&file).unwrap();
-        let before: Vec<_> = diary.sums(&diary.apps().next().unwrap().0.to_string(), NOW, 366, 1);
+        let before: Vec<_> = diary.sums(diary.apps().next().unwrap().0, NOW, 366, 1);
         // The next day the packed file is written, and then the power goes.
         assert!(diary.trim(NOW + DAY, MOST_TEXT));
         diary.save_old(&file).unwrap();

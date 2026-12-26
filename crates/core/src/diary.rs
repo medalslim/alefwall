@@ -793,7 +793,7 @@ mod tests {
             assert!(diary.text().len() <= MOST_BYTES);
         }
         assert_eq!(real(&diary), before);
-        assert!(diary.page("c:\\real 3.exe").unwrap().hours.len() > 0, "nor the hours of the week");
+        assert!(!diary.page("c:\\real 3.exe").unwrap().hours.is_empty(), "nor the hours of the week");
         assert!(diary.apps().count() <= 8 * MOST_NEW + 21);
         // What was put together still counts.
         let all = diary.apps().map(|(key, _)| key.to_string()).collect::<Vec<_>>();
