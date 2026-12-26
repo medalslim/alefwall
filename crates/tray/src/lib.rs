@@ -1,5 +1,5 @@
-//! What the window needs to know about the icon near the clock: whether it is there, and
-//! whether it starts with Windows.
+//! What the window and the icon near the clock share: how the VPN is doing, whether the icon
+//! is there, and whether it starts with Windows.
 
 use std::{
     path::{Path, PathBuf},
@@ -16,6 +16,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
+pub mod mullvad;
 pub mod start;
 
 /// The kind of window behind the icon. It is never shown.

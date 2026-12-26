@@ -115,19 +115,7 @@ impl Route {
     }
 }
 
-/// The VPN's state, read from Mullvad and never changed.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Vpn {
-    Missing,
-    /// Installed, but it did not answer.
-    #[default]
-    Unknown,
-    Off,
-    Connecting,
-    /// Mullvad stops all traffic until it is connected again.
-    Blocking,
-    On,
-}
+pub use alefwall_tray::mullvad::Vpn;
 
 /// What only the real window has.
 #[derive(Clone, Debug, Default, PartialEq)]

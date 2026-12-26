@@ -4,7 +4,6 @@
 mod data;
 mod files;
 pub mod lines;
-mod mullvad;
 mod names;
 mod service;
 #[cfg(any(test, feature = "trial"))]
@@ -45,7 +44,7 @@ use lines::Table;
 pub use alefwall_watch::{apps::hands_off, kept::{History, Kept, history}, net::program};
 pub use files::{READ_FILES, read_for_window};
 use files::{About, Files};
-use mullvad::{Mullvad, Status};
+use alefwall_tray::mullvad::{Mullvad, Status};
 use alefwall_watch::{
     apps::{LOST, SERVICES, WINDOWS_ITSELF, is_mullvad, key},
     kept::local_minute,

@@ -31,7 +31,7 @@ public static class FakeTaskbar {
   [StructLayout(LayoutKind.Sequential)] struct INFO { public bool icon; public int x, y; public IntPtr mask, color; }
   [StructLayout(LayoutKind.Sequential)] struct BITMAP { public int t, w, h, s; public short p, bp; public IntPtr bits; }
 
-  static IntPtr bar; static readonly Proc keep = On; static Bitmap picture;
+  static IntPtr bar; static readonly Proc keep = On; static Bitmap picture, solid;
   static IntPtr owner; static uint callback;
   public static volatile string Tip = "", Log = ""; public static volatile int IconSize;
 
@@ -61,6 +61,8 @@ public static class FakeTaskbar {
       if (GetIconInfo(icon, out i) && GetObjectW(i.color, Marshal.SizeOf(typeof(BITMAP)), out b) != 0) {
         IconSize = b.w; var both = new Bitmap(b.w * 2, b.w);
         using (var g = Graphics.FromImage(both)) { g.Clear(Color.FromArgb(32, 32, 32)); g.FillRectangle(Brushes.WhiteSmoke, b.w, 0, b.w, b.w); var dc = g.GetHdc(); DrawIconEx(dc, 0, 0, icon, b.w, b.w, 0, IntPtr.Zero, 3); DrawIconEx(dc, b.w, 0, icon, b.w, b.w, 0, IntPtr.Zero, 3); g.ReleaseHdc(dc); }
+        solid = new Bitmap(b.w, b.w); // Whole pixels only: the same on a dark and on a light ground.
+        for (int y = 0; y < b.w; y++) for (int x = 0; x < b.w; x++) if (both.GetPixel(x, y) == both.GetPixel(b.w + x, y)) solid.SetPixel(x, y, both.GetPixel(x, y));
         picture = both;
       }
     }
@@ -73,6 +75,16 @@ public static class FakeTaskbar {
     int dark = 0, light = 0, n = picture.Height;
     for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) { dark = Math.Max(dark, Math.Abs(picture.GetPixel(x, y).R - 32)); light = Math.Max(light, Math.Abs(picture.GetPixel(n + x, y).R - 245)); }
     return dark + " " + light;
+  }
+  // The colour that most of the icon has.
+  public static string Colour() {
+    var all = new Dictionary<string, int>(); int n = picture.Height;
+    for (int y = 1; y < n - 1; y++) for (int x = 1; x < n - 1; x++) {
+      var c = solid.GetPixel(x, y); if (c.A != 255) continue;
+      var name = c.R.ToString("X2") + c.G.ToString("X2") + c.B.ToString("X2"); int k; all.TryGetValue(name, out k); all[name] = k + 1;
+    }
+    var most = ""; foreach (var one in all) if (most == "" || one.Value > all[most]) most = one.Key;
+    return most;
   }
   // As when Explorer ends, and when it is back.
   public static void End() { PostMessageW(bar, 0x8001, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(200); }

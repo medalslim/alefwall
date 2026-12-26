@@ -435,14 +435,30 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     // The icon near the clock comes with the service.
     let tray = std::env::current_exe().ok().and_then(|exe| alefwall_tray::file(exe.parent()?));
     window.set_has_tray(tray.is_some());
-    window.set_tray_on(tray.as_deref().is_some_and(alefwall_tray::start::is_on));
-    let window2 = window.as_weak();
+    let look = {
+        let (window, tray) = (window.as_weak(), tray.clone());
+        move || {
+            let (Some(window), Some(tray)) = (window.upgrade(), &tray) else { return };
+            window.set_tray_on(alefwall_tray::is_there(tray));
+            window.set_tray_starts(alefwall_tray::start::is_on(tray));
+        }
+    };
+    look();
+    let (window2, shown) = (window.as_weak(), tray.clone());
     window.on_show_tray(move |on| {
-        let (Some(window), Some(tray)) = (window2.upgrade(), &tray) else { return };
+        let (Some(window), Some(tray)) = (window2.upgrade(), &shown) else { return };
         if on { alefwall_tray::show(tray); } else { alefwall_tray::close(tray); }
-        alefwall_tray::start::set(tray, on);
-        window.set_tray_on(alefwall_tray::start::is_on(tray));
+        // It needs a moment to come or go.
+        window.set_tray_on(on);
     });
+    window.on_start_tray({
+        let look = look.clone();
+        move |on| {
+            tray.as_deref().inspect(|tray| _ = alefwall_tray::start::set(tray, on));
+            look();
+        }
+    });
+    window.on_look_at_tray(look);
 
     let connections = Connections::new(&window);
     let weak = window.as_weak();

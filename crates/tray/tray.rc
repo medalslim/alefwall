@@ -1,9 +1,9 @@
 #pragma code_page(65001)
 1 ICON "../app/ui/icon.ico"
-11 ICON "icons/dark.ico"
-12 ICON "icons/dark-away.ico"
-13 ICON "icons/light.ico"
-14 ICON "icons/light-away.ico"
+11 ICON "icons/off-dark.ico"
+12 ICON "icons/problem-dark.ico"
+13 ICON "icons/off-light.ico"
+14 ICON "icons/problem-light.ico"
 1 24 "tray.manifest"
 
 1 VERSIONINFO

@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
     process::{Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         mpsc::{RecvTimeoutError, Sender, channel},
     },
     thread,
@@ -17,10 +17,19 @@ use std::{
 
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use crate::{
-    book::Vpn,
-    safety::{contained, locked},
-};
+/// The VPN's state, read from Mullvad and never changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Vpn {
+    Missing,
+    /// Installed, but it did not answer.
+    #[default]
+    Unknown,
+    Off,
+    Connecting,
+    /// Mullvad stops all traffic until it is connected again.
+    Blocking,
+    On,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
@@ -118,7 +127,7 @@ impl Mullvad {
         let look = move || {
             let mut waiting_since = None;
             loop {
-                let mut status = contained(ask_all).unwrap_or_default();
+                let mut status = ask_all();
                 if status.vpn == Vpn::Connecting {
                     let since = *waiting_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= PATIENCE {
@@ -128,12 +137,13 @@ impl Mullvad {
                     waiting_since = None;
                 }
                 let next = match status.vpn {
+                    Vpn::Connecting => 5,
                     _ if !watched() => 300,
                     Vpn::On | Vpn::Missing => 60,
-                    Vpn::Connecting | Vpn::Blocking => 5,
+                    Vpn::Blocking => 5,
                     Vpn::Off | Vpn::Unknown => 20,
                 };
-                *locked(&mine) = status;
+                *mine.lock().unwrap_or_else(PoisonError::into_inner) = status;
                 if woken.recv_timeout(Duration::from_secs(next)) == Err(RecvTimeoutError::Disconnected) {
                     return;
                 }
@@ -147,7 +157,7 @@ impl Mullvad {
     }
 
     pub fn newest(&self) -> Status {
-        locked(&self.newest).clone()
+        self.newest.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// A network connection came or went, so ask again now.

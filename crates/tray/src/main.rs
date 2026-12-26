@@ -33,9 +33,9 @@ use windows::{
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
-                FindWindowW, GetMessageW, GetSystemMetrics, HICON, IMAGE_ICON, KillTimer, LR_DEFAULTCOLOR, LoadImageW, MF_CHECKED, MF_GRAYED,
+                FindWindowW, GetMessageW, GetSystemMetrics, HICON, IMAGE_ICON, KillTimer, LR_DEFAULTCOLOR, LoadImageW, MF_BYCOMMAND, MF_GRAYED,
                 MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
-                SM_MENUDROPALIGNMENT, SetForegroundWindow, SetMenuDefaultItem, SetTimer, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+                SM_MENUDROPALIGNMENT, SetForegroundWindow, SetMenuDefaultItem, SetMenuItemBitmaps, SetTimer, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
                 TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPMPARAMS, TrackPopupMenuEx, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
                 WM_DPICHANGED, WM_ENDSESSION, WM_NULL, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_TOOLWINDOW,
                 WS_OVERLAPPED,
@@ -45,10 +45,17 @@ use windows::{
     core::{HSTRING, PCWSTR, w},
 };
 
-use alefwall_tray::{WINDOW, close, file, start};
+use alefwall_tray::{
+    WINDOW, close, file,
+    mullvad::{Mullvad, Vpn},
+    start,
+};
+use alefwall_watch::net;
 
+mod glyph;
 mod seen;
-use seen::Seen;
+use glyph::Glyph;
+use seen::{Seen, vpn_words};
 
 /// Seconds between two questions to the service.
 const EVERY: Duration = Duration::from_secs(10);
@@ -60,18 +67,18 @@ const NIN_KEYSELECT: u32 = WM_USER + 1;
 const ICON: u32 = 1;
 
 const OPEN: usize = 1;
-const WITH_WINDOWS: usize = 2;
-const QUIT: usize = 3;
+const HIDE: usize = 2;
 
 struct Tray {
     team: Team,
     taskbar_made: u32,
     seen: Seen,
-    /// The size, whether the taskbar is light, and whether the service answers.
+    vpn: Vpn,
+    /// The size, whether the taskbar is light, and whether something is wrong.
     drawn: Option<(i32, bool, bool)>,
     icon: HICON,
     shown: bool,
-    news: Receiver<Seen>,
+    news: Receiver<(Seen, Vpn)>,
     ask_now: Sender<()>,
 }
 
@@ -95,7 +102,7 @@ impl Tray {
             hIcon: self.icon,
             ..Default::default()
         };
-        for (to, from) in data.szTip.iter_mut().take(127).zip(self.seen.tip().encode_utf16()) {
+        for (to, from) in data.szTip.iter_mut().take(127).zip(self.seen.tip(self.vpn).encode_utf16()) {
             *to = from;
         }
         data
@@ -103,10 +110,10 @@ impl Tray {
 
     /// The right icon for this taskbar, and the words.
     fn draw(&mut self, window: HWND) {
-        let look = (icon_size(), light_taskbar(), self.seen.is_well());
+        let look = (icon_size(), light_taskbar(), self.seen.problem().is_some());
         if self.drawn != Some(look) {
-            let (size, light, well) = look;
-            let number = 11 + 2 * usize::from(light) + usize::from(!well);
+            let (size, light, wrong) = look;
+            let number = 11 + 2 * usize::from(light) + usize::from(wrong);
             // SAFETY: the icons are part of this program, by number.
             let icon = unsafe { LoadImageW(Some(this()), PCWSTR(number as *const u16), IMAGE_ICON, size, size, LR_DEFAULTCOLOR) };
             if let Ok(icon) = icon {
@@ -186,9 +193,15 @@ fn clock() -> String {
 }
 
 /// Asks the service again and again, on a thread of its own, so a slow answer never holds the menu.
-fn ask(team: Team, window: usize, say: Sender<Seen>, asked: Receiver<()>) {
-    let (mut link, mut last, mut before): (Option<Link>, _, _) = (None, None, Seen::Nothing);
+fn ask(team: Team, window: usize, say: Sender<(Seen, Vpn)>, asked: Receiver<()>) {
+    let (mut link, mut last, mut before): (Option<Link>, _, _) = (None, None, (Seen::Nothing, Vpn::Unknown));
+    let (mullvad, mut tunnel) = (Mullvad::new(|| false), net::tunnel_is_up());
     loop {
+        // Asking Mullvad itself costs more, so only when a tunnel came or went.
+        if tunnel != net::tunnel_is_up() {
+            tunnel = !tunnel;
+            mullvad.something_changed();
+        }
         let mut answer = link.take().map_or(Err(link::Trouble::Away), |mut open| open.status().inspect(|_| link = Some(open)));
         if answer.is_err() {
             // It may only have been started anew.
@@ -197,14 +210,16 @@ fn ask(team: Team, window: usize, say: Sender<Seen>, asked: Receiver<()>) {
         if answer.is_ok() {
             last = Some(clock());
         }
-        let now = Seen::from(answer, !team.guarded || link::installed(), last.clone());
+        let now = (Seen::from(answer, !team.guarded || link::installed(), last.clone()), mullvad.newest().vpn);
         if now != before {
             before = now.clone();
             let _ = say.send(now);
             // SAFETY: a plain message to our own window.
             let _ = unsafe { PostMessageW(Some(HWND(window as *mut _)), CHANGED, WPARAM(0), LPARAM(0)) };
         }
-        if asked.recv_timeout(EVERY) == Err(RecvTimeoutError::Disconnected) {
+        // Mullvad answers a little later than it is asked.
+        let next = if matches!(before.1, Vpn::Unknown | Vpn::Connecting) { EVERY / 5 } else { EVERY };
+        if asked.recv_timeout(next) == Err(RecvTimeoutError::Disconnected) {
             return;
         }
         // Several clicks are one question.
@@ -223,26 +238,24 @@ fn open_window(team: &Team) {
 }
 
 fn menu(window: HWND, at: POINT) {
-    let Some((team, words)) = with(|tray| {
+    let Some((team, state, vpn)) = with(|tray| {
         let _ = tray.ask_now.send(());
-        (tray.team.clone(), tray.seen.words())
+        (tray.team.clone(), tray.seen.state(), tray.vpn)
     }) else {
         return;
     };
-    let mine = file(&team.folder);
-    let on = mine.as_deref().is_some_and(start::is_on);
+    let words = vpn_words(vpn).map_or(state.into(), |vpn| format!("{state}\t{vpn}"));
+    let pictures = [(OPEN, Glyph::Open), (HIDE, Glyph::Hide)].map(|(line, glyph)| (line, glyph.draw(icon_size())));
     // SAFETY: the menu is ours, and is destroyed here whatever happens.
     let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(words));
-        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("Doesn't block anything"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("&Open Alefwall"));
-        if mine.is_some() {
-            let _ = AppendMenuW(menu, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, WITH_WINDOWS, w!("&Start with Windows"));
+        let _ = AppendMenuW(menu, MF_STRING, HIDE, w!("&Hide icon"));
+        for (line, picture) in &pictures {
+            let _ = SetMenuItemBitmaps(menu, *line as u32, MF_BYCOMMAND, picture.as_ref().map(|picture| picture.0), None);
         }
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("&Close this icon"));
         let _ = SetMenuDefaultItem(menu, OPEN as u32, 0);
         // Without this the menu would stay when the person clicks elsewhere.
         let _ = SetForegroundWindow(window);
@@ -257,11 +270,10 @@ fn menu(window: HWND, at: POINT) {
         let _ = DestroyMenu(menu);
         chosen.0 as usize
     };
-    match (chosen, mine) {
-        (OPEN, _) => open_window(&team),
-        (WITH_WINDOWS, Some(mine)) => _ = start::set(&mine, !on),
+    match chosen {
+        OPEN => open_window(&team),
         // SAFETY: our own window, on its own thread.
-        (QUIT, _) => _ = unsafe { DestroyWindow(window) },
+        HIDE => _ = unsafe { DestroyWindow(window) },
         // Back to where the keyboard was.
         _ => _ = with(|tray| notify(NIM_SETFOCUS, &tray.data(window))),
     }
@@ -280,8 +292,8 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
         },
         CHANGED => {
             with(|tray| {
-                if let Some(seen) = tray.news.try_iter().last() {
-                    tray.seen = seen;
+                if let Some((seen, vpn)) = tray.news.try_iter().last() {
+                    (tray.seen, tray.vpn) = (seen, vpn);
                     tray.draw(window);
                 }
             });
@@ -321,6 +333,7 @@ fn run(team: Team, once: &str) -> windows::core::Result<()> {
             team: team.clone(),
             taskbar_made: RegisterWindowMessageW(w!("TaskbarCreated")),
             seen: Seen::Nothing,
+            vpn: Vpn::Unknown,
             drawn: None,
             icon: HICON::default(),
             shown: false,

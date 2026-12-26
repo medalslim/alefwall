@@ -450,7 +450,12 @@ export component MainWindow inherits Window {
     in property <string> service-note;
     in property <bool> has-tray;
     in property <bool> tray-on;
+    in property <bool> tray-starts;
     callback show-tray(on: bool);
+    callback start-tray(on: bool);
+    // The icon can also be hidden from its own menu.
+    callback look-at-tray();
+    changed view => { root.look-at-tray(); }
     in property <bool> can-count;
     in property <bool> count-on;
     in property <bool> counting-now;
@@ -684,7 +689,11 @@ export component MainWindow inherits Window {
                     padding: 14px;
                     padding-top: 4px;
                     padding-bottom: 6px;
-                    Text { text: !root.live ? "Sample data. Nothing here is real." : root.range > 0 && !root.listing ? "It only sees what happens while Alefwall is open." : "Alefwall watches your apps. It doesn't block them."; wrap: word-wrap; color: Theme.dim; font-size: 12px; }
+                    if !root.live: Text { text: "Sample data. Nothing here is real."; wrap: word-wrap; color: Theme.dim; font-size: 12px; }
+                    if root.live: VerticalLayout {
+                        Text { text: "Alefwall is off"; color: Theme.soft; font-size: 12px; font-weight: 600; }
+                        Text { text: root.range > 0 && !root.listing && !root.has-tray ? "Shows activity while it is open, blocks nothing" : "Shows activity, blocks nothing"; wrap: word-wrap; color: Theme.dim; font-size: 12px; }
+                    }
                 }
             }
         }
@@ -1035,7 +1044,8 @@ export component MainWindow inherits Window {
                                 flip => { root.keep-for(root.shorter); root.shorter = 0; }
                             }
                             if root.live && root.service-note != "": SettingRow { name: "Alefwall service"; note: root.service-note; }
-                            if root.live && root.has-tray: SettingRow { name: "Icon near the clock"; note: "Starts with Windows. Closing it doesn't stop the service"; ready: true; on: root.tray-on; flip => { root.show-tray(!root.tray-on); } }
+                            if root.live && root.has-tray: SettingRow { name: "Icon near the clock"; note: "Shows how Alefwall is doing. The service goes on without it"; ready: true; on: root.tray-on; flip => { root.show-tray(!root.tray-on); } }
+                            if root.live && root.has-tray: SettingRow { name: "Start with Windows"; note: "Shows the icon when you sign in"; ready: true; on: root.tray-starts; flip => { root.start-tray(!root.tray-starts); } }
                             if root.live && root.service-note == "": SettingRow {
                                 name: "Count data per app";
                                 note: root.can-count ? root.count-note : "Works once Alefwall is installed";
