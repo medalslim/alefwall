@@ -17,11 +17,11 @@ set "STEP=building the emergency reset"
 cargo build --release --locked -p alefwall-recovery || goto failed
 copy /y "target\release\alefwall-recovery.exe" "alefwall-recovery.exe" >nul || goto failed
 echo.
-echo [3/3] Building the counting helper, and the folder that Add-Alefwall.cmd copies...
-set "STEP=building the counting helper"
-cargo build --release --locked -p alefwall-counter || goto failed
+echo [3/3] Building the service, the tray icon and the counting helper, and the folder that Add-Alefwall.cmd copies...
+set "STEP=building the service"
+cargo build --release --locked -p alefwall-counter -p alefwall-service -p alefwall-tray || goto failed
 if not exist "dist\for-program-files" mkdir "dist\for-program-files"
-for %%f in (alefwall alefwall-counter alefwall-recovery) do copy /y "target\release\%%f.exe" "dist\for-program-files\%%f.exe" >nul || goto failed
+for %%f in (alefwall alefwall-counter alefwall-recovery alefwall-service alefwall-tray) do copy /y "target\release\%%f.exe" "dist\for-program-files\%%f.exe" >nul || goto failed
 copy /y "Reset-Alefwall.cmd" "dist\for-program-files\Reset-Alefwall.cmd" >nul || goto failed
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$ErrorActionPreference = 'Stop'; cd dist\for-program-files; $lines = Get-ChildItem *.exe, *.cmd | ForEach-Object { (Get-FileHash $_).Hash.ToLower() + ' *' + $_.Name }; [IO.File]::WriteAllLines((Join-Path $PWD 'sha256.txt'), [string[]]$lines)" || goto failed
 

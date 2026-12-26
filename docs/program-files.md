@@ -1,15 +1,17 @@
 # The copy under Program Files
 
-Counting data for each app needs it; see [counting](counting.md). The emergency reset uses it
-if it is there. Adding the copy
-has worked under Program Files on one PC. **Taking it away has only been tried on ordinary folders.**
+The [service](service.md) needs it, and so does counting data without the service. The emergency reset
+uses it if it is there. Adding an earlier copy, without the service, has worked under Program Files on
+one PC. **The service part, and taking all of it away, have only been tried on ordinary folders.**
 
-## What it would be
+## What it is
 
-One folder, `C:\Program Files\Alefwall`, with four files: `alefwall.exe`,
-`alefwall-counter.exe`, `alefwall-recovery.exe` and `Reset-Alefwall.cmd`. No service, no scheduled task, no start with
-Windows, no firewall rule, no registry entry, no change to PATH. No entry in the Start menu
-either. It takes one question from Windows to put it there, and one to take it away.
+One folder, `C:\Program Files\Alefwall`, with seven files: the window, the counting helper, the
+emergency reset (two files), the service, the icon near the clock, and `sha256.txt`, the list by which
+they know each other. Also the service in Windows' list of services, its folder
+`%ProgramData%\Alefwall`, and one line that starts the icon with Windows, which its menu can turn off.
+No scheduled task, no firewall rule, no change to PATH, no entry in the Start menu. It takes one
+question from Windows to put it there, and one to take it away.
 
 ## Putting it there: `Add-Alefwall.cmd`
 
@@ -19,11 +21,13 @@ either. It takes one question from Windows to put it there, and one to take it a
 1. As the person: look at everything first, so that Windows does not ask for nothing.
 2. As administrator, after one question for "Windows PowerShell": copy into `Alefwall.new` beside
    the real folder, compare the hash of each **copy**, make administrators the owner, and check that
-   nobody else may change the files. Only then swap the folders, with two renames.
-3. As the person again: compare the hashes and the rights once more.
+   nobody else may change the files. Only then stop an older service of ours, swap the folders with two
+   renames, and start the new service.
+3. As the person again: compare the hashes and the rights once more, and show the icon.
 
 If anything goes wrong, the new folder goes away and an older version stays whole. If the PC goes
-off halfway, the next try puts the old version back first. The administrator part runs only if the
+off halfway, the next try puts the old version back first. If the service doesn't start, it is taken
+away again and the window works without it. The administrator part runs only if the
 script still has the hash it had when the person started it.
 
 It cannot help against a harmful program that already runs as the same person at that moment:
@@ -31,12 +35,14 @@ that could change the script and its list before the start.
 
 ## Taking it away: `Remove-Alefwall.cmd`
 
-- Stops if a program in the folder is still open. It ends nothing by force.
-- Ends a leftover counting session, by its exact name only. "Not found" is the usual answer.
-- The folder must be a real one, not a link. The four files go by name, then the folder if it is
+- First asks whether history and settings should go too. Without a "yes" they stay.
+- Stops if the window is still open. It ends no other program than our service and icon.
+- Stops and deletes the service, only if it runs the program in this very folder.
+- Ends a leftover event session, by our two exact names only. "Not found" is the usual answer.
+- The folder must be a real one, not a link. Our files go by name, then the folder if it is
   empty. Anything else in it stays and is named.
-- History and settings in `%LOCALAPPDATA%\Alefwall` stay, because every copy of Alefwall uses the
-  same ones. They go only if the person types "yes", and then by name too.
+- With a "yes", the histories of everybody on this PC go, and this person's `%LOCALAPPDATA%\Alefwall`,
+  by name too.
 
 What Windows itself may remember about any program that ran is Windows' and is not touched.
 
@@ -44,11 +50,11 @@ What Windows itself may remember about any program that ran is Windows' and is n
 
 `tools/installer.iss` is a script for Inno Setup 7.1.1 that makes `dist\Alefwall-Setup.exe` for
 64-bit Windows 11. **It has not been built or tried.** It puts the same files in the same folder,
-with the licences and one Start menu entry. It adds no service, no start with Windows and no
-firewall rule, and uses no network. If Alefwall is open it asks to close it.
+with the licences and one Start menu entry, and adds the service and the icon. It adds no firewall rule
+and uses no network. If Alefwall is open it asks to close it.
 
-Uninstalling first runs the emergency reset, then ends a leftover counting session by its exact
-name, then removes our files. If the reset fails, it stays and the uninstaller says where. It asks
+Uninstalling first removes the service, then runs the emergency reset, then ends a leftover event
+session by its exact name, then removes our files. If the reset fails, it stays and the uninstaller says where. It asks
 before deleting history and settings, and a silent uninstall keeps them.
 
 The two scripts above leave an installed copy alone. They know it by its `unins000.exe`.
@@ -59,5 +65,5 @@ libraries in `dist\LIBRARIES.txt`, then `ISCC tools\installer.iss`.
 ## Tests
 
 `tools/test-program-files.ps1`, on folders in `target` only. The question from
-Windows and setting the owner worked in the first real use. Ending a real leftover session has not
-been tested.
+Windows and setting the owner worked in the first real use. A stand-in plays the service there.
+Ending a real leftover session has not been tested.

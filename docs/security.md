@@ -10,9 +10,10 @@
   is on the PC, so a very recent revocation can be missed.
 - **A port is a hint.** Any program can use any port.
 - **Files of games and anti-cheat are never read**, and no process is opened.
-- **Counting data per app needs a helper with administrator rights.** It can only count, and has
-  had only one short test with real traffic. See [counting](counting.md).
-- **No data is collected.** History and settings stay in `%LOCALAPPDATA%\Alefwall`.
+- **The service can only watch.** It runs with few rights, and other programs can't give it orders. See
+  [the service](service.md). Without it, counting data per app needs a helper with administrator
+  rights, which can only count. See [counting](counting.md).
+- **No data is collected.** History and settings stay on this PC.
 
 ## How the reset decides what to remove
 

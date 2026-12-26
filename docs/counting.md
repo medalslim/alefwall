@@ -1,7 +1,8 @@
 # Counting data per app
 
-Windows tells only administrators how much each program sends. The window never runs as
-administrator, so a small helper, `alefwall-counter.exe`, does this one thing.
+Windows tells only administrators and some services how much each program sends. If the
+[service](service.md) is there, it counts, and nothing asks for permission. Without it, a small helper,
+`alefwall-counter.exe`, does this one thing, because the window never runs as administrator.
 
 In a test with real traffic, 5 minutes long, it counted 159 MB of downloads
 where Windows' own counters showed about 169 MB. Those also include the headers around the data,

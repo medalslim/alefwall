@@ -14,6 +14,7 @@ Make the special build first:
 
 ```
 cargo build --release --locked -p alefwall --features trial --target-dir target\trial
+cargo build --release --locked -p alefwall-service -p alefwall-tray --features alefwall-service/trial,alefwall-tray/trial --target-dir target\counter-trial
 ```
 
 | Script | What it measures |
@@ -22,6 +23,8 @@ cargo build --release --locked -p alefwall --features trial --target-dir target\
 | `tools\window.ps1` | One window only, its place, a frozen window, and moving to another scaling. |
 | `tools\compare.ps1` | Start-up, memory, processor time, the app's own connections, and opening and closing 50 times. |
 | `tools\several.ps1` | `compare.ps1` at several display scalings at once. |
+| `tools\tray.ps1` | The icon near the clock, with a taskbar of our own. |
+| `tools\practice-service.ps1` | The window's code and the service together, in a practice folder. |
 | `tools\shots.py` | Pictures of every view, from sample data. Needs Python and Pillow. |
 
 Limits to stay within, at 100 % scaling: under 15 MB of private memory, 99 % of frames on time in
