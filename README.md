@@ -1,65 +1,74 @@
 # Alefwall
 
-Alefwall is a personal firewall for Windows 11, written in Rust. It is at an early stage.
-**This version only watches. It cannot block anything yet**, so keep Windows Firewall on.
+Alefwall is a personal firewall app for Windows 11, written in Rust. It shows which apps use the
+internet, how much they send and receive, and what they are probably doing, in plain words.
 
-## What it does now
+**Version 0.9.0 watches and doesn't block, so keep Windows Firewall on.**
+
+## What it does
 
 - Shows which apps are online, with their icon, publisher and signature.
+- Counts how much each app sends and receives, also while the window is closed.
 - Shows how many connections each app has, and what their ports are normally used for.
-- Shows how fast the whole PC sends and receives.
-- Sorts apps into everyday groups, such as games or browsing, and says in plain words what an
-  app is probably doing.
+- Sorts apps into everyday groups, such as games or browsing, and says what an app is probably doing.
 - Names the company that runs the network an app connects to, from a table inside the program.
-- Keeps a history of when each app was online: 8 days in detail, and daily totals for up to a
-  year. It stays on your PC, takes 3 MB at most and can be deleted in Settings.
-- Can work alongside a VPN without counting its traffic twice. Only one VPN is recognised so far;
-  see [counting](docs/counting.md).
+- Says when an app sends much more than it usually does.
+- Keeps a history: 8 days in detail, and daily totals for up to a year. It takes 3 MB at most for each
+  person, and Settings has a button to delete it.
+- Works beside a VPN without counting its traffic twice. Mullvad is the VPN it knows and was tested with.
 
-It needs no administrator rights for this, installs nothing and makes no internet connections.
+Alefwall makes no internet connections of its own, and your history stays on your PC.
 
-## What it can't do yet
-
-- Block or allow apps.
-- Count data for each app without some setting up. **This is early.** It worked in its first
-  5-minute test with real traffic, but amounts may be too low when traffic is very heavy, and
-  uploads need a closer check. It needs a small helper with administrator rights, which can only be
-  started from a protected folder under Program Files. See [docs/counting.md](docs/counting.md).
-- Say when an app sends more than usual. This is built, but it needs that counting.
-- Name the sites that apps connect to.
-- Catch every connection: one that lasts less than a second can be missed.
-
-## Build
+## Install
 
 You need Windows 11, [Rust](https://rustup.rs) (tested with 1.101), and the Microsoft C++
 Build Tools with a Windows SDK.
 
-```
-build.cmd
-```
+1. Run `build.cmd`. It builds the programs into `dist`.
+2. Run `Add-Alefwall.cmd`. Windows asks for permission once, for "Windows PowerShell". The programs go
+   to `C:\Program Files\Alefwall`, a small service starts, and an icon appears near the clock.
+3. Click the icon to open Alefwall.
 
-This makes `dist\alefwall.exe`. Start it with `--sample` to see made-up data instead.
+After that, counting data needs no more permission questions. The service and the icon start with
+Windows. The icon's menu can turn off its own start; the service keeps watching without it.
+
+To only have a look, start `dist\alefwall.exe` after building. It shows connections and the speed of the
+whole PC, and installs nothing. `dist\alefwall.exe --sample` shows made-up data.
+
+## Remove
+
+Run `Remove-Alefwall.cmd`. It asks whether to delete the history too, and Windows asks for permission
+once. It takes away the service, the icon and the programs. [More about both](docs/program-files.md).
+
+## Good to know
+
+- It doesn't show the names of the sites that apps connect to, or what they send.
+- Amounts can be too low when traffic is very heavy. The window says so when Windows reports that some
+  was missed.
+- With a VPN other than Mullvad, the same data may be counted twice.
+- A valid signature says who made a program, not that it is safe.
+
+[Security limits](docs/security.md) has the details.
 
 ## Test
 
-```
-test.cmd
-```
-
-[docs/testing.md](docs/testing.md) describes the longer checks of speed and memory.
+`test.cmd` runs the automatic tests. [Testing](docs/testing.md) describes the longer checks of speed and
+memory.
 
 ## Files
 
 | Path | What it is |
 | --- | --- |
-| `crates/app` | The window, and the code that looks at this PC. |
+| `crates/app` | The window. |
+| `crates/service` | The [service](docs/service.md) that watches and counts. |
+| `crates/tray` | The icon near the clock. |
+| `crates/watch` | Reading connections and keeping the history, for the window and the service. |
 | `crates/core` | Shared parts: signatures, history, ports, fixed names. |
-| `crates/counter` | The small helper that counts data for each app. Early. |
-| `crates/recovery` | The emergency reset, for later versions that can block. |
-| `Add-Alefwall.cmd`, `Remove-Alefwall.cmd` | Put the programs in a protected folder, or [take them away](docs/program-files.md). |
-| `Reset-Alefwall.cmd` | Runs the emergency reset. It removes only Alefwall's own firewall rules. |
-| `docs` | [How it works](docs/how-it-works.md), [security limits](docs/security.md), [testing](docs/testing.md), [counting](docs/counting.md), [data sources](docs/data-sources.md). |
-| `tools` | Scripts for measuring, screenshots and the icon. |
+| `crates/counter` | A small helper that counts data when the service isn't installed. |
+| `crates/recovery` | The emergency reset. |
+| `Reset-Alefwall.cmd` | Runs the emergency reset. It stops the service and removes only firewall rules with Alefwall's own mark. |
+| `docs` | [How it works](docs/how-it-works.md), [service](docs/service.md), [counting](docs/counting.md), [security limits](docs/security.md), [testing](docs/testing.md), [data sources](docs/data-sources.md). |
+| `tools` | Scripts for installing, measuring, screenshots and the icon. |
 | `assets` | The logo. |
 
 ## Licence

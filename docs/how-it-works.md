@@ -2,7 +2,9 @@
 
 ## Where the real data comes from
 
-In `crates/app/src/live.rs` and `crates/app/src/live/`. No administrator rights, and only questions.
+With the [service](service.md), connections, amounts and history come from it. The window reads the rest
+itself, and everything if there is no service, in `crates/app/src/live.rs`, `crates/app/src/live/` and
+`crates/watch`. It has no administrator rights and only asks questions.
 
 - **Connections** (`net.rs`): once a second, every 10 seconds when the window is out of sight,
   from Windows' own lists of TCP connections and open UDP ports. Shorter connections can be
@@ -19,12 +21,12 @@ In `crates/app/src/live.rs` and `crates/app/src/live/`. No administrator rights,
   table inside the program. That is not always the service itself.
 - **Groups and explanations** (`groups.rs`, `explain.rs` and `usual.rs` in `crates/core`): simple
   rules on this PC. They say "probably" when guessing and "purpose unknown" when unsure.
-- **Not known**: names of sites, and, unless counting is on, amounts for each app. The window
-  says so.
+- **Not known**: names of sites, and, without the service or the helper, amounts for each app. The
+  window says so.
 - **History** (`diary.rs` and `years.rs` in `crates/core`): which app was online in which minute,
   8 days and 1 MB at most, in `history.txt`, and one total a day for up to a year, 2 MB at most,
-  in `history.days`. The daily totals hold no addresses and no companies. Days when Alefwall was
-  not open are "not recorded", not zero. What is new is saved about once a minute in
+  in `history.days`. The daily totals hold no addresses and no companies. Days when nothing
+  watched are "not recorded", not zero. What is new is saved about once a minute in
   `history.recent`, 64 KB at most, so a crash costs a minute at most. Settings has "Delete history".
 
 `crates/app/tests/only_watches.rs` fails if the program or its code contains anything that could
@@ -102,4 +104,4 @@ In `crates/app/src/safety.rs`. No network, no pop-ups, and it never restarts its
   Windows offers to end it instead.
 
 These files are in `%LOCALAPPDATA%\Alefwall`, because the window runs without
-administrator rights.
+administrator rights. With the service, the history is in `%ProgramData%\Alefwall`.

@@ -4,8 +4,8 @@
 closed. It only watches. It has no code to block, filter or change anything on the network, and
 there is no question that could ask it to. `crates/service/tests/only_watches.rs` checks that.
 
-**Not installed on any PC yet.** Its tests run in practice folders with made-up events. What only a
-real start can show is listed at the end.
+Its automatic tests run in practice folders with made-up events. What was checked in real use is at the
+end.
 
 ## Rights
 
@@ -58,7 +58,11 @@ my history, and take over my earlier history.
 service doesn't answer, it says so, with the time of the last answer. A click opens the window. Its menu
 can also start it with Windows, or close it. The service goes on without it.
 
-## Not tried yet
+## Checked in real use
 
-The real start as `LocalService`, Windows' real events in it, restarts by Windows, two people signed in,
-and a real taskbar.
+On one PC with Windows 11 and Mullvad: the install, the start as `LocalService`, and counting from
+Windows' real events. The amounts were a little below those of the network card, which also counts the
+headers around the data.
+
+These have automatic tests only: IPv6 traffic, copying an earlier history, two people signed in, and
+starting again after a crash.

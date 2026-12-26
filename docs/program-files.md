@@ -1,8 +1,8 @@
 # The copy under Program Files
 
 The [service](service.md) needs it, and so does counting data without the service. The emergency reset
-uses it if it is there. Adding an earlier copy, without the service, has worked under Program Files on
-one PC. **The service part, and taking all of it away, have only been tried on ordinary folders.**
+uses it if it is there. Adding has worked under Program Files on one PC, also over an older copy. Taking it
+away has been tested on ordinary folders.
 
 ## What it is
 
@@ -49,7 +49,7 @@ What Windows itself may remember about any program that ran is Windows' and is n
 ## The installer
 
 `tools/installer.iss` is a script for Inno Setup 7.1.1 that makes `dist\Alefwall-Setup.exe` for
-64-bit Windows 11. **It has not been built or tried.** It puts the same files in the same folder,
+64-bit Windows 11. **The script is untested**, so use `Add-Alefwall.cmd`. It puts the same files in the same folder,
 with the licences and one Start menu entry, and adds the service and the icon. It adds no firewall rule
 and uses no network. If Alefwall is open it asks to close it.
 
@@ -65,5 +65,5 @@ libraries in `dist\LIBRARIES.txt`, then `ISCC tools\installer.iss`.
 ## Tests
 
 `tools/test-program-files.ps1`, on folders in `target` only. The question from
-Windows and setting the owner worked in the first real use. A stand-in plays the service there.
-Ending a real leftover session has not been tested.
+Windows, setting the owner and starting the service worked in real use. In these tests a stand-in plays
+the service, and nothing ends a real leftover session.
