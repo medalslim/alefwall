@@ -13,6 +13,7 @@ use std::{
 };
 
 use alefwall_core::{
+    exact::{ODD, is_odd, text},
     companies::{self, Company},
     counting::Amount,
     verified::Signature,
@@ -186,7 +187,7 @@ impl Table {
         (self.lost, self.whole) = (self.own.lost(), false);
         for row in rows {
             self.since = (row.changed, row.id);
-            let path = row.path.map(|path| path.to_string_lossy().into());
+            let path = row.path.map(|path| text(&path).into());
             let began = look.minute.saturating_sub(time.saturating_sub(row.began) / 60);
             self.put(Raw { id: row.id, ends: row.ends, inward: row.inward, began, seen_begin: row.seen_begin, state: row.state, amount: row.amount, path, ended: look.time, route: None, line: None });
         }
@@ -213,7 +214,7 @@ impl Table {
         let first: Vec<_> = self.rows.values().filter(|row| row.state == State::Ended).map(|row| row.id).take(over).collect();
         first.iter().for_each(|id| _ = self.rows.remove(id));
         for row in self.rows.values_mut().filter(|row| row.path.is_none() && row.state != State::Ended) {
-            row.path = look.paths.get(&row.ends.pid).map(|path| path.to_string_lossy().into());
+            row.path = look.paths.get(&row.ends.pid).map(|path| text(path).into());
         }
         let host = |row: &Raw| row.path.as_ref().is_some_and(|path| key(Some(&PathBuf::from(&**path)), row.ends.pid) == SERVICES);
         let nameless = self.rows.values().any(|row| row.state != State::Ended && host(row) && !self.services.contains_key(&row.ends.pid));
@@ -279,13 +280,15 @@ impl Table {
 }
 
 pub(super) fn who(key: String, path: Option<&Path>, app: Option<&str>, services: Vec<String>, about: &impl Fn(&Path) -> Option<About>) -> Who {
-    let text = path.map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
+    let text = path.map(text).unwrap_or_default();
+    let odd = is_odd(&text);
     let about = path.map(about);
     let checking = matches!(about, Some(None));
     let about = about.flatten();
     let (name, maker, signature) = identity(&key, &text, about.as_ref(), checking, app);
-    let own = path.is_some_and(hands_off);
+    let own = !odd && path.is_some_and(hands_off);
     let doubt = match signature {
+        _ if odd => ODD,
         _ if key == WINDOWS_ITSELF || checking || own => "",
         _ if key == LOST => "Windows didn't say which program this is. It may have ended too quickly.",
         Signature::None => "The program isn't signed, so nobody vouches for who made it.",
@@ -310,7 +313,7 @@ pub(super) fn who(key: String, path: Option<&Path>, app: Option<&str>, services:
     };
     let icon = match key.as_str() {
         WINDOWS_ITSELF | SERVICES => "Windows Update".into(),
-        _ if own => String::new(),
+        _ if own || odd => String::new(),
         _ => text.clone(),
     };
     let sort = name.to_lowercase();

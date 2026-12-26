@@ -4,6 +4,8 @@
 
 use std::net::IpAddr;
 
+use crate::exact::is_odd;
+
 /// The kinds of network Windows tells apart, by their place in `Wall::kinds`.
 pub const KINDS: [&str; 3] = ["Domain", "Private", "Public"];
 const PUBLIC: usize = 2;
@@ -27,6 +29,10 @@ enum Span {
     Unknown,
 }
 
+/// It may be a rule that is on, but nobody can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unreadable;
+
 /// One rule for connections that come in, and that is turned on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rule {
@@ -42,6 +48,8 @@ pub struct Rule {
     other: bool,
     ports: Vec<Span>,
     pub program: Option<String>,
+    /// Its path is written in a way that only Windows can follow.
+    winding: bool,
     pub service: Option<String>,
     package: Option<Option<String>>,
     local: Vec<Option<(IpAddr, IpAddr)>>,
@@ -54,15 +62,16 @@ pub struct Rule {
 }
 
 impl Rule {
-    /// Reads a rule as Windows keeps it. None for one that is off, or for going out.
-    pub fn read(id: &str, place: Place, text: &str) -> Option<Self> {
+    /// Reads a rule as Windows keeps it. None for one that is off, for going out or without
+    /// ports, and an error if that can't be told.
+    pub fn read(id: &str, place: Place, text: &str) -> Result<Option<Self>, Unreadable> {
         let mut parts = text.split('|');
         let mut rule = Self {
             id: id.into(), place, name: String::new(), allow: true, kinds: Vec::new(), tcp: None, other: false, ports: Vec::new(),
-            program: None, service: None, package: None, local: Vec::new(), remote: None, limited: false, unsure: false,
+            program: None, winding: false, service: None, package: None, local: Vec::new(), remote: None, limited: false, unsure: false,
         };
-        rule.unsure = !parts.next()?.starts_with("v2.");
-        let (mut active, mut inward, mut action) = (false, false, false);
+        rule.unsure = !parts.next().is_some_and(|first| first.starts_with("v2."));
+        let (mut active, mut inward, mut action) = (None, None, false);
         let (mut platform, mut or_newer) = (false, false);
         for part in parts.filter(|part| !part.is_empty()) {
             let Some((what, value)) = part.split_once('=') else {
@@ -70,8 +79,8 @@ impl Rule {
                 continue;
             };
             match what {
-                "Active" => active = value.eq_ignore_ascii_case("true"),
-                "Dir" => inward = value.eq_ignore_ascii_case("in"),
+                "Active" => active = one_of(value, "true", "false"),
+                "Dir" => inward = one_of(value, "in", "out"),
                 "Action" => {
                     action = true;
                     rule.allow = !value.eq_ignore_ascii_case("block");
@@ -89,7 +98,10 @@ impl Rule {
                     _ => rule.other = true,
                 },
                 "Name" => rule.name = value.into(),
-                "App" => rule.program = Some(value.to_lowercase()),
+                "App" => {
+                    rule.winding = value.contains(['~', '%']) || value.contains("..") || is_odd(value);
+                    rule.program = Some(value.to_lowercase());
+                }
                 "Svc" => rule.service = Some(value.to_lowercase()),
                 "PFN" => rule.package = Some(Some(value.to_lowercase())),
                 "AppPkgId" => rule.package = rule.package.or(Some(None)),
@@ -109,12 +121,26 @@ impl Rule {
         }
         // For one version of Windows only.
         rule.unsure |= platform && !or_newer;
-        (active && inward && action && !rule.other).then_some(rule)
+        match (active, inward) {
+            (Some(false), _) | (_, Some(false)) => Ok(None),
+            (Some(true), Some(true)) if action => Ok(Some(rule).filter(|rule| !rule.other)),
+            _ => Err(Unreadable),
+        }
     }
 
     /// It is for this program alone, and for nothing else.
     pub fn is_tied(&self) -> bool {
         self.program.as_deref().is_some_and(|program| program != "system") && self.service.is_none() && self.package.is_none()
+    }
+
+    fn is_for(&self, program: &str, file: &str) -> Fit {
+        if !self.winding {
+            return Fit::from(file == program);
+        }
+        // Wherever the path leads, the file at its end keeps its name.
+        let name = program.rsplit(['\\', '/']).next().unwrap_or_default();
+        let sure = !name.is_empty() && !name.contains(['~', '%']) && !is_odd(name);
+        if sure && file.rsplit('\\').next() != Some(name) { Fit::No } else { Fit::Maybe }
     }
 
     fn fits(&self, door: &Door, kind: usize, addresses: &[IpAddr]) -> Fit {
@@ -132,7 +158,7 @@ impl Rule {
             fit = fit.min(self.ports.iter().map(one).max().unwrap_or(Fit::No));
         }
         if let Some(program) = &self.program {
-            fit = fit.min(door.program.as_ref().map_or(Fit::Maybe, |file| Fit::from(file.to_lowercase() == *program)));
+            fit = fit.min(door.program.as_ref().map_or(Fit::Maybe, |file| self.is_for(program, &file.to_lowercase())));
         }
         if let Some(service) = &self.service {
             let known = door.services.iter().any(|name| name.to_lowercase() == *service);
@@ -180,6 +206,10 @@ impl From<bool> for Fit {
     fn from(yes: bool) -> Self {
         if yes { Self::Yes } else { Self::No }
     }
+}
+
+fn one_of(value: &str, yes: &str, no: &str) -> Option<bool> {
+    if value.eq_ignore_ascii_case(yes) { Some(true) } else { value.eq_ignore_ascii_case(no).then_some(false) }
 }
 
 fn ports(text: &str) -> Span {
@@ -304,6 +334,8 @@ pub struct Wall {
     pub kinds: [Kind; 3],
     pub networks: Vec<Network>,
     pub rules: Vec<Rule>,
+    /// There are rules that couldn't be read, and any of them could decide.
+    pub unread: bool,
 }
 
 impl Wall {
@@ -328,8 +360,12 @@ impl Wall {
                         return None;
                     }
                     let place = if place == "here" { Place::Here } else { Place::Policy };
-                    wall.rules.extend(Rule::read(id, place, text));
+                    match Rule::read(id, place, text) {
+                        Ok(rule) => wall.rules.extend(rule),
+                        Err(Unreadable) => wall.unread = true,
+                    }
                 }
+                ["unread"] => wall.unread = true,
                 ["end"] => whole = true,
                 _ => return None,
             }
@@ -383,6 +419,9 @@ impl Wall {
         if !blocks.is_empty() {
             return answer(Reach::Kept, Why::Rules, blocks);
         }
+        if self.unread {
+            return answer(Reach::Unclear, Why::NotKnown, Vec::new());
+        }
         let (maybe_blocks, allows) = (find(false, Fit::Maybe), find(true, Fit::Yes));
         let lets_in = set.lets_all_in || !allows.is_empty();
         match find(true, Fit::Maybe) {
@@ -407,7 +446,8 @@ mod tests {
         Wall {
             kinds: [on; 3],
             networks: vec![Network { kind: 1, addresses: ["192.168.1.5", "fe80::5"].map(|a| a.parse().unwrap()).into() }],
-            rules: rules.iter().enumerate().filter_map(|(at, text)| Rule::read(&format!("r{at}"), Place::Here, &format!("v2.33|Active=TRUE|Dir=In|Name=Rule|{text}|"))).collect(),
+            rules: rules.iter().enumerate().filter_map(|(at, text)| Rule::read(&format!("r{at}"), Place::Here, &format!("v2.33|Active=TRUE|Dir=In|Name=Rule|{text}|")).unwrap()).collect(),
+            unread: false,
         }
     }
 
@@ -431,6 +471,39 @@ mod tests {
         assert_eq!(reach(&[], &door(TALK, false, 80)), Reach::Kept);
         let answer = wall(&[rule]).answer(&door(TALK, false, 80));
         assert_eq!((answer.why, answer.rules, answer.kinds), (Why::Rules, vec![0], vec![1]));
+    }
+
+    #[test]
+    fn a_path_that_only_windows_can_follow_is_not_known() {
+        let rule = |path: &str| format!("Action=Allow|Protocol=6|App={path}");
+        for path in ["C:\\PROGRA~1\\Talk\\talk.exe", "%nobody%\\Talk\\talk.exe", "C:/Program Files/Talk/talk.exe", "C:\\Program Files\\x\\..\\Talk\\talk.exe", "C:\\Program Files\\Talk.\\talk.exe"] {
+            assert_eq!(reach(&[&rule(path)], &door(TALK, false, 80)), Reach::Unclear, "{path}");
+            assert_eq!(reach(&[&rule(path)], &door(HOST, false, 80)), Reach::Kept, "{path}: a file with another name");
+            assert_eq!(reach(&["Action=Allow|Protocol=6", &rule(path).replace("Allow", "Block")], &door(TALK, false, 80)), Reach::Unclear, "{path}");
+        }
+        for path in ["C:\\Talk\\TALKTO~1.EXE", "%nobody%", "C:\\Talk\\.."] {
+            assert_eq!(reach(&[&rule(path)], &door(HOST, false, 80)), Reach::Unclear, "{path}: it can be any file");
+        }
+    }
+
+    #[test]
+    fn a_rule_that_cannot_be_read_is_not_forgotten() {
+        let read = |text: &str| Rule::read("r", Place::Here, text).map(|rule| rule.is_some());
+        assert_eq!(read("v2.33|Active=true|Dir=IN|Action=allow|"), Ok(true), "capitals make no difference");
+        for off in ["v2.33|Active=FALSE|Dir=In|", "v2.33|Active=TRUE|Dir=Out|Action=Block|", "v2.33|Active=TRUE|Dir=In|Action=Allow|Protocol=1|", "v2.33|Active=false|x"] {
+            assert_eq!(read(off), Ok(false), "{off}");
+        }
+        for broken in ["", "v2.33|", "v2.33|Active=1|Dir=In|Action=Allow|", "v2.33|Active=TRUE|Dir=In|", "v2.33|Dir=In|Action=Allow|", "v2.33|Active=TRUE|Action=Allow|"] {
+            assert_eq!(read(broken), Err(Unreadable), "{broken}");
+        }
+        let start = "kind\t0\t100\nkind\t1\t100\nkind\t2\t100\n";
+        let allow = "rule\there\ta\tv2.33|Active=TRUE|Dir=In|Action=Allow|Protocol=6|\n";
+        for lost in ["unread\n", "rule\there\tb\tv2.33|Active=maybe|\n"] {
+            let wall = Wall::from_lines(format!("{start}{allow}{lost}end").lines()).unwrap();
+            assert_eq!([false, true].map(|udp| wall.answer(&door(TALK, udp, 80)).reach), [Reach::Unclear; 2], "it could let in or keep out");
+        }
+        let block = allow.replace("Allow", "Block");
+        assert_eq!(Wall::from_lines(format!("{start}{block}unread\nend").lines()).unwrap().answer(&door(TALK, false, 80)).reach, Reach::Kept, "one that blocks wins in any case");
     }
 
     #[test]
@@ -501,9 +574,6 @@ mod tests {
         assert_eq!(reach(&["Action=Allow|Platform=2:6:1|Platform2=GTEQ"], &door(TALK, false, 1)), Reach::Open);
         assert_eq!(reach(&["Action=Allow|LPort=RPC"], &door(TALK, false, 80)), Reach::Kept);
         assert_eq!(reach(&["Action=Allow|Protocol=1|ICMP4=8:*"], &door(TALK, false, 1)), Reach::Kept);
-        for bad in ["", "|", "v2.33", "v2.33|Active=TRUE", "v2.33|Active=FALSE|Dir=In|Action=Allow|", "v2.33|Active=TRUE|Dir=Out|Action=Allow|"] {
-            assert_eq!(Rule::read("r", Place::Here, bad), None, "{bad}");
-        }
     }
 
     #[test]

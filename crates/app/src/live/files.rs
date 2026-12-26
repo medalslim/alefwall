@@ -25,6 +25,7 @@ use crate::{
 use alefwall_service::who::fingerprint;
 use alefwall_watch::apps::hands_off;
 use alefwall_core::{
+    exact::open_as,
     misused,
     signature::{self, Stamp},
     verified::Signature,
@@ -108,6 +109,9 @@ fn from_line(line: &str) -> About {
 /// Has the files read. Tells `found` about each as soon as it is known; those without an
 /// answer count as not checked.
 fn have_read(paths: &[PathBuf], mut found: impl FnMut(&Path, About)) {
+    // One path on each line, and the answers come in the same order.
+    let (paths, odd): (Vec<_>, Vec<_>) = paths.iter().partition(|path| open_as(path).is_some());
+    odd.into_iter().for_each(|path| found(path, unread()));
     let mut left = paths.iter();
     let copy = std::env::current_exe().and_then(|program| {
         Command::new(program)
@@ -233,12 +237,13 @@ impl Files {
 
     /// What is known so far. The first question has it read, for a later one.
     pub fn about(&self, path: &Path) -> Option<About> {
-        if hands_off(path) {
-            return Some(About { name: None, signature: Signature::Unknown, tool: false, says: None, print: None });
-        }
         let mut known = locked(&self.known);
+        // Only what passed the check below gets in there.
         if let Some(entry) = known.get(path) {
             return entry.about.clone();
+        }
+        if hands_off(path) || open_as(path).is_none() {
+            return Some(unread());
         }
         known.insert(path.into(), Entry::default());
         let _ = self.ask.send(Ask::Read(path.into()));
@@ -256,7 +261,7 @@ impl Files {
 }
 
 fn read(path: &Path) -> About {
-    let small = path.metadata().is_ok_and(|about| about.len() <= LARGEST);
+    let small = open_as(path).is_some_and(|path| path.metadata().is_ok_and(|about| about.len() <= LARGEST));
     let signature = if small { signature::check(path) } else { Signature::Unknown };
     let print = matches!(signature, Signature::None | Signature::Bad).then(|| fingerprint(path)).flatten();
     let [name, original, maker] = match signature {
@@ -280,7 +285,7 @@ fn claim(texts: impl IntoIterator<Item = impl AsRef<str>>) -> Option<String> {
 /// Its description, its original file name and its company, only from the file itself. Windows
 /// would otherwise add a language file from beside it, which anyone can put there.
 fn texts(path: &Path) -> Option<[Option<String>; 3]> {
-    let file = HSTRING::from(path.as_os_str());
+    let file = HSTRING::from(open_as(path)?.as_os_str());
     // SAFETY: the buffer is as long as Windows asked for, and the answers point into it.
     unsafe {
         let size = GetFileVersionInfoSizeExW(FILE_VER_GET_NEUTRAL, &file, &mut 0);
@@ -352,6 +357,21 @@ mod tests {
         });
         assert_eq!(seen, 2);
     }
+    /// A line break would shift every answer after it to another file.
+    #[test]
+    fn a_path_that_looks_like_another_is_never_asked_for() {
+        let mut seen = Vec::new();
+        have_read(&["C:\\a\nb.exe".into(), "C:\\b.exe".into()], |path, about| seen.push((path.to_path_buf(), about)));
+        assert_eq!(seen, [("C:\\a\nb.exe".into(), unread()), ("C:\\b.exe".into(), unread())]);
+        let explorer = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+        for odd in [format!("{}.", explorer.display()), format!("{} ", explorer.display()), explorer.display().to_string().replace("\\explorer", ".\\explorer")] {
+            assert!(Path::new(&odd).is_file(), "Windows itself takes it for the other one");
+            let files = Files::new();
+            assert_eq!((files.about(Path::new(&odd)), read(Path::new(&odd))), (Some(unread()), unread()), "{odd}");
+            assert!(files.known.lock().unwrap().is_empty());
+        }
+    }
+
     #[test]
     fn game_files_are_never_read() {
         for path in [

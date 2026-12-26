@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use alefwall_core::inbound::Wall;
+use alefwall_core::inbound::{Place, Rule, Wall};
 use windows::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FILETIME},
@@ -86,9 +86,10 @@ impl Key {
         all
     }
 
-    /// All its texts by name. An error if one can't be read, because a rule would be missing.
-    fn texts(&self) -> windows::core::Result<Vec<(String, String)>> {
-        let mut all = Vec::new();
+    /// All its texts by name, and whether there is anything else among them. An error if one can't
+    /// be read, because a rule would be missing.
+    fn texts(&self) -> windows::core::Result<(Vec<(String, String)>, bool)> {
+        let (mut all, mut other) = (Vec::new(), false);
         let (mut name, mut text) = (vec![0u16; 16_384], vec![0u16; 32_768]);
         for at in 0.. {
             let (mut length, mut size, mut kind) = (name.len() as u32, (text.len() * 2) as u32, 0);
@@ -101,9 +102,11 @@ impl Key {
             if REG_VALUE_TYPE(kind) == REG_SZ {
                 let text = String::from_utf16_lossy(&text[..size as usize / 2]);
                 all.push((String::from_utf16_lossy(&name[..length as usize]), text.trim_end_matches('\0').into()));
+            } else {
+                other = true;
             }
         }
-        Ok(all)
+        Ok((all, other))
     }
 }
 
@@ -153,11 +156,18 @@ fn write() -> Option<String> {
     let mut known = HashMap::new();
     for (place, path) in lists() {
         let Some(key) = Key::open(&path).ok()? else { continue };
-        for (id, text) in key.texts().ok()? {
-            // Most are off or for going out.
-            if text.contains("|Active=TRUE|") && text.contains("|Dir=In|") {
-                out += &format!("rule\t{place}\t{}\t{}\n", line(&id), line(&plain(&text, &mut known)));
+        let (texts, other) = key.texts().ok()?;
+        let mut unread = other;
+        for (id, text) in texts {
+            match Rule::read(&id, Place::Here, &text) {
+                Ok(Some(_)) => out += &format!("rule\t{place}\t{}\t{}\n", line(&id), line(&plain(&text, &mut known))),
+                // Most are off or for going out.
+                Ok(None) => {}
+                Err(_) => unread = true,
             }
+        }
+        if unread {
+            out += "unread\n";
         }
     }
     Some(out + "end\n")
@@ -178,11 +188,12 @@ fn plain(text: &str, known: &mut HashMap<String, String>) -> String {
     parts.join("|")
 }
 
-/// "%SystemRoot%\x" with the real folder.
+/// "%SystemRoot%\x" with the real folder. Others can be different ones for Windows Firewall.
 fn folders(path: &str) -> String {
+    const SAME: [&str; 7] = ["SystemRoot", "windir", "SystemDrive", "ProgramFiles", "ProgramFiles(x86)", "CommonProgramFiles", "ProgramData"];
     let mut parts = path.splitn(3, '%');
     match (parts.next(), parts.next(), parts.next()) {
-        (Some(""), Some(name), Some(rest)) => std::env::var(name).map_or_else(|_| path.into(), |folder| folder + rest),
+        (Some(""), Some(name), Some(rest)) if SAME.iter().any(|same| same.eq_ignore_ascii_case(name)) => std::env::var(name).map_or_else(|_| path.into(), |folder| folder + rest),
         _ => path.into(),
     }
 }
@@ -337,7 +348,7 @@ mod tests {
     fn the_rules_of_this_pc_can_be_read_without_rights() {
         let text = write().expect("rules");
         let wall = Wall::from_lines(text.lines()).expect("whole");
-        assert!(wall.rules.len() > 20 && !wall.networks.is_empty());
+        assert!(wall.rules.len() > 20 && !wall.networks.is_empty() && !wall.unread);
         assert!(wall.rules.iter().all(|rule| rule.program.as_ref().is_none_or(|program| !program.contains('%'))));
         assert!(wall.rules.iter().filter(|rule| rule.name.starts_with('@')).count() == 0);
         assert_eq!(stamp(), stamp());
@@ -347,7 +358,7 @@ mod tests {
     fn folders_and_names_are_written_out() {
         let root = std::env::var("SystemRoot").unwrap();
         assert_eq!(folders("%SystemRoot%\\a.exe"), format!("{root}\\a.exe"));
-        for same in ["C:\\100%\\a.exe", "%nobody%\\a.exe", "System", "%"] {
+        for same in ["C:\\100%\\a.exe", "%nobody%\\a.exe", "%LOCALAPPDATA%\\a.exe", "System", "%"] {
             assert_eq!(folders(same), same);
         }
         let text = plain("v2.33|Name=a|Desc=long|App=System|\u{7}", &mut HashMap::new());

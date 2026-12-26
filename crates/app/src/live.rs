@@ -29,6 +29,7 @@ use alefwall_core::{
     companies::{self, Company},
     counting::Amount,
     diary::{Day, Diary, OTHERS, is_cut},
+    exact::{is_odd, text},
     explain::{Facts, explain},
     groups::{self, Group},
     misused,
@@ -103,6 +104,8 @@ const MOST_APPS: usize = 600;
 /// One app as the list knows it. It keeps its place for as long as the window is open.
 struct Known {
     key: String,
+    /// What its row was called up to 0.9.3.
+    earlier: String,
     path: String,
     online_at: Option<f64>,
     /// Bytes received and sent each second, and the looks they come from: how many seconds
@@ -167,17 +170,17 @@ impl Book {
     /// Puts the versions of an app together: the same folder but for the number, and a valid
     /// signature from the same publisher. The newest one leads.
     fn join_versions(&mut self, world: &World, look: &Look, kept: &Kept) {
-        let running: HashSet<_> = look.paths.values().map(|path| path.to_string_lossy()).collect();
+        let running: HashSet<_> = look.paths.values().map(|path| text(path)).collect();
         let mut same: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
         for (at, known) in self.known.iter().enumerate() {
-            let Some(folder) = programs::versions(&known.path) else { continue };
+            let Some(folder) = programs::versions(&known.path).filter(|_| !is_odd(&known.path)) else { continue };
             let maker = match &world.apps[at].signature {
                 Signature::Valid(maker) => {
                     self.makers.note(&known.key, Some(maker));
                     Some(maker.clone())
                 }
                 // What runs has to prove it itself. The file of an old version is gone.
-                Signature::Unknown if running.contains(known.path.as_str()) => None,
+                Signature::Unknown if running.contains(&known.path) => None,
                 Signature::Unknown => self.makers.of(&known.key).map(String::from),
                 Signature::None | Signature::Bad => {
                     self.makers.note(&known.key, None);
@@ -211,7 +214,7 @@ impl Book {
             return Some(at);
         }
         (self.known.len() < MOST_APPS).then(|| {
-            self.known.push(Known { key, path: path.into(), online_at: None, rate: (0.0, 0.0), moved: Vec::new(), steady: 0.0, active_at: None });
+            self.known.push(Known { key, earlier: programs::earlier(path), path: path.into(), online_at: None, rate: (0.0, 0.0), moved: Vec::new(), steady: 0.0, active_at: None });
             self.known.len() - 1
         })
     }
@@ -264,9 +267,8 @@ impl Book {
         let main = |at: usize| self.known[self.parts.get(&at).filter(|_| self.versions.contains(&at)).copied().unwrap_or(at)].key.clone();
         let mut renamed = Vec::new();
         for (at, known) in self.known.iter().enumerate().filter(|(_, known)| known.path.contains('.')) {
-            let earlier = programs::earlier(&known.path);
-            if earlier != known.key {
-                renamed.push((earlier, main(at)));
+            if known.earlier != known.key {
+                renamed.push((known.earlier.clone(), main(at)));
             }
             if self.versions.contains(&at) {
                 renamed.push((known.key.clone(), main(at)));
@@ -279,7 +281,7 @@ impl Book {
     fn write(&mut self, look: &Look, kept: &mut Kept, about: impl Fn(&Path) -> Option<About>) -> World {
         let place = |book: &mut Self, pid: u32| {
             let path = look.paths.get(&pid);
-            let text = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let text = path.map(|path| text(path)).unwrap_or_default();
             let at = book.place(key(path, pid), &text)?;
             Some(book.parts.get(&at).copied().unwrap_or(at))
         };
@@ -423,7 +425,8 @@ fn describe(
 ) -> App {
     let path = known.path.as_str();
     let file = file_name(path);
-    let untouched = !path.is_empty() && hands_off(Path::new(path));
+    let odd = is_odd(path);
+    let untouched = !path.is_empty() && !odd && hands_off(Path::new(path));
     let about = (!path.is_empty()).then(|| about(Path::new(path)));
     let checking = matches!(about, Some(None));
     let about = about.flatten();
@@ -466,6 +469,7 @@ fn describe(
         lost: known.key == LOST,
         many: known.key == OTHERS,
         left_alone: untouched,
+        odd,
         tool: tool.is_some(),
         vpn: vpn_itself.then_some(look.status.vpn.carries()),
         ports: &ports,
@@ -546,7 +550,7 @@ fn describe(
         rate,
         icon: match known.key.as_str() {
             WINDOWS_ITSELF | SERVICES => "Windows Update".into(),
-            _ if untouched => String::new(),
+            _ if untouched || odd => String::new(),
             _ => path.into(),
         },
         name,
@@ -582,6 +586,7 @@ fn describe(
         tool,
         reaches_out: !far.is_empty(),
         signature,
+        odd,
         skips_vpn: skips,
         route,
         vpn: Some(vpn.into()),
@@ -790,7 +795,7 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
         before.clone_from(&look.paths);
         // The service sees more, so its word counts.
         if !matches!(&talk, Some(talk) if talk.is_on()) {
-            let known: Vec<_> = look.paths.iter().filter(|(_, path)| files.about(path).is_some_and(|about| is_mullvad(&path.to_string_lossy(), &about.signature))).map(|(pid, _)| *pid).collect();
+            let known: Vec<_> = look.paths.iter().filter(|(_, path)| files.about(path).is_some_and(|about| is_mullvad(&text(path), &about.signature))).map(|(pid, _)| *pid).collect();
             look.carriers = search.look(&found, look.links.iter().map(|link| (link.pid, link.local, link.remote)), &known, |pid| paths.of(pid));
             look.leave_out_the_vpn();
         }
@@ -996,6 +1001,31 @@ mod tests {
     }
 
     #[test]
+    fn a_path_that_looks_like_another_proves_nothing() {
+        let paths = ["C:\\Talk\\app-1.0.1\\Talk.exe", "C:\\Talk\\app-1.0.2.\\Talk.exe", "C:\\Riot Games.\\Talk.exe"];
+        let look = Look {
+            links: (1..=3).map(|pid| Link { pid, local: [192, 168, 1, 5].into(), local_port: pid as u16, remote: [8, 8, 8, 8].into(), port: 443 }).collect(),
+            paths: (1..).zip(paths.map(PathBuf::from)).collect(),
+            minute: 155_592 * 1440,
+            ..Look::default()
+        };
+        let (mut book, mut kept) = (Book::default(), Kept::nowhere());
+        // Even if somebody read the wrong file for it, as the real reader never does.
+        let about = |path: &Path| Some(if is_odd(&text(path)) { About { name: None, signature: Signature::Unknown, tool: false, says: None, print: None } } else { About { name: Some("Talk".into()), signature: Signature::Valid("Maker".into()), tool: false, says: None, print: None } });
+        book.write(&look, &mut kept, about);
+        let world = book.write(&look, &mut kept, about);
+        assert_eq!(world.order.len(), 3, "never one app with others");
+        let odd: Vec<_> = world.apps.iter().filter(|app| app.odd).collect();
+        assert_eq!(odd.len(), 2);
+        for app in odd {
+            assert!(!app.verified(false) && app.icon.is_empty() && app.group == Group::Unsure && app.signature_text() == "Not checked", "{}", app.key);
+            assert!(app.explained.why.contains("look like another one"), "{}", app.explained.why);
+        }
+        assert_eq!(world.notes.iter().filter(|note| note.what == crate::book::What::Odd).count(), 2);
+        assert_eq!(lines::who("k".into(), Some(Path::new(paths[1])), None, Vec::new(), &about).doubt, alefwall_core::exact::ODD);
+    }
+
+    #[test]
     fn a_new_install_begins_quietly() {
         let world = first_look();
         let live = world.live.as_ref().unwrap();
@@ -1107,7 +1137,7 @@ mod tests {
         assert_eq!(rows, [9_000]);
         // What was chosen for the old version, or for both up to 0.9.3, is for the new one now.
         let new = "c:\\users\\x\\appdata\\local\\talk\\app-1.0.2\\talk.exe";
-        for old in ["c:\\users\\x\\appdata\\local\\talk\\app-1.0.1\\talk.exe", "c:\\users\\x\\appdata\\local\\talk\\*\\talk.exe"] {
+        for old in ["c:\\users\\x\\appdata\\local\\talk\\app-1.0.1\\talk.exe", "c:\\\\\\users\\x\\appdata\\local\\talk\\*\\talk.exe"] {
             let mut state = crate::book::State { hidden: [old.to_string()].into(), moved: [(old.to_string(), Group::Chat)].into(), ..Default::default() };
             assert!(state.carry(&renamed) && !state.carry(&renamed), "{old}");
             assert_eq!((state.hidden, state.moved), ([new.to_string()].into(), [(new.to_string(), Group::Chat)].into()));

@@ -1,7 +1,7 @@
 //! One or two plain sentences on what an app's traffic probably is, and why. Simple rules
 //! on this PC only. A guess always says "probably", and nothing is ever called safe.
 
-use crate::{groups::Group, ports, verified::Signature};
+use crate::{exact::ODD, groups::Group, ports, verified::Signature};
 
 /// What is known. Amounts are bytes each second, and None until they are counted.
 #[derive(Clone, Debug)]
@@ -16,6 +16,8 @@ pub struct Facts<'a> {
     pub many: bool,
     /// A game's file, which is never opened, so its maker is not checked.
     pub left_alone: bool,
+    /// Its path is made to look like another one, so its file is never read.
+    pub odd: bool,
     /// One of the tools in `misused.rs`, or named like one.
     pub tool: bool,
     /// This is the VPN itself, and whether it is connected.
@@ -93,6 +95,7 @@ fn guess(facts: &Facts) -> Explanation {
     }
     if !matches!(facts.signature, Signature::Valid(_)) && facts.group == Group::Unsure {
         let why = match facts.signature {
+            _ if facts.odd => ODD,
             Signature::Bad => "Its signature isn't valid, so the file may have been changed.",
             Signature::None => "Its file isn't signed, so there is no proof of who made it.",
             _ => "Its file couldn't be checked.",
@@ -175,7 +178,7 @@ mod tests {
 
     fn facts(group: Group, ports: &'static [u16]) -> Facts<'static> {
         static SIGNED: std::sync::LazyLock<Signature> = std::sync::LazyLock::new(|| Signature::Valid("X".into()));
-        Facts { group, signature: &SIGNED, services: false, lost: false, many: false, left_alone: false, tool: false, vpn: None, ports, nearby: &[], minutes: 5, down: None, up: None }
+        Facts { group, signature: &SIGNED, services: false, lost: false, many: false, left_alone: false, odd: false, tool: false, vpn: None, ports, nearby: &[], minutes: 5, down: None, up: None }
     }
 
     #[test]

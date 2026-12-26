@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use alefwall_core::PIPE_NAME;
+use alefwall_core::{PIPE_NAME, exact::open_as};
 use alefwall_watch::net;
 use windows::{
     Win32::{
@@ -83,10 +83,15 @@ fn listed(list: &str, file: &str) -> Option<String> {
     found.next().filter(|_| found.next().is_none())
 }
 
-/// SHA-256, in small letters.
+/// SHA-256 of the whole file, in small letters. None if it is too large to be read as a whole,
+/// because what lies behind could change unnoticed.
 pub fn fingerprint(path: &Path) -> Option<String> {
-    let file = File::options().read(true).share_mode(FILE_SHARE_READ.0).open(path).ok()?;
-    let mut file = file.take(LARGEST);
+    fingerprint_up_to(path, LARGEST)
+}
+
+fn fingerprint_up_to(path: &Path, largest: u64) -> Option<String> {
+    let file = File::options().read(true).share_mode(FILE_SHARE_READ.0).open(open_as(path)?).ok()?;
+    let mut file = file.take(largest + 1);
     let mut hash = BCRYPT_HASH_HANDLE::default();
     let mut print = [0; 32];
     // SAFETY: the hash is made here, and given back below in every case.
@@ -95,6 +100,7 @@ pub fn fingerprint(path: &Path) -> Option<String> {
         let mut buffer = vec![0; 64 * 1024];
         let mut add = || loop {
             match file.read(&mut buffer).ok()? {
+                0 if file.limit() == 0 => return None,
                 0 => return BCryptFinishHash(hash, &mut print, 0).ok().ok(),
                 count => BCryptHashData(hash, &buffer[..count], 0).ok().ok()?,
             }
@@ -204,6 +210,8 @@ mod tests {
         let file = std::env::temp_dir().join(format!("alefwall-print-{}", std::process::id()));
         std::fs::write(&file, "abc").unwrap();
         assert_eq!(fingerprint(&file).as_deref(), Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        assert_eq!(fingerprint_up_to(&file, 3), fingerprint(&file));
+        assert_eq!(fingerprint_up_to(&file, 2), None, "never of a part only");
         assert!(!only_administrators_change(&file), "a person's own file");
         std::fs::remove_file(&file).unwrap();
         assert_eq!(fingerprint(&file), None);

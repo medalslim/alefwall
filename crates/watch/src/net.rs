@@ -3,8 +3,9 @@
 
 use std::{
     collections::HashMap,
-    ffi::c_void,
+    ffi::{OsString, c_void},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    os::windows::ffi::OsStringExt,
     path::PathBuf,
 };
 
@@ -215,7 +216,7 @@ pub fn program(pid: u32) -> Option<PathBuf> {
 /// Finds the program file behind a process number. Windows tells from its own list, so
 /// the process itself is never opened. That matters for games and their anti-cheat.
 pub struct Paths {
-    drives: Vec<(String, String)>,
+    drives: Vec<(Vec<u16>, String)>,
 }
 
 impl Paths {
@@ -226,7 +227,7 @@ impl Paths {
             // SAFETY: the buffer is as long as stated.
             let length = unsafe { QueryDosDeviceW(&HSTRING::from(&drive), Some(&mut name)) };
             let end = name.iter().position(|&c| c == 0)?;
-            (length > 0).then(|| (String::from_utf16_lossy(&name[..end]) + "\\", drive + "\\"))
+            (length > 0).then(|| ([&name[..end], &[u16::from(b'\\')]].concat(), drive + "\\"))
         };
         Self { drives: ('A'..='Z').filter_map(device).collect() }
     }
@@ -253,13 +254,17 @@ impl Paths {
             NtQuerySystemInformation(PROCESS_ID_INFORMATION, (&raw mut ask).cast(), size, std::ptr::null_mut())
         };
         let name = text.get(..usize::from(ask.name.Length) / 2)?;
-        (answer.is_ok() && !name.is_empty()).then(|| self.usual(&String::from_utf16_lossy(name)))
+        (answer.is_ok() && !name.is_empty()).then(|| self.usual(name))
     }
 
     /// `\Device\HarddiskVolume3\x.exe` as `C:\x.exe`.
-    fn usual(&self, name: &str) -> PathBuf {
-        let drive = self.drives.iter().find_map(|(device, drive)| Some((name.strip_prefix(device)?, drive)));
-        drive.map_or_else(|| name.into(), |(rest, drive)| PathBuf::from(format!("{drive}{rest}")))
+    fn usual(&self, name: &[u16]) -> PathBuf {
+        let drive = self.drives.iter().find_map(|(device, drive)| Some((name.strip_prefix(&device[..])?, drive)));
+        // Never put right, because a letter that is broken makes it another file.
+        let (start, rest) = drive.map_or(("", name), |(rest, drive)| (drive.as_str(), rest));
+        let mut path = OsString::from(start);
+        path.push(OsString::from_wide(rest));
+        path.into()
     }
 }
 
@@ -335,6 +340,39 @@ impl News {
 mod tests {
     use super::*;
     use std::net::{TcpListener, UdpSocket};
+
+    /// A copy of this test program does nothing for a while, so that it can be looked at.
+    #[test]
+    #[ignore = "started by the next one"]
+    fn waits() {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+    }
+
+    /// Windows itself opens another file for these two paths, but it says rightly what runs.
+    #[test]
+    fn a_running_program_keeps_its_exact_path() {
+        use alefwall_core::exact::{is_odd, open_as, text};
+        let folder = std::env::temp_dir().join(format!("alefwall-runs-{}", std::process::id()));
+        let just = |name: &str| PathBuf::from(format!("\\\\?\\{}{name}", folder.display()));
+        std::fs::create_dir_all(just("\\app.")).unwrap();
+        for name in ["\\test.exe", "\\test.exe.", "\\app.\\test.exe"] {
+            std::fs::copy(std::env::current_exe().unwrap(), just(name)).unwrap();
+            let mut runs = std::process::Command::new(just(name)).args(["--exact", "net::tests::waits", "--ignored"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+            let path = program(runs.id());
+            runs.kill().unwrap();
+            runs.wait().unwrap();
+            let path = path.unwrap();
+            assert!(text(&path).to_lowercase().ends_with(name), "{path:?}");
+            assert_eq!((is_odd(&text(&path)), open_as(&path).is_none()), (name != "\\test.exe", name != "\\test.exe"));
+        }
+        for name in ["\\test.exe", "\\test.exe.", "\\app.\\test.exe"] {
+            // It takes a moment until Windows lets go of a program that has ended.
+            let gone = || (0..50).any(|_| std::fs::remove_file(just(name)).is_ok() || { std::thread::sleep(std::time::Duration::from_millis(50)); false });
+            assert!(gone(), "{name}");
+        }
+        std::fs::remove_dir(just("\\app.")).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+    }
 
     #[test]
     fn reads_addresses_and_ports_the_right_way_round() {

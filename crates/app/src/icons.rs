@@ -7,7 +7,6 @@
 use std::{
     collections::VecDeque,
     env,
-    ffi::OsStr,
     fs,
     io::{Read, Write},
     os::windows::{ffi::OsStrExt, process::CommandExt},
@@ -19,6 +18,7 @@ use std::{
 };
 
 use crate::safety::contained;
+use alefwall_core::exact::open_as;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use windows::Win32::{
     Graphics::Gdi::{
@@ -153,10 +153,10 @@ fn read_answer(mut from: impl Read, size: u32) -> Option<Option<Pixels>> {
 }
 
 /// The program file of an app. A real one is known by its path, a sample by its name. Files
-/// of games are left alone, and a line break would make two lines of one.
+/// of games are left alone, and so are paths that could lead to another file.
 fn path_of(app: &str) -> Option<PathBuf> {
     let path = if app.contains('\\') { PathBuf::from(app) } else { usual_path(app)? };
-    (!crate::live::hands_off(&path) && !app.contains(['\n', '\r'])).then_some(path)
+    (!crate::live::hands_off(&path) && open_as(&path).is_some()).then_some(path)
 }
 
 fn folder(variable: &str) -> Option<PathBuf> {
@@ -165,7 +165,7 @@ fn folder(variable: &str) -> Option<PathBuf> {
 
 /// The usual install place of the few programs shown as samples.
 fn usual_path(app: &str) -> Option<PathBuf> {
-    let candidates = match app {
+    let candidates: Vec<PathBuf> = match app {
         "Steam" => vec![folder("ProgramFiles(x86)")?.join("Steam/steam.exe")],
         "Chrome" => vec![folder("ProgramFiles")?.join("Google/Chrome/Application/chrome.exe")],
         "Mullvad VPN" => vec![folder("ProgramFiles")?.join("Mullvad VPN/Mullvad VPN.exe")],
@@ -179,7 +179,7 @@ fn usual_path(app: &str) -> Option<PathBuf> {
         }
         _ => vec![],
     };
-    candidates.into_iter().find(|path| path.is_file())
+    candidates.into_iter().map(|path| path.iter().collect()).find(|path: &PathBuf| path.is_file())
 }
 
 /// Discord keeps each version in its own `app-…` folder.
@@ -199,7 +199,7 @@ fn load(path: &Path, size: u32) -> Option<Pixels> {
         return None;
     }
     let mut name = [0u16; 260];
-    let wide: Vec<u16> = OsStr::new(path).encode_wide().collect();
+    let wide: Vec<u16> = open_as(path)?.as_os_str().encode_wide().collect();
     // One place stays 0, which ends the text.
     name.get_mut(..wide.len())
         .filter(|_| wide.len() < 260)?

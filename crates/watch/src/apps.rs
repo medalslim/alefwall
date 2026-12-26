@@ -8,6 +8,7 @@ use std::{
 
 use alefwall_core::{
     diary::short,
+    exact::{is_odd, text},
     programs,
     signature::{self, Stamp},
     verified::Signature,
@@ -31,7 +32,7 @@ pub fn key(path: Option<&PathBuf>, pid: u32) -> String {
         _ if pid == 4 => WINDOWS_ITSELF.into(),
         None => LOST.into(),
         Some(path) if is_service_host(path) => SERVICES.into(),
-        Some(path) => short(&programs::key(&path.to_string_lossy())).into_owned(),
+        Some(path) => short(&programs::key(&text(path))).into_owned(),
     }
 }
 
@@ -47,12 +48,12 @@ fn system() -> &'static str {
 }
 
 fn is_service_host(path: &Path) -> bool {
-    programs::small(&path.to_string_lossy()).strip_prefix(system()) == Some("\\svchost.exe") && !system().is_empty()
+    programs::small(&text(path)).strip_prefix(system()) == Some("\\svchost.exe") && !system().is_empty()
 }
 
 /// Games and their anti-cheat. Their files are left alone, not even read.
 pub fn hands_off(path: &Path) -> bool {
-    let path = path.to_string_lossy().to_lowercase();
+    let path = text(path).to_lowercase();
     ["riot games", "riot vanguard", "steamapps\\common", "epic games\\", "xboxgames", "easyanticheat", "battleye", "faceit", "ea games", "gog galaxy\\games", "battle.net\\games"]
         .iter()
         .any(|part| path.contains(&format!("\\{part}")))
@@ -77,7 +78,7 @@ pub fn program_files() -> Option<&'static Path> {
 fn in_mullvads_folder(path: &str) -> bool {
     let Some(folder) = program_files() else { return false };
     let folder = programs::small(&format!("{}\\mullvad vpn\\", folder.to_string_lossy()));
-    programs::small(path).strip_prefix(&folder).is_some_and(|rest| !rest.contains(".."))
+    programs::small(path).strip_prefix(&folder).is_some_and(|rest| !rest.contains("..") && !is_odd(path))
 }
 
 /// Mullvad's own program, in the place where it is installed. Its folder alone proves nothing.
@@ -92,7 +93,7 @@ pub struct Own(HashMap<PathBuf, (Stamp, bool)>);
 
 impl Own {
     pub fn is(&mut self, path: &Path) -> bool {
-        let text = path.to_string_lossy();
+        let text = text(path);
         if !in_mullvads_folder(&text) {
             return false;
         }

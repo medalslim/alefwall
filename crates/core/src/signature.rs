@@ -27,7 +27,7 @@ use windows::{
     core::{HRESULT, PCWSTR, w},
 };
 
-use crate::verified::Signature;
+use crate::{exact::open_as, verified::Signature};
 
 /// Which file this is, and which state of it. An answer about a file counts only for as long
 /// as this stays the same, because another file can take its place under the same name.
@@ -43,7 +43,7 @@ pub struct Stamp {
 impl Stamp {
     /// Reads nothing from inside the file. None if it isn't there.
     pub fn of(path: &Path) -> Option<Self> {
-        let file = File::options().access_mode(FILE_READ_ATTRIBUTES.0).open(path).ok()?;
+        let file = File::options().access_mode(FILE_READ_ATTRIBUTES.0).open(open_as(path)?).ok()?;
         let handle = HANDLE(file.as_raw_handle());
         let (mut about, mut times) = (BY_HANDLE_FILE_INFORMATION::default(), FILE_BASIC_INFO::default());
         // SAFETY: both buffers are of the kind and size that Windows is told.
@@ -65,7 +65,7 @@ impl Stamp {
 
 /// Reads the whole file, so call it away from the window's own thread.
 pub fn check(path: &Path) -> Signature {
-    let Ok(file) = File::open(path) else {
+    let Some((path, file)) = open_as(path).and_then(|path| File::open(&path).ok().map(|file| (path, file))) else {
         return Signature::Unknown;
     };
     let name = wide(path.as_os_str());
@@ -231,8 +231,8 @@ mod tests {
     fn windows_files_are_valid() {
         for name in [
             "explorer.exe",
-            "System32/svchost.exe",
-            "System32/notepad.exe",
+            "System32\\svchost.exe",
+            "System32\\notepad.exe",
         ] {
             let Signature::Valid(publisher) = check(&windows_file(name)) else {
                 panic!("{name}")
@@ -277,6 +277,6 @@ mod tests {
         assert!(!matches!(changed, Signature::Valid(_)), "{changed:?}");
 
         assert_eq!(check(&env::current_exe().unwrap()), Signature::None);
-        assert_eq!(check(Path::new("C:/no/such/file.exe")), Signature::Unknown);
+        assert_eq!(check(Path::new("C:\\no\\such\\file.exe")), Signature::Unknown);
     }
 }

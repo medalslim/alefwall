@@ -402,7 +402,7 @@ impl Page {
                     can: can(note),
                     days: match &note.what {
                         What::Uploads(days) => ModelRc::new(VecModel::from(days.clone())),
-                        What::New => ModelRc::default(),
+                        What::New | What::Odd => ModelRc::default(),
                     },
                 };
                 window.set_worries(ModelRc::new(VecModel::from(mine.iter().map(worry).collect::<Vec<_>>())));

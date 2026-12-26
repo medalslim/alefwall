@@ -1,10 +1,10 @@
 //! What is worth a look on the Apps page: a program without a valid signature that is new
-//! and sent more than a little, and an app that sent far more than it usually does. All of
+//! and sent more than a little, one whose path looks like another, and an app that sent far more than it usually does. All of
 //! it comes from the history, so it is there again after a restart, for eight days.
 
 use std::{collections::{BTreeMap, BTreeSet, HashSet}, fs, io::Write, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 
-use alefwall_core::{diary::Diary, verified::Signature};
+use alefwall_core::{diary::Diary, exact::ODD, verified::Signature};
 use alefwall_watch::apps::{LOST, SERVICES, WINDOWS_ITSELF};
 use alefwall_core::diary::OTHERS;
 
@@ -109,6 +109,11 @@ pub fn notes(diary: &Diary, apps: &[App], order: &[usize], now: u64, fine: &Fine
         }
         let unproven = matches!(app.signature, Signature::None | Signature::Bad);
         let program = ![WINDOWS_ITSELF, SERVICES, LOST, OTHERS].contains(&&*app.key);
+        if app.odd && let Some(page) = diary.page(&app.key).filter(|page| page.last() >= from) {
+            let words = format!("{ODD} It was last online {}.", when::on(page.last(), now));
+            notes.push(Note { app: at, minute: page.first.max(from), what: What::Odd, title: "Its path looks like another one".into(), words });
+            continue;
+        }
         if !(unproven && program && new.contains(&*app.key)) || fine.has(&app.key, &app.print) {
             continue;
         }
@@ -164,6 +169,17 @@ mod tests {
         assert_eq!(notes(&diary, &changed, &[0], NOW, &fine).len(), 1);
         fine.set("new", &apps[0].print, &BTreeSet::new(), false);
         assert_eq!(of(&diary, NOW, &fine).len(), 1);
+    }
+
+    /// Whatever it sent, and from the first day on.
+    #[test]
+    fn a_path_that_looks_like_another_is_noted() {
+        let mut diary = Diary::default();
+        count(&mut diary, "c:\\windows.\\a.exe", NOW, 1);
+        let odd = App { odd: true, print: String::new(), ..app("c:\\windows.\\a.exe", Signature::Unknown) };
+        let found = |now| notes(&diary, std::slice::from_ref(&odd), &[0], now, &Fine::default());
+        assert_eq!(found(NOW).iter().map(|note| (&note.what, &*note.words)).collect::<Vec<_>>(), [(&What::Odd, &*format!("{ODD} It was last online today."))]);
+        assert_eq!((found(NOW + 7 * DAY).len(), found(NOW + 8 * DAY).len()), (1, 0), "gone after eight days");
     }
 
     #[test]

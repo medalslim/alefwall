@@ -325,9 +325,8 @@ fn draw_glass(window: &MainWindow, traffic: &Shared) {
         let at = |v: f32| (v * s).round() as i32;
         let place = lanes::Place { x: at(x), y: at(y), long: at(x + w) - at(x), list: (at(top), at(bottom)) };
         lanes::place(app as usize, up, place);
-        t.borrow().strip(app as usize, up, place.long, s).map(slint::Image::from_rgba8_premultiplied).unwrap_or_default()
+        t.borrow().picture(app as usize, up, place.long, s).unwrap_or_default()
     });
-    glass.on_period(glass::period);
     let t = traffic.clone();
     glass.on_busy(move |app, _| t.borrow().busy(app as usize));
     let t = traffic.clone();

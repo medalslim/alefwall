@@ -7,6 +7,7 @@ pub mod companies;
 pub mod conflicts;
 pub mod counting;
 pub mod diary;
+pub mod exact;
 pub mod explain;
 pub mod groups;
 pub mod history;

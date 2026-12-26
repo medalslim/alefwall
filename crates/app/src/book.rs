@@ -64,6 +64,8 @@ pub struct App {
     /// The fingerprint of a file without a valid signature.
     pub print: String,
     pub signature: Signature,
+    /// Its path is made to look like another one, so its file is never read.
+    pub odd: bool,
     /// One of Windows' tools that attackers misuse, or named like one.
     pub tool: Option<Tool>,
     /// It has a connection to the internet now.
@@ -104,6 +106,8 @@ pub enum What {
     Uploads(Vec<f32>),
     /// Nobody can say who made it, and it is new.
     New,
+    /// Its path is made to look like another one.
+    Odd,
 }
 
 impl App {

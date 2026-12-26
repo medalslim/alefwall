@@ -8,6 +8,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use alefwall_core::exact::{is_odd, text};
 use alefwall_core::inbound::{self, Answer, Place, Reach, Wall, Why};
 use alefwall_watch::{
     apps::{SERVICES, WINDOWS_ITSELF, key},
@@ -156,7 +157,8 @@ pub(super) fn put_together(doors: &[Door], wall: Option<&Wall>, look: &Look, wor
             None => Answer::default(),
             Some(wall) => {
                 let names = short.entry(door.pid).or_insert_with(|| mine.iter().map(|service| service.name.clone()).collect());
-                let text = path.map(|path| path.to_string_lossy());
+                // Whether a rule means such a path, nobody can tell.
+                let text = path.map(text).filter(|path| !is_odd(path));
                 let program = if key == WINDOWS_ITSELF { Some("System") } else { text.as_deref() };
                 wall.answer(&inbound::Door { program, services: names, hosts: key == SERVICES, udp: door.udp, address: door.address, port: door.port })
             }

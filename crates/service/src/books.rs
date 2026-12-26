@@ -12,6 +12,7 @@ use alefwall_core::{
     companies,
     counting::Amount,
     diary::Diary,
+    exact::text,
 };
 use alefwall_service::home;
 use alefwall_service::wire::{LINK_ROOM, LONGEST_ANSWER, Links, MOST, MOST_BROUGHT, MOST_LINKS, News, Program, Question, Row, Status, room, sendable};
@@ -297,7 +298,7 @@ impl Books {
                 }
                 let program = client.waiting.entry(pid).or_insert_with(|| Program { pid, ..Program::default() });
                 if let Some(path) = seen.paths.get(&pid) {
-                    program.path = path.to_string_lossy().into_owned();
+                    program.path = text(path);
                 }
                 change(program);
             };
@@ -371,7 +372,7 @@ fn links(flows: &Flows, since: (u64, u32), now: u64, counting: bool, missed: boo
     let mut left = LONGEST_ANSWER - 64;
     let mut end = rows.len();
     for (at, row) in rows.iter().enumerate() {
-        let path = row.path.as_ref().map(|path| (std::sync::Arc::as_ptr(path) as *const u16, path.to_string_lossy()));
+        let path = row.path.as_ref().map(|path| (std::sync::Arc::as_ptr(path) as *const u16, text(path)));
         let new = path.as_ref().filter(|(here, text)| !known.contains_key(here) && sendable(text));
         let needs = LINK_ROOM + new.map_or(0, |(_, text)| 4 + text.len());
         if needs > left || at == MOST_LINKS {
@@ -437,7 +438,7 @@ impl Person {
             let path = seen.paths.get(&pid);
             let did = apps.entry(key(path, pid)).or_default();
             if let Some(path) = path {
-                did.path = path.to_string_lossy().into_owned();
+                did.path = text(path);
             }
             change(did);
         };
