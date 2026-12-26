@@ -1,6 +1,9 @@
 //! Which app a program belongs to, and which programs are left alone.
 
-use std::{os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
+use std::{os::windows::ffi::OsStrExt, path::{Path, PathBuf}, sync::OnceLock};
+
+use alefwall_core::diary::short;
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 
 pub const WINDOWS_ITSELF: &str = "windows itself";
 pub const SERVICES: &str = "windows services";
@@ -13,12 +16,23 @@ pub fn key(path: Option<&PathBuf>, pid: u32) -> String {
         _ if pid == 4 => WINDOWS_ITSELF.into(),
         None => LOST.into(),
         Some(path) if is_service_host(path) => SERVICES.into(),
-        Some(path) => same_after_update(path),
+        Some(path) => short(&same_after_update(path)).into_owned(),
     }
 }
 
+/// Windows' own program folder, small letters. Asked once.
+fn system() -> &'static str {
+    static FOLDER: OnceLock<String> = OnceLock::new();
+    FOLDER.get_or_init(|| {
+        let mut path = [0; 300];
+        // SAFETY: Windows writes at most that many letters and says how many.
+        let length = unsafe { GetSystemDirectoryW(Some(&mut path)) } as usize;
+        String::from_utf16_lossy(path.get(..length).unwrap_or_default()).to_lowercase()
+    })
+}
+
 fn is_service_host(path: &Path) -> bool {
-    path.to_string_lossy().to_lowercase().ends_with(":\\windows\\system32\\svchost.exe")
+    path.to_string_lossy().to_lowercase().strip_prefix(system()) == Some("\\svchost.exe") && !system().is_empty()
 }
 
 /// The same app after an update, when its folder is named after its version. Only used to
@@ -48,6 +62,16 @@ pub fn is_mullvad(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_windows_own_service_host_counts_as_windows() {
+        let host = |path: &str| key(Some(&path.into()), 8);
+        let real = format!("{}\\svchost.exe", system());
+        assert_eq!((host(&real), host(&real.to_uppercase())), (SERVICES.into(), SERVICES.into()));
+        for other in ["q:\\windows\\system32\\svchost.exe", "\\\\pc\\c:\\windows\\system32\\svchost.exe", "c:\\x\\svchost.exe"] {
+            assert_ne!(host(other), SERVICES, "{other}");
+        }
+    }
 
     #[test]
     fn updates_keep_their_history() {

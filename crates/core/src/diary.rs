@@ -4,6 +4,7 @@
 
 use crate::years;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Write},
@@ -21,6 +22,10 @@ const SECOND: &str = "alefwall history 2";
 const OLDER: &str = "alefwall history 1";
 /// What can be chosen for how many days totals are kept. The last is the usual one.
 pub const KEEP: [u32; 3] = [8, 92, 366];
+/// Programs that came when there were already too many share this row.
+pub const OTHERS: &str = "*others";
+/// More new programs in a day than this are only counted together.
+pub const MOST_NEW: usize = 200;
 /// Everything is new on the first day, so nothing is called new then.
 const SETTLING: u64 = 24 * 60;
 
@@ -106,6 +111,22 @@ fn hour(minute: u64) -> u32 {
     (minute / 60) as u32
 }
 
+/// A very long path or name, cut in the middle. Two of them stay two, and one that was cut
+/// already stays as it is.
+pub fn short(text: &str) -> Cow<'_, str> {
+    const LONGEST: usize = 400;
+    if text.len() <= LONGEST {
+        return text.into();
+    }
+    let edge = |mut at: usize| {
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    format!("{}…{:016x}…{}", &text[..edge(100)], years::sum(text.as_bytes()), &text[edge(text.len() - 200)..]).into()
+}
+
 impl Diary {
     /// Notes that an app was online in this minute. Returns whether that was new.
     pub fn mark(&mut self, key: &str, path: &str, name: &str, minute: u64) -> bool {
@@ -113,21 +134,80 @@ impl Diary {
             return false;
         }
         self.began = Some(self.began.map_or(minute, |began| began.min(minute)));
-        let page = self.pages.entry(key.into()).or_insert_with(|| Page { first: minute, ..Page::default() });
+        let (mut key, mut path, mut name) = (short(key), short(path), short(name));
+        let new = |page: &&Page| day(page.first) == day(minute);
+        if !self.pages.contains_key(&*key) && self.pages.values().filter(new).count() >= MOST_NEW {
+            (key, path, name) = (OTHERS.into(), "".into(), "Many other programs".into());
+        }
+        let page = self.pages.entry(key.into_owned()).or_insert_with(|| Page { first: minute, ..Page::default() });
         page.last = page.last.max(minute);
         page.first = page.first.min(minute);
-        (page.path != path).then(|| page.path = path.into());
-        (page.name != name).then(|| page.name = name.into());
+        (page.path != path).then(|| page.path = path.into_owned());
+        (page.name != name).then(|| page.name = name.into_owned());
         let bits = page.hours.entry(hour(minute)).or_default();
         let before = *bits;
         *bits |= 1 << (minute % 60);
         *bits != before
     }
 
+    /// The row of an app, or the one that it shares.
+    fn row(&mut self, key: &str) -> Option<&mut Page> {
+        let key = short(key);
+        let key = if self.pages.contains_key(&*key) { &*key } else { OTHERS };
+        self.pages.get_mut(key)
+    }
+
+    /// Puts an app into the row that many share. Its traffic still counts.
+    fn fold(&mut self, key: &str) {
+        let Some(old) = self.pages.remove(key) else { return };
+        self.pages.entry(OTHERS.into()).or_insert_with(|| Page { name: "Many other programs".into(), first: old.first, ..Page::default() });
+        self.pour(old, OTHERS);
+    }
+
+    /// One app is a part of another. Returns whether there was anything of it. Nothing
+    /// happens as long as the other one isn't here.
+    pub fn unite(&mut self, part: &str, main: &str) -> bool {
+        if part == main || !self.pages.contains_key(main) {
+            return false;
+        }
+        let Some(old) = self.pages.remove(part) else { return false };
+        let companies = old.companies.clone();
+        self.pour(old, main);
+        let page = self.pages.get_mut(main).expect("looked at above");
+        for (name, days) in companies {
+            if page.companies.len() < MOST_COMPANIES || page.companies.contains_key(&name) {
+                let known = page.companies.entry(name).or_insert(days);
+                *known = (known.0.min(days.0), known.1.max(days.1));
+            }
+        }
+        true
+    }
+
+    fn pour(&mut self, old: Page, into: &str) {
+        let Some(page) = self.pages.get_mut(into) else { return };
+        (page.first, page.last) = (page.first.min(old.first), page.last.max(old.last));
+        for (hour, bits) in old.hours {
+            *page.hours.entry(hour).or_default() |= bits;
+        }
+        for (day, one) in old.days {
+            page.days.entry(day).or_default().add(one);
+        }
+        if !old.old.is_empty() {
+            let mut all: BTreeMap<_, _> = years::days(&page.old).collect();
+            years::days(&old.old).for_each(|(day, one)| all.entry(day).or_default().add(one));
+            page.old = years::pack(&all);
+        }
+    }
+
+    /// Whether some programs had to share a row in the last week.
+    pub fn crowded(&self, now: u64) -> bool {
+        self.pages.get(OTHERS).is_some_and(|page| day(page.last) + DAYS_COUNTED >= day(now))
+    }
+
     /// Apps that were online for the first time in or after minute `from`, oldest first.
     pub fn new_since(&self, from: u64) -> Vec<(&str, &Page)> {
         let settled = self.began.map_or(u64::MAX, |began| began + SETTLING);
-        let mut new: Vec<_> = self.apps().filter(|(_, page)| page.first >= from.max(settled)).collect();
+        let mut new: Vec<_> = self.apps().filter(|(key, page)| *key != OTHERS && page.first >= from.max(settled)).collect();
         new.sort_by_key(|(_, page)| page.first);
         new
     }
@@ -152,7 +232,7 @@ impl Diary {
 
     /// Adds bytes sent and received by an app that is already here.
     pub fn count(&mut self, key: &str, minute: u64, sent: u64, received: u64) {
-        if let Some(page) = self.pages.get_mut(key) {
+        if let Some(page) = self.row(key) {
             page.days.entry(day(minute)).or_default().add(Day { links: 0, sent, received });
             self.open(minute, true);
         }
@@ -160,7 +240,7 @@ impl Diary {
 
     /// Adds connections: `new` ones, or at the first look of a day all that are open.
     pub fn connect(&mut self, key: &str, minute: u64, open: usize, new: usize) {
-        if let Some(page) = self.pages.get_mut(key) {
+        if let Some(page) = self.row(key) {
             let day = page.days.entry(day(minute)).or_default();
             day.links += if day.links == 0 { open } else { new } as u64;
         }
@@ -190,7 +270,7 @@ impl Diary {
     /// What an app did in each of those stretches.
     pub fn sums(&self, key: &str, now: u64, points: usize, step: u32) -> Vec<Day> {
         let mut sums = vec![Day::default(); points];
-        let Some(page) = self.pages.get(key) else { return sums };
+        let Some(page) = self.pages.get(&*short(key)) else { return sums };
         let old = years::days(&page.old).filter(|(then, _)| !page.days.contains_key(then));
         for (then, one) in old.chain(page.days.iter().map(|(&then, &one)| (then, one))) {
             if let Some(at) = point(day(now), then, points, step) {
@@ -202,7 +282,7 @@ impl Diary {
 
     /// Notes that an app reached a network of this company.
     pub fn reach(&mut self, key: &str, company: &str, minute: u64) {
-        let Some(page) = self.pages.get_mut(key) else { return };
+        let Some(page) = self.row(key) else { return };
         if company.contains(['\t', '\n', '\r']) || (page.companies.len() >= MOST_COMPANIES && !page.companies.contains_key(company)) {
             return;
         }
@@ -214,20 +294,20 @@ impl Diary {
     /// Companies that an app reached for the first time in or after minute `from`. Says
     /// nothing of an app until its usual ones are known.
     pub fn new_companies(&self, key: &str, from: u64) -> Vec<&str> {
-        let Some(page) = self.pages.get(key) else { return Vec::new() };
+        let Some(page) = self.pages.get(&*short(key)) else { return Vec::new() };
         let first = page.companies.values().map(|days| days.0).min().unwrap_or_default();
         let settled = (first + DAYS_TO_KNOW).max(day(from));
         page.companies.iter().filter(|(_, days)| days.0 >= settled).map(|(name, _)| name.as_str()).collect()
     }
 
     pub fn accept(&mut self, key: &str, bytes: u64) {
-        if let Some(page) = self.pages.get_mut(key) {
+        if let Some(page) = self.pages.get_mut(&*short(key)) {
             page.accepted = bytes;
         }
     }
 
     pub fn today(&self, key: &str, now: u64) -> Day {
-        self.pages.get(key).and_then(|page| page.days.get(&day(now))).copied().unwrap_or_default()
+        self.pages.get(&*short(key)).and_then(|page| page.days.get(&day(now))).copied().unwrap_or_default()
     }
 
     /// What it sent on finished days that can be compared with today, the newest last. A day
@@ -235,7 +315,7 @@ impl Diary {
     /// is not held against a whole day. Days before the app was there are left out, and
     /// those on which some traffic was missed.
     pub fn sent(&self, key: &str, now: u64) -> Vec<u64> {
-        let (Some(page), today) = (self.pages.get(key), day(now)) else { return Vec::new() };
+        let (Some(page), today) = (self.pages.get(&*short(key)), day(now)) else { return Vec::new() };
         let mut sent: BTreeMap<u32, u64> = years::days(&page.old).chain(page.days.iter().map(|(&day, &one)| (day, one))).map(|(day, one)| (day, one.sent)).collect();
         let counted = |day| self.open.get(&day).map_or(0, |counted| counted.minutes);
         let Some(first) = sent.keys().copied().find(|&day| counted(day) > 0) else { return Vec::new() };
@@ -258,12 +338,12 @@ impl Diary {
 
     /// Minutes online from one hour up to, but not including, another.
     pub fn minutes(&self, key: &str, from: u32, to: u32) -> u32 {
-        let hours = self.pages.get(key).map(|page| page.hours.range(from..to.max(from)));
+        let hours = self.pages.get(&*short(key)).map(|page| page.hours.range(from..to.max(from)));
         hours.into_iter().flatten().map(|(_, bits)| bits.count_ones()).sum()
     }
 
     pub fn online_in(&self, key: &str, minute: u64) -> bool {
-        let bits = self.pages.get(key).and_then(|page| page.hours.get(&hour(minute)));
+        let bits = self.pages.get(&*short(key)).and_then(|page| page.hours.get(&hour(minute)));
         bits.is_some_and(|bits| bits >> (minute % 60) & 1 == 1)
     }
 
@@ -294,25 +374,55 @@ impl Diary {
         }
 
         let mut oldest = hour(now).saturating_sub(HOURS_KEPT - 1);
-        let mut names = self.keep();
-        loop {
-            self.pages.retain(|_, page| {
-                page.hours = page.hours.split_off(&oldest);
-                page.companies.retain(|_, days| days.1 + DAYS_COUNTED >= today && oldest <= hour(now));
-                let stays = day(page.last) + names >= today;
-                changed |= !stays && !page.old.is_empty();
-                stays
-            });
-            if self.pages.is_empty() || self.text().len() <= most {
-                return changed;
+        let keep = self.keep();
+        self.pages.retain(|_, page| {
+            let stays = day(page.last) + keep >= today;
+            changed |= !stays && !page.old.is_empty();
+            stays
+        });
+        self.shorten(oldest, now);
+        let mut size = self.text().len();
+        // First programs that were there on one day only make room, the newest first: there
+        // are never this many of them on a usual PC, and the others are what matters.
+        changed |= self.make_room(&mut size, most, |page| (day(page.first) == day(page.last)).then_some(u64::MAX - page.first));
+        while size > most && oldest <= hour(now) {
+            oldest += 6;
+            self.shorten(oldest, now);
+            size = self.text().len();
+        }
+        // Then those that were not there for the longest time. One row always stays.
+        changed |= self.make_room(&mut size, most, |page| Some(page.last));
+        changed
+    }
+
+    /// Forgets the hours before `oldest`, and companies that were not reached lately.
+    fn shorten(&mut self, oldest: u32, now: u64) {
+        for page in self.pages.values_mut() {
+            page.hours = page.hours.split_off(&oldest);
+            page.companies.retain(|_, days| days.1 + DAYS_COUNTED >= day(now) && oldest <= hour(now));
+        }
+    }
+
+    /// Lets programs share a row until the text is small enough, those with the lowest
+    /// number first. Returns whether packed days were among them.
+    fn make_room(&mut self, size: &mut usize, most: usize, order: impl Fn(&Page) -> Option<u64>) -> bool {
+        if *size <= most {
+            return false;
+        }
+        let mut all: Vec<_> = self.pages.iter().filter(|(key, _)| *key != OTHERS).filter_map(|(key, page)| Some((order(page)?, key.clone()))).collect();
+        all.sort_unstable();
+        let mut packed = false;
+        for group in all.chunks(20) {
+            for (_, key) in group {
+                packed |= !self.pages[key].old.is_empty();
+                self.fold(key);
             }
-            // First hours go, then old names, and in the end everything.
-            match (oldest > hour(now), names) {
-                (false, _) => oldest += 6,
-                (true, 0) => self.pages.clear(),
-                (true, _) => names /= 2,
+            *size = self.text().len();
+            if *size <= most {
+                break;
             }
         }
+        packed
     }
 
     pub fn text(&self) -> String {
@@ -355,12 +465,12 @@ impl Diary {
             if let Some(app) = line.strip_prefix("app\t") {
                 let mut parts = app.split('\t');
                 let (key, path, name) = (parts.next()?, parts.next()?, parts.next()?);
-                let mut new = Page { path: path.into(), name: name.into(), ..Page::default() };
+                let mut new = Page { path: short(path).into(), name: short(name).into(), ..Page::default() };
                 if !older {
                     (new.first, new.last, new.accepted) = (number(parts.next()?)?, number(parts.next()?)?, number(parts.next()?)?);
                 }
                 parts.next().is_none().then_some(())?;
-                page = Some(diary.pages.entry(key.into()).insert_entry(new).into_mut());
+                page = Some(diary.pages.entry(short(key).into()).insert_entry(new).into_mut());
             } else if let Some(to) = line.strip_prefix("to\t") {
                 let mut parts = to.splitn(3, '\t');
                 let mut day = || u32::try_from(number(parts.next()?)?).ok();
@@ -489,7 +599,7 @@ impl Diary {
     }
 
     pub fn page(&self, key: &str) -> Option<&Page> {
-        self.pages.get(key)
+        self.pages.get(&*short(key))
     }
 
     /// Gives packed days, as `packed` wrote them, to their apps. False if they are damaged.
@@ -508,7 +618,8 @@ impl Diary {
         let oldest = other.open.keys().next_back().map_or(0, |last| last.saturating_sub(self.keep() - 1));
         let days = |page: &Page| -> BTreeMap<u32, Day> { years::days(&page.old).chain(page.days.iter().map(|(&day, &one)| (day, one))).collect() };
         other.pages.iter().all(|(key, old)| {
-            let Some(page) = self.pages.get(key) else { return day(old.last) < oldest };
+            let shared = || self.pages.get(OTHERS).is_some_and(|page| page.last >= old.last);
+            let Some(page) = self.pages.get(&*short(key)) else { return day(old.last) < oldest || shared() };
             let here = days(page);
             days(old).iter().filter(|(day, _)| **day >= oldest).all(|(day, one)| here.get(day).is_some_and(|now| now.larger(*one) == *now))
                 && page.last >= old.last
@@ -653,7 +764,74 @@ mod tests {
         let mut diary = Diary::default();
         (0..200).for_each(|app| _ = diary.mark(&format!("app {app}"), "C:\\x.exe", "X", NOW));
         diary.trim(NOW, 100);
-        assert!(diary.text().len() <= 100);
+        assert!(diary.text().len() <= 200 && diary.apps().count() == 1);
+    }
+
+    #[test]
+    fn a_flood_of_programs_can_not_wipe_the_history() {
+        const DAY: u64 = 24 * 60;
+        let mut diary = Diary::default();
+        for app in 0..20 {
+            let key = format!("c:\\real {app}.exe");
+            for day in 0..30 {
+                diary.mark(&key, &key, "Real", NOW + day * DAY);
+                diary.count(&key, NOW + day * DAY, 10, 100);
+            }
+        }
+        let now = NOW + 29 * DAY;
+        diary.trim(now, MOST_BYTES);
+        let real = |diary: &Diary| (0..20).map(|app| diary.sums(&format!("c:\\real {app}.exe"), now, 30, 1)).collect::<Vec<_>>();
+        let before = real(&diary);
+        // Eight days of it, each day more than fit.
+        for day in 0..8 {
+            for app in 0..2_000 {
+                let key = format!("c:\\{}\\{day}-{app}.exe", "x".repeat(900));
+                diary.mark(&key, &key, &"n".repeat(900), now + day * DAY);
+                diary.count(&key, now + day * DAY, 1, 2);
+            }
+            diary.trim(now + day * DAY, MOST_BYTES);
+            assert!(diary.text().len() <= MOST_BYTES);
+        }
+        assert_eq!(real(&diary), before);
+        assert!(diary.page("c:\\real 3.exe").unwrap().hours.len() > 0, "nor the hours of the week");
+        assert!(diary.apps().count() <= 8 * MOST_NEW + 21);
+        // What was put together still counts.
+        let all = diary.apps().map(|(key, _)| key.to_string()).collect::<Vec<_>>();
+        let sum: u64 = all.iter().flat_map(|key| diary.sums(key, now + 7 * DAY, 8, 1)).map(|day| day.sent).sum();
+        assert_eq!(sum, 8 * 2_000 + 20 * 10);
+        assert!(diary.page(OTHERS).is_some());
+        assert!(diary.new_since(0).iter().all(|(key, _)| *key != OTHERS));
+        assert_eq!(Diary::parse(&diary.text()).unwrap().text(), diary.text());
+    }
+
+    #[test]
+    fn a_part_brings_its_history_along() {
+        let mut diary = Diary::default();
+        for (key, bytes) in [("main", 10), ("part", 5)] {
+            diary.mark(key, key, key, NOW);
+            diary.count(key, NOW, bytes, 0);
+            diary.reach(key, key, NOW);
+        }
+        assert!(!diary.unite("part", "missing") && !diary.unite("main", "main"));
+        assert!(diary.unite("part", "main") && !diary.unite("part", "main"));
+        assert_eq!((diary.today("main", NOW).sent, diary.apps().count(), diary.pages["main"].companies.len()), (15, 1, 2));
+    }
+
+    #[test]
+    fn too_many_at_once_make_room_from_the_newest_on() {
+        const DAY: u64 = 24 * 60;
+        let mut diary = Diary::default();
+        for app in 0..100 {
+            // Every second one was there on two days.
+            diary.mark(&format!("app {app:03}"), "C:\\x.exe", "X", NOW + app);
+            diary.mark(&format!("app {:03}", app & !1), "C:\\x.exe", "X", NOW + DAY + app);
+        }
+        diary.trim(NOW + DAY + 100, 6_000);
+        let left: Vec<_> = diary.apps().map(|(key, _)| key.to_string()).collect();
+        assert!(diary.text().len() <= 6_000 && left.contains(&OTHERS.to_string()));
+        assert_eq!(left.iter().filter(|key| *key != OTHERS && key[4..].parse::<u32>().unwrap() % 2 == 0).count(), 50, "{left:?}");
+        diary.trim(NOW + DAY + 100, 100);
+        assert!(diary.page(OTHERS).is_some(), "never everything");
     }
 
     #[test]

@@ -17,9 +17,10 @@ param(
     [switch]$Part
 )
 $ErrorActionPreference = 'Stop'
-# Only Windows' own tools and modules, never ones a person's own settings point to.
+# Only Windows' own tools and modules, never ones a person's own settings point to. No command
+# may come before this, not even Join-Path: PowerShell would look for it in those places.
 $System = [Environment]::GetFolderPath('System')
-$env:PSModulePath = Join-Path $System 'WindowsPowerShell\v1.0\Modules'
+$env:PSModulePath = [IO.Path]::Combine($System, 'WindowsPowerShell\v1.0\Modules')
 $Files = 'alefwall.exe', 'alefwall-counter.exe', 'alefwall-recovery.exe', 'alefwall-service.exe', 'alefwall-tray.exe', 'Reset-Alefwall.cmd', 'sha256.txt'
 $Service = 'alefwall-service.exe'; $Tray = 'alefwall-tray.exe'; $ServiceName = 'Alefwall'
 $Sessions = 'Alefwall data counter', 'Alefwall watcher'
@@ -242,8 +243,9 @@ function Invoke-Part([string]$What, [string]$Path, [string]$Source, [string[]]$E
 # Runs that part in a program of its own. It gets the hash of this script, so it runs exactly
 # what the person started, even if somebody changes the file in the meantime.
 function Get-Order([string]$Script, [string]$What, [string]$Path, [string]$Source, [string[]]$Expected, [bool]$Everything = $false) {
-    $quote = { param($text) "'" + $text.Replace("'", "''") + "'" }
-    $code = '$b=[IO.File]::ReadAllBytes(' + (& $quote $Script) + ');$h=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)).Replace("-","");' +
+    # PowerShell ends a text at curly quotes too, so it says itself how to write them.
+    $quote = { param($text) "'" + [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($text) + "'" }
+    $code = '$env:PSModulePath=[IO.Path]::Combine([Environment]::GetFolderPath("System"),"WindowsPowerShell\v1.0\Modules");$b=[IO.File]::ReadAllBytes(' + (& $quote $Script) + ');$h=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)).Replace("-","");' +
         'if($h -ne "' + (Get-Hash $Script) + '"){exit 5};' +
         '& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($b))) -Part -Action ' + $What + ' -Target ' + (& $quote $Path) + ' -From ' + (& $quote $Source) + ' -Hashes ' + (& $quote ($Expected -join ',')) + $(if ($Everything) { ' -History' })
     '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))

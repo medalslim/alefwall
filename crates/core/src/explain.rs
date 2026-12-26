@@ -12,6 +12,8 @@ pub struct Facts<'a> {
     pub services: bool,
     /// Windows does not say which program it is.
     pub lost: bool,
+    /// The row that many programs share, because there were too many new ones.
+    pub many: bool,
     /// A game's file, which is never opened, so its maker is not checked.
     pub left_alone: bool,
     /// One of the tools in `misused.rs`, or named like one.
@@ -82,6 +84,9 @@ fn guess(facts: &Facts) -> Explanation {
         } else {
             say("Your VPN", "It isn't carrying traffic right now.", String::new())
         };
+    }
+    if facts.many {
+        return say("Too many new ones to list", "Many programs that were here for a short time.", "There were so many new programs in a day that they share this row. Their traffic is counted.".into());
     }
     if facts.lost {
         return say(UNKNOWN, "Purpose unknown.", "Windows doesn't say which program this is.".into());
@@ -170,7 +175,7 @@ mod tests {
 
     fn facts(group: Group, ports: &'static [u16]) -> Facts<'static> {
         static SIGNED: std::sync::LazyLock<Signature> = std::sync::LazyLock::new(|| Signature::Valid("X".into()));
-        Facts { group, signature: &SIGNED, services: false, lost: false, left_alone: false, tool: false, vpn: None, ports, nearby: &[], minutes: 5, down: None, up: None }
+        Facts { group, signature: &SIGNED, services: false, lost: false, many: false, left_alone: false, tool: false, vpn: None, ports, nearby: &[], minutes: 5, down: None, up: None }
     }
 
     #[test]

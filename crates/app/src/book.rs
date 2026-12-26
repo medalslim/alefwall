@@ -145,6 +145,8 @@ pub struct World {
     pub apps: Vec<App>,
     /// The order of the list.
     pub order: Vec<usize>,
+    /// The keys of programs that share the row of another one, and which.
+    pub parts: BTreeMap<String, usize>,
     /// Apps that were online for the first time today, and this week.
     pub new: [Vec<usize>; 2],
     /// Apps that reached a company's network for the first time, and which, likewise.
@@ -221,6 +223,11 @@ pub enum Filter {
 }
 
 impl World {
+    /// The row of a program, also if it is only a part of another one.
+    pub fn app(&self, key: &str) -> Option<usize> {
+        self.parts.get(key).copied().or_else(|| self.apps.iter().position(|app| app.key == key))
+    }
+
     /// Which apps to show, by position. A search ignores "Hide verified", so it always
     /// finds what was asked for.
     pub fn shown(&self, query: &str, filter: Filter, hide_verified: bool, state: &State, range: usize) -> Vec<usize> {

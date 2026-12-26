@@ -114,7 +114,7 @@ pub(super) fn put_together(doors: &[Door], look: &Look, world: &World, services:
     }
     let mut whos: HashMap<String, Who> = HashMap::new();
     for (key, path) in paths {
-        let name = world.apps.iter().find(|app| app.key == key).map(|app| app.name.as_str());
+        let name = world.app(&key).map(|at| world.apps[at].name.as_str());
         whos.insert(key.clone(), who(key, path, name, Vec::new(), &about));
     }
     let [network, here] = sides;

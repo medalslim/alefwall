@@ -24,10 +24,11 @@ use std::{
 use alefwall_core::{
     companies::{self, Company},
     counting::Amount,
-    diary::{Day, Diary},
+    diary::{Day, Diary, OTHERS},
     explain::{Facts, explain},
     groups::{self, Group},
     misused,
+    parts,
     ports,
     usual,
     verified::Signature,
@@ -125,6 +126,8 @@ struct Book {
     known: Vec<Known>,
     /// When some traffic was last missed.
     missed_at: Option<f64>,
+    /// Programs that are a part of another one, for as long as the window is open.
+    parts: BTreeMap<usize, usize>,
 }
 
 impl Book {
@@ -141,12 +144,42 @@ impl Book {
         })
     }
 
+    /// Finds out which programs are parts of others, for the next look, and gives the rest
+    /// names that tell them apart.
+    fn name(&mut self, world: &mut World) {
+        let of = |(app, known): (&App, &Known)| {
+            let maker = if let Signature::Valid(maker) = &app.signature { Some(maker.clone()) } else { None };
+            (known.path.clone(), app.name.clone(), maker)
+        };
+        let all: Vec<_> = world.apps.iter().zip(&self.known).map(of).collect();
+        let programs: Vec<_> = all.iter().map(|(path, name, maker)| parts::Program { path, name, maker: maker.as_deref() }).collect();
+        for (part, main) in parts::parts(&programs) {
+            if !self.parts.contains_key(&part) && !self.parts.contains_key(&main) && !self.parts.values().any(|&main| main == part) {
+                self.parts.insert(part, main);
+            }
+        }
+        let shown: Vec<_> = (0..all.len()).filter(|at| !self.parts.contains_key(at) && world.apps[*at].shown_in.contains(&true)).collect();
+        let rest: Vec<_> = shown.iter().map(|&at| parts::Program { ..programs[at] }).collect();
+        for (at, name) in parts::apart(&rest) {
+            world.apps[shown[at]].name = name;
+        }
+        for (&part, &main) in &self.parts {
+            let file = world.apps[part].file.clone();
+            world.apps[part].shown_in = [false; 5];
+            world.parts.insert(self.known[part].key.clone(), main);
+            if !world.apps[main].file.to_lowercase().contains(&file.to_lowercase()) {
+                world.apps[main].file += &format!(" and {file}");
+            }
+        }
+    }
+
     /// Puts a look into words. `about` tells what is known of a program file.
     fn write(&mut self, look: &Look, kept: &mut Kept, about: impl Fn(&Path) -> Option<About>) -> World {
         let place = |book: &mut Self, pid: u32| {
             let path = look.paths.get(&pid);
             let text = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-            book.place(key(path, pid), &text)
+            let at = book.place(key(path, pid), &text)?;
+            Some(book.parts.get(&at).copied().unwrap_or(at))
         };
         let mut links: BTreeMap<usize, Vec<&Link>> = BTreeMap::new();
         for link in &look.links {
@@ -186,6 +219,9 @@ impl Book {
         let just_now = self.missed_at.is_some_and(|then| look.time - then < LINGER);
         let missed = [look.counted.on && just_now, missed(1), missed(7), missed(MONTH.0 as u32 * MONTH.1), missed(YEAR.0 as u32 * YEAR.1)];
         let udp: HashSet<_> = look.udp.iter().filter_map(|&pid| place(self, pid)).collect();
+        for (&part, &main) in &self.parts {
+            kept.unsaved |= kept.diary.unite(&self.known[part].key, &self.known[main].key);
+        }
         // Apps from earlier days that have not been seen yet today.
         let earlier: Vec<_> = kept.diary.apps().map(|(key, page)| (key.to_string(), page.path.clone(), page.name.clone())).collect();
         let mut names = HashMap::new();
@@ -204,7 +240,8 @@ impl Book {
             let app = describe(known, links, amounts.get(&at), &long, udp.contains(&at), recent, names.get(&at), look, kept, &about);
             world.apps.push(app);
         }
-        world.order = (0..world.apps.len()).collect();
+        self.name(&mut world);
+        world.order = (0..world.apps.len()).filter(|at| !self.parts.contains_key(at)).collect();
         // Those online first, each group by name, so a row moves only when that changes.
         world.order.sort_by_cached_key(|&at| {
             let known = &self.known[at];
@@ -293,6 +330,7 @@ fn identity(key: &str, path: &str, about: Option<&About>, checking: bool, earlie
         WINDOWS_ITSELF => "Windows itself",
         SERVICES => "Windows services",
         LOST => "Unknown program",
+        OTHERS => "Many other programs",
         _ => match (about, earlier) {
             (Some(About { name: Some(name), .. }), _) => name,
             (None, Some(name)) => name,
@@ -347,7 +385,7 @@ fn describe(
     let vpn_itself = is_mullvad(path) || look.carriers.pids.iter().any(carries);
     let group = match known.key.as_str() {
         WINDOWS_ITSELF | SERVICES => Group::Windows,
-        LOST => Group::Unsure,
+        LOST | OTHERS => Group::Unsure,
         // Its file is never opened, so this is a guess from the folder's name.
         _ if untouched => Group::Games,
         _ if checking => groups::guess(file),
@@ -363,6 +401,7 @@ fn describe(
         signature: &signature,
         services: matches!(known.key.as_str(), WINDOWS_ITSELF | SERVICES),
         lost: known.key == LOST,
+        many: known.key == OTHERS,
         left_alone: untouched,
         tool: tool.is_some(),
         vpn: vpn_itself.then_some(look.status.vpn.carries()),
@@ -377,6 +416,7 @@ fn describe(
         Vpn::Off if vpn_itself => "Your VPN, off",
         _ if vpn_itself => "Your VPN",
         _ if links.is_empty() && rate.is_some_and(|(down, up)| down + up > 0.0) => explained.short,
+        _ if known.key == OTHERS => "Too many new ones to list",
         _ if links.is_empty() && recent => "Just went quiet",
         _ if links.is_empty() && udp => "May be online",
         _ if links.is_empty() => "Not online now",
@@ -874,6 +914,32 @@ mod tests {
 
     fn app<'a>(world: &'a World, name: &str) -> &'a App {
         world.apps.iter().find(|app| app.name == name).unwrap_or_else(|| panic!("{name}"))
+    }
+
+    #[test]
+    fn a_helper_shares_the_row_of_its_app() {
+        let folder = "C:\\Program Files\\WindowsApps\\Maker.App_1.2_x64__a\\app\\";
+        let about = |path: &Path| Some(About { name: Some(if path.ends_with("app.exe") { "app" } else { "App" }.into()), signature: Signature::Valid("Maker".into()), tool: false });
+        let look = |time: f64| Look {
+            paths: [(4_000, format!("{folder}Main.exe").into()), (4_004, format!("{folder}resources\\app.exe").into()), (4_008, "D:\\other\\app.exe".into())].into(),
+            counted: Counted { on: true, seconds: 1, amounts: [4_000, 4_004, 4_008].map(|pid| (pid, Amount { down: 1_000_000, up: 1_000 })).into(), ..Counted::default() },
+            time,
+            minute: 224_000_000,
+            ..Look::default()
+        };
+        let (mut book, mut kept) = (Book::default(), Kept::nowhere());
+        book.write(&look(1.0), &mut kept, about);
+        for time in [2.0, 3.0, 4.0, 5.0, 6.0] {
+            book.write(&look(time), &mut kept, about);
+        }
+        let world = book.write(&look(7.0), &mut kept, about);
+        let shown: Vec<_> = world.order.iter().map(|&at| (world.apps[at].name.as_str(), world.apps[at].amount[0].as_str())).collect();
+        assert_eq!(shown, [("app (app.exe)", "1.0 MB/s"), ("App (Main.exe)", "2.0 MB/s")]);
+        let main = world.app(&key(Some(&format!("{folder}resources\\app.exe").into()), 1)).unwrap();
+        assert_eq!(world.apps[main].file, "Main.exe and app.exe");
+        // The history of both is one, and nothing is lost or there twice.
+        assert_eq!(kept.diary.apps().count(), 2);
+        assert_eq!(kept.diary.today(&world.apps[main].key, 224_000_000).received, 14_000_000);
     }
 
     /// Compares with netstat, on the PC it runs on. Prints counts only.

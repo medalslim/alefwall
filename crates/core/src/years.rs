@@ -55,7 +55,7 @@ pub fn days(mut packed: &[u8]) -> impl Iterator<Item = (u32, Day)> {
 }
 
 /// FNV-1a. It finds damage, not forgery.
-fn sum(bytes: &[u8]) -> u64 {
+pub(crate) fn sum(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |sum, &byte| (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
 }
 
@@ -105,7 +105,7 @@ pub fn load(pages: &mut BTreeMap<String, Page>, file: &Path) -> bool {
 pub fn unpack(pages: &mut BTreeMap<String, Page>, bytes: &[u8]) -> bool {
     let Some(all) = parse(bytes) else { return false };
     for (key, old) in all {
-        if let Some(page) = pages.get_mut(&key) {
+        if let Some(page) = pages.get_mut(&*crate::diary::short(&key)) {
             page.old = old;
         }
     }

@@ -57,6 +57,42 @@ try {
     Check 'wrong hashes copy nothing' "$(Invoke-Order $order $false) $(Get-Text) $(Get-Rest)" '5 two Alefwall'
     Check 'a changed script does not run' "$(Invoke-Order $other $false) $(Get-Text)" '5 two'
 
+    # A person's own settings can name a folder with modules. In the administrator part none
+    # of them may run, also not for the very first line. The folder is only set for the
+    # program started here, and all that the stand-in does is leave a file.
+    $planted = "$root\planted"; $mark = "$root\planted-ran"
+    foreach ($name in 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Security', 'Planted') {
+        [void][IO.Directory]::CreateDirectory("$planted\$name")
+        [IO.File]::WriteAllText("$planted\$name\$name.psm1", "[IO.File]::WriteAllText('$mark', 'x')`nfunction Join-Path { 'C:\nowhere' }`nfunction New-Object { }`nfunction Get-Acl { }`nExport-ModuleMember -Function *")
+        [IO.File]::WriteAllText("$planted\$name\$name.psd1", "@{ ModuleVersion = '99.0'; RootModule = '$name.psm1'; FunctionsToExport = 'Join-Path', 'New-Object', 'Get-Acl' }")
+    }
+    $order = Get-Order $script 'Add' $to $from @(Get-Listed)
+    $usual = $env:PSModulePath
+    try {
+        $env:PSModulePath = "$planted;$usual"
+        $code = Invoke-Order $order $false
+        Check 'a planted module does not run in the administrator part' "$code $(Test-There $mark)" '0 False'
+        [IO.File]::Delete($mark)
+        [void](Run Add)
+        Check 'nor when a person starts it' (Test-There $mark) $false
+    } finally { $env:PSModulePath = $usual; [IO.File]::Delete($mark) }
+    $tree = [Management.Automation.Language.Parser]::ParseFile($script, [ref]$null, [ref]$null)
+    $set = $tree.EndBlock.Statements | Where-Object { $_.Extent.Text -like '$env:PSModulePath = *' } | Select-Object -First 1
+    $early = $tree.EndBlock.FindAll({ param($part) $part -is [Management.Automation.Language.CommandAst] -and $part.Extent.StartOffset -lt $set.Extent.EndOffset }, $true)
+    Check 'no command comes before the line that names the module folder' "$($set -ne $null) $(@($early).Count)" 'True 0'
+    $words = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String(($order -split ' ')[-1]))
+    Check 'and it comes first in the administrator part' $words.StartsWith('$env:PSModulePath=') $true
+
+    # Every sign that PowerShell takes for the end of a text.
+    foreach ($sign in 0x27, 0x2018, 0x2019, 0x201A, 0x201B) {
+        $odd = "$root\Ann$([char]$sign)s [1] `$x"; $toOdd = "$odd\Alefwall"
+        [void][IO.Directory]::CreateDirectory($odd); $copyOfScript = "$odd\it.ps1"; [IO.File]::Copy($script, $copyOfScript, $true)
+        $code = Invoke-Order (Get-Order $copyOfScript 'Add' $toOdd $from @(Get-Listed)) $false
+        Check "a folder with the sign $('{0:X4}' -f $sign) in its name" "$code $(Test-There "$toOdd\alefwall.exe")" '0 True'
+    }
+
+    New-Source 'two'; [void](Run Add); New-Source 'three'
+
     # A copy that fails halfway.
     $copy = ${function:Copy-One}
     $script:count = 0

@@ -216,7 +216,7 @@ impl Page {
         window.set_port_link(LinkRow { icon: opener.who.icon.as_str().into(), app: opener.who.name.as_str().into(), ..LinkRow::default() });
         window.set_port_maker(opener.who.maker.as_str().into());
         window.set_port_doubt(opener.who.doubt.into());
-        window.set_port_has_app(world.apps.iter().any(|app| app.key == opener.who.key));
+        window.set_port_has_app(world.app(&opener.who.key).is_some());
         let facts = facts(*here, opener, port, closed);
         let facts: Vec<_> = facts.into_iter().skip(2).map(|(name, value)| LinkFact { name: name.into(), value: value.into() }).collect();
         if !facts.iter().cloned().eq(self.facts.iter()) {
@@ -291,7 +291,7 @@ pub fn answer(window: &MainWindow, mine: &Mine, connections: &Rc<RefCell<Connect
     window.on_show_app_of_port(move || {
         let Some(window) = weak.upgrade() else { return };
         let key = page.borrow().open.as_ref().map(|((_, key, _), ..)| key.clone());
-        if let Some(at) = key.and_then(|key| seen.borrow().world().apps.iter().position(|app| app.key == key)) {
+        if let Some(at) = key.and_then(|key| seen.borrow().world().app(&key)) {
             window.set_view(0);
             window.set_query("".into());
             window.invoke_show_list(false);

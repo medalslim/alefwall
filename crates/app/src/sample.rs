@@ -143,6 +143,7 @@ fn world(kb: &[f64]) -> World {
             signature: &signature,
             services: false,
             lost: false,
+            many: false,
             left_alone: false,
             tool: false,
             vpn: (app.name == "Mullvad VPN").then_some(true),

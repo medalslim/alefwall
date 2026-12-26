@@ -92,7 +92,10 @@ mod tests {
             let tip = seen.tip(Vpn::Off);
             assert!(!tip.contains("protect") && !tip.contains("safe") && !tip.contains(" on"), "{tip}");
             // Windows shows 127 at most.
-            assert!(tip.encode_utf16().count() < 128, "{tip}");
+            for vpn in [Vpn::On, Vpn::Part, Vpn::Off, Vpn::Blocking, Vpn::Missing] {
+                let tip = seen.tip(vpn);
+                assert!(tip.encode_utf16().count() < 128, "{tip}");
+            }
         }
     }
 }

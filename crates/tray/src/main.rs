@@ -336,6 +336,7 @@ fn run(team: Team, once: &str) -> windows::core::Result<()> {
         // Never shown. Windows sends news about the taskbar only to windows like this one.
         let window = CreateWindowExW(WS_EX_TOOLWINDOW, WINDOW, w!("Alefwall"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, Some(this()), None)?;
         let ((say, news), (ask_now, asked)) = (mpsc::channel(), mpsc::channel());
+        let again = ask_now.clone();
         let tray = Tray {
             team: team.clone(),
             taskbar_made: RegisterWindowMessageW(w!("TaskbarCreated")),
@@ -350,7 +351,6 @@ fn run(team: Team, once: &str) -> windows::core::Result<()> {
         TRAY.with(|place| *place.borrow_mut() = Some(tray));
         with(|tray| tray.draw(window));
         let number = window.0 as usize;
-        let again = ask_now.clone();
         let _ = thread::Builder::new().name("ask".into()).stack_size(256 * 1024).spawn(move || ask(team, number, say, asked, again));
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {

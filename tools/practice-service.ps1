@@ -54,6 +54,10 @@ try {
     $env:ALEFWALL_TRIAL_KEEP = 1
     $said = Look $true
     Check 'what was deleted stays deleted' ($said -match 'old app here False, service itself here True') $true
+    $service.Refresh(); $before = $service.TotalProcessorTime; Start-Sleep -Seconds 20; $service.Refresh()
+    $busy = ($service.TotalProcessorTime - $before).TotalSeconds / 20 * 100; $size = $service.PrivateMemorySize64 / 1MB
+    "service: {0:n1} MB, {1:n2} % of one core" -f $size, $busy
+    Check 'at most 10 MB and 0.5 % of one core' ($size -le 10 -and $busy -le 0.5) $true
     $service.StandardInput.Close(); [void]$service.WaitForExit(8000)
     $env:ALEFWALL_TRIAL_DAYS = 8
     $said = Look $true

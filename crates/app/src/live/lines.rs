@@ -197,7 +197,8 @@ impl Table {
             self.asked = Some(look.time);
         }
 
-        let places: HashMap<&str, usize> = world.apps.iter().enumerate().map(|(at, app)| (app.key.as_str(), at)).collect();
+        let mut places: HashMap<&str, usize> = world.apps.iter().enumerate().map(|(at, app)| (app.key.as_str(), at)).collect();
+        places.extend(world.parts.iter().map(|(key, &at)| (key.as_str(), at)));
         let mut old = std::mem::take(&mut self.whos);
         let (mut whos, mut lines) = (HashMap::new(), Vec::with_capacity(self.rows.len()));
         for row in self.rows.values_mut() {

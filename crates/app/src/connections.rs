@@ -109,7 +109,7 @@ impl Connections {
         window.set_link(row(line, 0, local_minute(), &window.global::<Theme>()));
         window.set_link_maker(line.who.maker.as_str().into());
         window.set_link_doubt(line.doubts().join("\n").into());
-        window.set_link_has_app(world.apps.iter().any(|app| app.key == line.who.key));
+        window.set_link_has_app(world.app(&line.who.key).is_some());
         let facts = list::facts(line, local_minute()).into_iter().filter(|(name, _)| !matches!(*name, "Program" | "Publisher" | "Not identified"));
         let facts: Vec<_> = facts.map(|(name, value)| LinkFact { name: name.into(), value: value.into() }).collect();
         for (at, fact) in facts.iter().enumerate() {
@@ -328,7 +328,7 @@ pub fn answer(window: &MainWindow, mine: &Mine, traffic: &Shared, group: impl Fn
         let Some(window) = weak.upgrade() else { return };
         let world = seen.borrow().world();
         let key = mine.borrow().open.as_ref().map(|line| line.who.key.clone());
-        if let Some(at) = key.and_then(|key| world.apps.iter().position(|app| app.key == key)) {
+        if let Some(at) = key.and_then(|key| world.app(&key)) {
             window.set_query("".into());
             window.invoke_show_list(false);
             window.set_open(at as i32);

@@ -95,6 +95,17 @@ public static class TestDesktop {
   }
   // A thread that lives on the test desktop until the script ends.
   public static void Stay(Action work) { var t = new Thread(() => { if (SetThreadDesktop(mine)) work(); }); t.IsBackground = true; t.Start(); }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowExW(uint ex, string kind, string title, uint style, int x, int y, int w, int t, IntPtr a, IntPtr b, IntPtr c, IntPtr d);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetMessageW(IntPtr m, IntPtr h, uint a, uint b);
+  [DllImport("user32.dll")] static extern IntPtr DispatchMessageW(IntPtr m);
+  // Another window takes the focus and covers a corner, as when a person works in another app.
+  public static void WorkElsewhere() {
+    Stay(() => {
+      var h = CreateWindowExW(0, "STATIC", "Another app", 0x10CF0000, 0, 0, 300, 200, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); SetForegroundWindow(h);
+      var m = Marshal.AllocHGlobal(64); while (!done && GetMessageW(m, IntPtr.Zero, 0, 0) > 0) DispatchMessageW(m);
+    });
+  }
   static int Colours(IntPtr h, string save) {
     using (var b = new Bitmap(1200, 700)) {
       using (var g = Graphics.FromImage(b)) { IntPtr dc = g.GetHdc(); PrintWindow(h, dc, 2); g.ReleaseHdc(dc); }

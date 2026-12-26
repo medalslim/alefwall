@@ -201,6 +201,12 @@ impl Books {
         }
     }
 
+    /// One person is here, and nobody else, so what nobody knows about is theirs.
+    fn alone(&self) -> bool {
+        let mut here = self.signed_in.values();
+        here.next().is_some_and(|first| self.people.contains_key(first) && here.all(|other| other == first))
+    }
+
     pub fn knows_session(&self, session: u32) -> bool {
         session == 0 || self.signed_in.contains_key(&session)
     }
@@ -232,7 +238,9 @@ impl Books {
             (self.fence)(&folder, sid).ok()?;
             self.people.insert(sid.into(), Person::load(&self.root, sid, self.time));
         }
-        self.signed_in.insert(session, sid.into());
+        // Somebody else's account can be used for one window. The session stays with whom
+        // Windows names, and that window is told only about Windows itself.
+        self.signed_in.entry(session).or_insert_with(|| sid.into());
         self.next += 1;
         self.clients.insert(self.next, Client { sid: sid.into(), waiting: BTreeMap::new(), told: HashMap::new(), seconds: 0, missed: false });
         Some(self.next)
@@ -251,12 +259,12 @@ impl Books {
         if seen.missed {
             self.missed_at = Some(seen.time);
         }
-        let alone = self.people.len() == 1 && self.signed_in.values().all(|sid| self.people.contains_key(sid));
+        let alone = self.alone();
         let theirs = |signed_in: &HashMap<u32, String>, sid: &str, pid: u32| match seen.sessions.get(&pid) {
             Some(0) => true,
             Some(session) => signed_in.get(session).is_some_and(|owner| owner == sid),
             // It ended before anyone could tell whose it was.
-            None => alone,
+            None => alone && signed_in.values().any(|owner| owner == sid),
         };
         for (sid, person) in &mut self.people {
             if !self.signed_in.values().any(|here| here == sid) {
@@ -304,13 +312,13 @@ impl Books {
         use alefwall_service::wire::Answer;
         let time = self.time;
         let missed = self.missed_at.is_some_and(|then| time - then < LATELY);
+        let alone = self.alone();
         let client = self.clients.get_mut(&client)?;
         if let Question::Links(since) = question {
-            let alone = self.people.len() == 1 && self.signed_in.values().all(|sid| self.people.contains_key(sid));
             let theirs = |session: Option<u32>| match session {
                 Some(0) => true,
                 Some(session) => self.signed_in.get(&session) == Some(&client.sid),
-                None => alone,
+                None => alone && self.signed_in.values().any(|owner| *owner == client.sid),
             };
             return Some(Answer::Links(links(&self.flows, *since, time, self.counting, missed, theirs)));
         }
@@ -557,6 +565,29 @@ mod tests {
         books.save_all();
         let text = fs::read_to_string(home::history(&root, ANN)).unwrap();
         assert!(text.contains("ann.exe") && !text.contains("203.0.113") && !text.contains("192.0.2"), "{text}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_window_of_another_account_does_not_get_the_session() {
+        let (mut books, root) = books("borrowed");
+        books.look_again([(1, ANN.to_string())].into(), &[0, 1].into());
+        let ann = books.welcome(ANN, 1).unwrap();
+        // Ben's account is used for one window while Ann is signed in.
+        let ben = books.welcome(BEN, 1).unwrap();
+        let heard = Heard { opened: Some(false), ..Heard::default() };
+        books.write(&Seen { flows: [10, 20, 30, 40].map(|pid| (ends(pid, 1), heard)).into(), sessions: [(10, 1), (20, 1), (30, 0)].into(), ..seen(1) });
+        let mut pids = |client| {
+            let mut pids: Vec<_> = links(&mut books, client, (0, 0)).rows.iter().map(|row| row.ends.pid).collect();
+            pids.sort();
+            pids
+        };
+        assert_eq!((pids(ann), pids(ben)), (vec![10, 20, 30, 40], vec![30]));
+        let mut told = |client| news(&mut books, client).programs.iter().map(|program| program.pid).collect::<Vec<_>>();
+        assert_eq!((told(ann), told(ben)), (vec![10, 20, 30, 40], vec![30]));
+        assert_eq!(books.signed_in[&1], ANN);
+        assert!(keys(&books, ANN).contains(&LOST.to_string()), "Ann is still the only one here");
+        assert!(!keys(&books, BEN).contains(&key(Some(&ANNS.into()), 10)));
         fs::remove_dir_all(root).unwrap();
     }
 

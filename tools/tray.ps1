@@ -33,7 +33,7 @@ try {
     $size = [FakeTaskbar]::Screen(); $first = $null
     foreach ($place in @(1, 1), @(($size[0] - 1), 1), @(1, ($size[1] - 1)), @(($size[0] - 1), ($size[1] - 1))) {
         $said = [FakeTaskbar]::OpenMenu($place[0], $place[1], "$root\target\tray-menu.png"); [FakeTaskbar]::Choose(0)
-        Check "the menu at $($place -join ', ')" ($said -replace '\tVPN (not )?connected') "on screen|Alefwall is off||&Open Alefwall|&Hide icon"
+        Check "the menu at $($place -join ', ')" ($said -replace '\t(VPN (on|off|is off|not connected|connected)|No VPN found|Can''t tell[^|]*)') "on screen|Alefwall is off||&Open Alefwall|&Hide icon"
     }
     Check 'nothing was opened by all this' (Test-Path "$folder\opened.txt") $false
     [FakeTaskbar]::Click(0x400, 300, 300); Wait-For { Test-Path "$folder\opened.txt" }
@@ -51,6 +51,7 @@ try {
     $tray = Get-Process -Id $id; $before = [TestDesktop]::Cycles($id); Start-Sleep -Seconds 12
     $busy = ([TestDesktop]::Cycles($id) - $before) / 12 / [TestDesktop]::CyclesPerSecond() * 100
     $tray.Refresh(); "memory {0:n1} MB, {1:n1} MB after the menu, processor {2:n3} % of one core" -f $fresh, ($tray.PrivateMemorySize64 / 1MB), $busy
+    Check 'at most 3 MB and 0.1 % of one core' ($fresh -le 3 -and $tray.PrivateMemorySize64 -le 3MB -and $busy -le 0.1) $true
     [FakeTaskbar]::Log = ''; [void][FakeTaskbar]::OpenMenu(300, 300, ""); [FakeTaskbar]::Choose(3)
     Check 'hiding it ends it' $tray.WaitForExit(3000) $true
     Check 'and takes the icon away' ([FakeTaskbar]::Log.EndsWith('delete ')) $true

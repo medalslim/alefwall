@@ -97,8 +97,11 @@ mod tests {
             let start = Instant::now();
             let world = storm.look();
             slowest = slowest.max(start.elapsed());
-            assert_eq!(world.apps.len(), 500);
-            assert_eq!(world.shown("", Filter::All, false, &State::default(), 0).len(), 500);
+            // All are in the list, and the row that the history keeps for too many new ones.
+            let shared = usize::from(world.app(alefwall_core::diary::OTHERS).is_some());
+            assert!(turn == 0 || shared == 1);
+            assert_eq!(world.apps.len(), 500 + shared);
+            assert!(world.shown("", Filter::All, false, &State::default(), 0).len() >= 500);
             assert!(turn == 0 || world.apps.iter().any(|app| app.power[0] > 0.0));
         }
         assert!(slowest < Duration::from_millis(500), "{slowest:?}");

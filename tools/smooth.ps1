@@ -1,14 +1,17 @@
 <# Times frames and clicks of the test build on a Windows desktop that is never shown.
 Example: smooth.ps1 -Only normal,apps200 -Seconds 15
 The busy test uses our own load program: below normal priority, at most 60 seconds, ended by
-the file target\STOP-TESTS, and only when nothing else heavy is running. #>
+the file target\STOP-TESTS, and only when nothing else heavy is running.
+"limits" is ordinary traffic. At 100 % scaling it fails above 20 MB or 3 % of one core. #>
 param([string]$Only = '', [int]$Seconds = 15, [string]$Scale = '1', [string]$Live = '')
 $ErrorActionPreference = 'Stop'; $Only = $Only -replace ' ', ','
 $root = Split-Path $PSScriptRoot; $exe = "$root\target\trial\release\alefwall.exe"; $stop = "$root\target\STOP-TESTS"
 $tests = [ordered]@{
     normal   = @{}
     watch    = @{ ACT = 'watch' }
-    behind   = @{ ACT = 'watch'; FRONT = '0' }
+    limits   = @{ ACT = 'watch'; LIVE = 'counting' }
+    behind   = @{ ACT = 'watch'; LIVE = 'counting' }
+    jumping  = @{ ACT = 'watch'; DATA = 'wild'; DATA_EACH = '1000' }
     apps200  = @{ APPS = '200' }
     wild     = @{ DATA = 'wild'; DATA_EACH = '100' }
     slowdata = @{ DATA = 'slow' }
@@ -34,13 +37,13 @@ function Test-Quiet {
     if ($state -in 2, 3, 4 -or $game -or $use -gt 30) { Write-Output "something full-screen or heavy is running (state $state, game $game, processor $use %)" }
 }
 [TestDesktop]::Begin($stop, 2 * @($names).Count, @($names).Count * ($Seconds + 12) + 10)
-$speed = [TestDesktop]::CyclesPerSecond()
+$speed = [TestDesktop]::CyclesPerSecond(); $over = 0
 try {
     foreach ($name in $names) {
         $folder = "$root\target\smooth\$name-$Scale"; New-Item -ItemType Directory -Force $folder | Out-Null
         Remove-Item "$folder\smooth.txt" -ErrorAction SilentlyContinue
         Get-ChildItem env:ALEFWALL_TRIAL* | Remove-Item
-        $env:ALEFWALL_TRIAL_DIR = $folder; $env:ALEFWALL_TRIAL_SECONDS = $Seconds; $env:ALEFWALL_TRIAL_FRONT = '1'
+        $env:ALEFWALL_TRIAL_DIR = $folder; $env:ALEFWALL_TRIAL_SECONDS = $Seconds
         if ($Live) { $env:ALEFWALL_TRIAL_LIVE = $Live }
         foreach ($set in $tests[$name].GetEnumerator()) { Set-Item "env:ALEFWALL_TRIAL_$($set.Key)" $set.Value }
         if ($env:ALEFWALL_TRIAL_LOAD) {
@@ -51,12 +54,17 @@ try {
         }
         $env:ALEFWALL_TRIAL = 'smooth'
         $id = [TestDesktop]::Launch($exe); $app = Get-Process -Id $id; [void]$app.Handle
+        if ($name -eq 'behind') { Start-Sleep 1; [TestDesktop]::WorkElsewhere() }
         Start-Sleep ($Seconds + 2); $app.Refresh(); $mb = [math]::Round($app.PrivateMemorySize64 / 1MB, 1)
         if (-not $app.WaitForExit(8000)) { Write-Output "[$name] did not finish" }
         $text = Get-Content "$folder\smooth.txt" -Raw -ErrorAction SilentlyContinue
-        if ($text -match 'cycles (\d+)') { $text = $text -replace 'cycles \d+', "processor $([math]::Round([double]$Matches[1] / $speed * 100, 2)) % of one core; $mb MB; exit $($app.ExitCode)" }
+        if ($text -match 'cycles (\d+)') {
+            if ($name -in 'limits', 'behind' -and $Scale -eq '1' -and ($mb -gt 20 -or [double]$Matches[1] / $speed -gt 0.03)) { $over++; Write-Output "[$name] OVER THE LIMIT of 20 MB and 3 %" }
+            $text = $text -replace 'cycles \d+', "processor $([math]::Round([double]$Matches[1] / $speed * 100, 2)) % of one core; $mb MB; exit $($app.ExitCode)"
+        }
         Write-Output "[$name, scaling $Scale] $text"
         if ($env:ALEFWALL_TRIAL_LOAD) { [void](Wait-Process -Id $load -Timeout 10 -ErrorAction SilentlyContinue) }
     }
 } finally { [TestDesktop]::End() }
 Write-Output "test windows on the normal desktop: $([TestDesktop]::SeenByUser) (checked $([TestDesktop]::LooksAtUsersDesktop) times)"
+exit [int]($over -gt 0)
