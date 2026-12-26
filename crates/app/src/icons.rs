@@ -199,11 +199,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_settings_icon_has_colour_and_transparency() {
+    fn windows_settings_icon_has_the_asked_size() {
         let pixels = load("Windows Update", 36).expect("Settings is part of Windows");
         assert_eq!((pixels.width(), pixels.height()), (36, 36));
-        assert!(pixels.as_slice().iter().any(|p| p.a == 0));
         assert!(pixels.as_slice().iter().any(|p| p.a == 255));
+    }
+
+    /// File Explorer's folder has empty corners. The Settings icon fills its
+    /// whole square on Windows Server, so it can't show this everywhere.
+    #[test]
+    fn explorer_icon_has_colour_and_transparency() {
+        let explorer = folder("SystemRoot").unwrap().join("explorer.exe");
+        let pixels = load(&explorer.to_string_lossy(), 36).expect("Explorer is part of Windows");
+        assert!(pixels.as_slice().iter().any(|p| p.a == 0));
+        assert!(pixels.as_slice().iter().any(|p| p.a == 255 && (p.r != p.g || p.g != p.b)));
     }
 
     #[test]
