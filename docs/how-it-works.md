@@ -13,15 +13,23 @@ itself, and everything if there is no service, in `crates/app/src/live.rs`, `cra
   its traffic is not counted twice.
 - **Programs**: paths come from Windows' own list, so no program is opened. All copies of
   `svchost.exe` are one row, "Windows services".
-- **Names, icons and signatures** (`files.rs`): from the files on disk, with no lookups online.
-  A second copy of the program without a window (`--read-files`) reads them and ends, so its
-  memory is given back. Files of games and anti-cheat are never read.
+- **Names, icons and signatures** (`files.rs` and `icons.rs`): from the files on disk, with no
+  lookups online. A second copy of the program without a window (`--read-files`, `--read-icons`)
+  reads them and ends, so a broken file can't harm the window. When another file takes a file's
+  place, it is read again. Files of games and anti-cheat are never read. What an unsigned file says
+  about itself is only shown as "The file says", because it can be untrue.
 - **VPN** (`vpn.rs` in `crates/watch`): from Windows' own list of network cards and routes, so it
   works the same for every VPN. Windows says when a card or route changes. "VPN is off" shows only
   if a VPN was on before. If it isn't clear, it says "Can't tell". Mullvad's own tool gets two
   read-only questions (`mullvad.rs`), for a more exact answer. Tested in real use with Mullvad only;
   the others with made-up lists of cards. A VPN in a browser extension or in the router can't be
-  seen from here, and another VPN's kill switch can't be recognised.
+  seen from here, and another VPN's kill switch can't be recognised. A program counts as the VPN's
+  own only if that is certain. If it isn't, nothing is left out and the window says that amounts may
+  be counted twice.
+- **Search the web** (`search.rs`): only after a click. It opens the person's own browser at Google
+  with the program's file name, and with the publisher if the signature is valid. Never the folder, an
+  address or the name of the Windows account. The first time it says so and asks. Alefwall connects to
+  nothing itself, and only remembers that it asked.
 - **Companies** (`companies.rs` in `crates/core`): who runs the network at the other end, from a
   table inside the program. That is not always the service itself.
 - **Groups and explanations** (`groups.rs`, `explain.rs` and `usual.rs` in `crates/core`): simple
@@ -31,7 +39,8 @@ itself, and everything if there is no service, in `crates/app/src/live.rs`, `cra
 - **History** (`diary.rs` and `years.rs` in `crates/core`): which app was online in which minute,
   8 days and 1 MB at most, in `history.txt`, and one total a day for up to a year, 2 MB at most,
   in `history.days`. At most 200 new apps a day get their own row; the rest share one, "Many other
-  programs", and still count. The daily totals hold no addresses and no companies. Days when nothing
+  programs", and still count. The window says so. When the file is full, programs with the shortest
+  history share that row first. The daily totals hold no addresses and no companies. Days when nothing
   watched are "not recorded", not zero. What is new is saved about once a minute in
   `history.recent`, 64 KB at most, so a crash costs a minute at most. Settings has "Delete history".
 

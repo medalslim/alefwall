@@ -3,7 +3,7 @@
 Alefwall is a personal firewall app for Windows 11, written in Rust. It shows which apps use the
 internet, how much they send and receive, and what they are probably doing, in plain words.
 
-**Version 0.9.2 watches and doesn't block, so keep Windows Firewall on.**
+**Version 0.9.3 watches and doesn't block, so keep Windows Firewall on.**
 
 ## What it does
 
@@ -15,13 +15,16 @@ internet, how much they send and receive, and what they are probably doing, in p
 - Sorts apps into everyday groups, such as games or browsing, and says what an app is probably doing.
 - Names the company that runs the network an app connects to, from a table inside the program.
 - Says when an app sends much more than it usually does.
+- Searches the web for an app you don't know, in your own browser and only when you click.
 - Keeps a history: 8 days in detail, and daily totals for up to a year. It takes 3 MB at most for each
   person, and Settings has a button to delete it.
 - Shows whether a VPN is on and which apps go around it, and leaves out the VPN's own copy of the traffic.
   It was tested with Mullvad.
 
-Alefwall makes no internet connections of its own, and your history stays on your PC. Addresses are
-kept in memory only. They are written down only if you save a report yourself.
+Alefwall makes no internet connections of its own, and your history stays on your PC. "Search the web"
+opens Google in your browser, and Google then sees the program's file name, and its publisher if the
+signature is valid. Addresses are kept in memory only. They are written down only if you save a report
+yourself.
 
 ## Install
 

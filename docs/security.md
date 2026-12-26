@@ -13,7 +13,8 @@
 - **The service can only watch.** It runs with few rights, and other programs can't give it orders. See
   [the service](service.md). Without it, counting data per app needs a helper with administrator
   rights, which can only count. See [counting](counting.md).
-- **No data is collected.** History and settings stay on this PC.
+- **No data is collected.** History and settings stay on this PC. Only "Search the web" passes
+  something on: a file name and its publisher, to Google in your own browser, after a click.
 
 ## How the reset decides what to remove
 
