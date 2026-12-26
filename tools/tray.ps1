@@ -13,7 +13,7 @@ function Start-Practice {
     $how.UseShellExecute = $false; $how.CreateNoWindow = $true; $how.RedirectStandardInput = $true
     [Diagnostics.Process]::Start($how)
 }
-$service = $null; $n = "`n"
+$service = $null; $n = "`n"; $icons = @()
 [void][IO.Directory]::CreateDirectory($folder)
 Copy-Item "$root\target\counter-trial\release\alefwall-service.exe", "$root\target\counter-trial\release\alefwall-tray.exe" $folder
 $lines = foreach ($name in 'alefwall-service.exe', 'alefwall-tray.exe') { "$((Get-FileHash "$folder\$name").Hash.ToLower()) *$name" }
@@ -21,7 +21,7 @@ $lines = foreach ($name in 'alefwall-service.exe', 'alefwall-tray.exe') { "$((Ge
 [TestDesktop]::Begin("$root\target\STOP-TESTS", 8, 100)
 try {
     # There is no taskbar yet, as early after signing in.
-    $id = [TestDesktop]::Launch("$folder\alefwall-tray.exe"); Start-Sleep -Milliseconds 500
+    $id = [TestDesktop]::Launch("$folder\alefwall-tray.exe"); $icons += $id; Start-Sleep -Milliseconds 500
     [FakeTaskbar]::Start(); Wait-For { [FakeTaskbar]::Log -match 'version' }
     Check 'waits for the taskbar' ([FakeTaskbar]::Log.StartsWith('add version 4')) $true
     Check 'says that the service is not answering' ([FakeTaskbar]::Tip) "Alefwall${n}The service isn't answering"
@@ -72,6 +72,8 @@ try {
     if ($service -and -not $service.HasExited) { $service.StandardInput.Close(); if (-not $service.WaitForExit(8000)) { $service.Kill() } }
     [TestDesktop]::End(); Start-Sleep -Milliseconds 300
     [IO.Directory]::Delete($folder, $true)
+    # The practice list that stood in for the one of programs that start with Windows.
+    foreach ($one in $icons) { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree("Software\Alefwall practice $one", $false) }
 }
 "$bad wrong"
 exit [int]($bad -gt 0)
