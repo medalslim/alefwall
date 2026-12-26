@@ -77,14 +77,15 @@ fn before_number(folder: &str) -> Option<&str> {
     None
 }
 
-/// What a row was called up to 0.9.3. Different apps could share one.
+/// What a row was called up to 0.9.3. Different apps could share one. The root was a part of its
+/// own then, so a name starts with "c:" and three backslashes.
 pub fn earlier(path: &str) -> String {
-    let part = |part: &str| {
-        let part = part.to_lowercase();
+    let part = |part: &std::ffi::OsStr| {
+        let part = part.to_string_lossy().to_lowercase();
         let version = part.split(|c: char| !c.is_ascii_digit() && c != '.').any(|p| p.trim_matches('.').contains('.'));
         if version && !part.ends_with(".exe") { "*".into() } else { part }
     };
-    path.split('\\').map(part).collect::<Vec<_>>().join("\\")
+    std::path::Path::new(path).iter().map(part).collect::<Vec<_>>().join("\\")
 }
 
 #[cfg(test)]

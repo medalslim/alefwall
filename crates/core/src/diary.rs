@@ -257,14 +257,13 @@ impl Diary {
     /// Gives rows from before 0.9.4 the names they have now. Returns whether there were any.
     fn rename(&mut self) -> bool {
         let moves: Vec<_> = self.pages.iter().filter_map(|(key, page)| Some((key.clone(), page.new_key(key)?))).collect();
+        // Only the old rows can hold the amounts of several apps.
+        self.shared = self.shared.or_else(|| moves.iter().map(|(old, _)| self.pages[old].last).max());
         for (old, new) in &moves {
             if !self.unite(old, new) {
                 let page = self.pages.remove(old).expect("listed above");
                 self.pages.insert(new.clone(), page);
             }
-        }
-        if !moves.is_empty() && self.shared.is_none() {
-            self.shared = self.pages.values().map(|page| page.last).max();
         }
         !moves.is_empty()
     }

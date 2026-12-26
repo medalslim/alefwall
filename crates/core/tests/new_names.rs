@@ -178,3 +178,46 @@ fn a_row_named_by_the_wrong_letter_moves_too() {
     assert_eq!((diary.apps().count(), diary.today(&key(path), NOW).sent), (1, 10));
     assert!(!diary.mixed(&key(path), NOW, 1));
 }
+
+/// Files as the real 0.9.3 wrote them, not as this code thinks it did.
+#[test]
+fn the_names_that_0_9_3_really_wrote_are_known() {
+    let folder = folder("real");
+    let file = folder.join("history.txt");
+    let (plain, store, talk) = (r"C:\Program Files\Mail\Mail.exe", r"C:\Program Files\WindowsApps\Maker.Notes_1.2.0.0_x64__abc\app\Notes.exe", r"C:\Users\X\AppData\Local\Talk\app-1.0.7\Talk.exe");
+    let old = [r"c:\\\program files\mail\mail.exe", r"c:\\\program files\windowsapps\*\app\notes.exe", r"c:\\\users\x\appdata\local\talk\*\talk.exe"];
+    let (day, hour) = (NOW / DAY, NOW / 60);
+    let mut text = format!("alefwall history 3\nbegan {:x}\nkeep 0\nopen {day:x} 10 {NOW:x}\n", NOW - 60);
+    for (key, path) in old.iter().zip([plain, store, talk]) {
+        assert_eq!(earlier(path), *key);
+        text += &format!("app\t{key}\t{path}\tApp\t{:x}\t{NOW:x}\t4d\nday {day:x} 64 c8 3\n{hour:x} 3\nto\t{day:x}\t{day:x}\tSome company\n", NOW - 60);
+    }
+    fs::write(&file, &text).unwrap();
+    let new = Diary::load(&file).0;
+    assert_eq!(new.apps().count(), 3);
+    for path in [plain, store, talk] {
+        let page = new.page(&key(path)).expect("under its new name");
+        assert_eq!((page.first, page.accepted), (NOW - 60, 77));
+        assert_eq!(new.today(&key(path), NOW), Day { links: 3, sent: 100, received: 200 });
+    }
+    assert!(!new.mixed(&key(plain), NOW, 1) && new.mixed(&key(store), NOW, 1));
+
+    // 0.9.4 didn't know them, and gave the same apps second rows. Both become one.
+    let mut twice = Diary::parse(&text).unwrap();
+    for path in [plain, store, talk] {
+        twice.mark(&key(path), path, "App", NOW + 30);
+        twice.count(&key(path), NOW + 30, 7, 8);
+    }
+    assert_eq!(twice.apps().count(), 6);
+    fs::write(&file, twice.text()).unwrap();
+    for one in [Diary::load_only(&file), Diary::load(&file).0, Diary::load(&file).0] {
+        assert_eq!(one.apps().count(), 3);
+        for path in [plain, store, talk] {
+            let (page, today) = (one.page(&key(path)).unwrap(), one.today(&key(path), NOW + 30));
+            assert_eq!((page.first, page.accepted), (NOW - 60, 77));
+            assert_eq!((today.sent, today.received), (107, 208));
+        }
+        assert!(one.mixed(&key(store), NOW + 30, 1));
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
