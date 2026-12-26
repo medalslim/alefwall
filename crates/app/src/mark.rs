@@ -79,6 +79,8 @@ mod tests {
             include_str!("../alefwall.rc"),
             include_str!("../../recovery/recovery.rc"),
             include_str!("../../counter/counter.rc"),
+            include_str!("../../service/service.rc"),
+            include_str!("../../tray/tray.rc"),
         ] {
             assert_eq!(file.matches(&format!("\"{version}\"")).count(), 2);
             assert_eq!(file.matches(&format!("VERSION {numbers}")).count(), 2);
