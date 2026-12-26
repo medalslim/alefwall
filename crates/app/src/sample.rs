@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(world.group(0, &moved), Group::Chat);
         assert_eq!(entries("steam", &[], &moved)[0], heading(Group::Chat, 1, false));
         assert_eq!(world.mostly(&state()).as_deref(), Some("Most of it is games right now"));
-        assert!(all.iter().map(Entry::height).sum::<f32>() > 800.0);
+        assert_eq!(all.iter().map(Entry::height).sum::<f32>(), 7.0 * 36.0 + 46.0 * world.apps.len() as f32);
     }
 
     #[test]

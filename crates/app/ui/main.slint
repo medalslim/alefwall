@@ -55,8 +55,8 @@ component Row inherits Press {
     in property <length> lane-x;
     in property <length> lane-width;
     callback flip();
-    height: 70px;
-    radius: 18px;
+    height: 46px;
+    radius: 12px;
     rest: root.chosen ? Theme.selected : transparent;
     over: root.chosen ? Theme.selected : Theme.hover;
     accessible-role: list-item;
@@ -66,14 +66,14 @@ component Row inherits Press {
         x: root.lane-x;
         y: (parent.height - self.height) / 2;
         width: root.lane-width;
-        height: root.range == 0 ? 24px : 56px;
+        height: root.range == 0 ? 24px : 36px;
         source: Glass.still(root.app.id, root.still-turn[0], self.width / 1px, self.height / 1px, 1px / 1phx);
     }
     // A picture of its own, so that a moving light redraws nothing else.
     if root.range == 0: Image {
         property <int> lines: Glass.light-rows(root.app.id, root.light-turn[0], 1px / 1phx);
         x: root.lane-x;
-        y: 23px + floor((round(24px / 1phx) - self.lines) / 2) * 1phx;
+        y: 11px + floor((round(24px / 1phx) - self.lines) / 2) * 1phx;
         width: root.lane-width;
         height: self.lines * 1phx;
         source: Glass.light(root.app.id, root.light-turn[0], self.width / 1px, 1px / 1phx);
@@ -84,13 +84,14 @@ component Row inherits Press {
         spacing: 14px;
         VerticalLayout {
             alignment: center;
-            AppIcon { app: root.app.icon-key; }
+            AppIcon { size: 34px; app: root.app.icon-key; }
         }
         VerticalLayout {
             width: root.columns.name;
             alignment: center;
-            Label { text: root.app.name; font-size: 15px; font-weight: 600; }
-            Soft { text: root.app.doing; }
+            Label { text: root.app.name; font-size: 14px; font-weight: 600; }
+            // A warning takes the place of what it is doing, which the details still say.
+            if root.app.warning == "": Soft { text: root.app.doing; font-size: 12px; }
             if root.app.warning != "": HorizontalLayout {
                 spacing: 5px;
                 VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: @image-url("look.svg"); } }
@@ -101,8 +102,8 @@ component Row inherits Press {
         if root.columns.place > 0px: VerticalLayout {
             width: root.columns.place;
             alignment: center;
-            Label { text: root.app.to; font-size: 15px; }
-            if root.app.land != "": Soft { text: root.app.land; }
+            Label { text: root.app.to; }
+            if root.app.land != "": Soft { text: root.app.land; font-size: 12px; }
         }
         VerticalLayout {
             width: 76px;
@@ -128,7 +129,7 @@ component Row inherits Press {
 
 global GroupIcons {
     out property <[image]> all: [
-        @image-url("groups/unsure.svg"), @image-url("groups/games.svg"), @image-url("groups/media.svg"),
+        @image-url("groups/unsure.svg"), @image-url("groups/games.svg"), @image-url("groups/media.svg"), @image-url("groups/music.svg"),
         @image-url("groups/browsing.svg"), @image-url("groups/chat.svg"), @image-url("groups/work.svg"),
         @image-url("groups/security.svg"), @image-url("groups/windows.svg"), @image-url("groups/other.svg"),
     ];
@@ -138,7 +139,7 @@ global GroupIcons {
 component GroupHeading inherits Press {
     in property <Item> item;
     in property <length> pad;
-    height: 34px;
+    height: 30px;
     radius: 10px;
     label: item.title + ". " + item.note;
     expandable: true;
@@ -521,7 +522,7 @@ export component MainWindow inherits Window {
     property <length> cell: root.tiny ? 12px : 16px;
     property <length> pad: root.inset + root.cell;
     // Where the tubes are, on whole screen pixels so that they stay sharp.
-    property <length> lane-x: round((root.cell + 40px + 14px + root.columns.name + 14px) / 1phx) * 1phx;
+    property <length> lane-x: round((root.cell + 34px + 14px + root.columns.name + 14px) / 1phx) * 1phx;
     property <length> lane-width: floor((root.main - 2 * root.inset - root.cell - (root.live ? 0px : 48px + 14px) - 76px - 14px - (root.columns.place > 0px ? root.columns.place + 14px : 0px) - root.lane-x) / 1phx) * 1phx;
     // The tip goes first when there is little height.
     property <bool> tip-fits: root.height > (root.message != "" ? 640px : 548px) + (root.tiny ? 36px : 0px);
@@ -774,7 +775,7 @@ export component MainWindow inherits Window {
                     padding-right: root.pad;
                     spacing: 14px;
                     height: 16px;
-                    Rectangle { width: 40px; }
+                    Rectangle { width: 34px; }
                     Rectangle { width: root.columns.name; }
                     HorizontalLayout {
                         horizontal-stretch: 1;

@@ -8,7 +8,9 @@ pub enum Group {
     /// No valid signature, or Windows does not say which program it is.
     Unsure,
     Games,
+    /// Video. Its name in files is from when music was in it too.
     Media,
+    Music,
     Browsing,
     Chat,
     Work,
@@ -20,10 +22,11 @@ pub enum Group {
 
 impl Group {
     /// In the order of the list. What needs a look comes first.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Unsure,
         Self::Games,
         Self::Media,
+        Self::Music,
         Self::Browsing,
         Self::Chat,
         Self::Work,
@@ -36,7 +39,8 @@ impl Group {
         match self {
             Self::Unsure => "Not sure",
             Self::Games => "Games",
-            Self::Media => "Video and music",
+            Self::Media => "Video",
+            Self::Music => "Music",
             Self::Browsing => "Browsing",
             Self::Chat => "Chat and calls",
             Self::Work => "Work and files",
@@ -50,7 +54,8 @@ impl Group {
     pub fn in_words(self) -> Option<&'static str> {
         Some(match self {
             Self::Games => "games",
-            Self::Media => "video and music",
+            Self::Media => "video",
+            Self::Music => "music",
             Self::Browsing => "browsing",
             Self::Chat => "chat and calls",
             Self::Work => "work and files",
@@ -65,6 +70,7 @@ impl Group {
             Self::Unsure => "unsure",
             Self::Games => "games",
             Self::Media => "media",
+            Self::Music => "music",
             Self::Browsing => "browsing",
             Self::Chat => "chat",
             Self::Work => "work",
@@ -146,7 +152,12 @@ mod tests {
             ("Microsoft Corporation", "OneDrive.exe", Group::Work),
             ("Microsoft Windows Publisher", "svchost.exe", Group::Windows),
             ("Discord Inc.", "Discord.exe", Group::Chat),
-            ("Spotify AB", "Spotify.exe", Group::Media),
+            ("Spotify AB", "Spotify.exe", Group::Music),
+            ("Amazon.com Services LLC", "Amazon Music.exe", Group::Music),
+            ("Apple Inc.", "iTunes.exe", Group::Music),
+            ("Plex, Inc.", "Plexamp.exe", Group::Music),
+            ("Plex, Inc.", "Plex.exe", Group::Media),
+            ("VideoLAN", "vlc.exe", Group::Media),
             ("Mullvad VPN AB", "mullvad-daemon.exe", Group::Security),
         ] {
             assert_eq!(signed(publisher, file), expected, "{file}");

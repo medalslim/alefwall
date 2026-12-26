@@ -15,7 +15,7 @@ use crate::{
 /// third. Quiet lights are slow, so nobody sees the difference.
 const BUSY: f32 = 0.4;
 /// The height of a row.
-const ROW: f32 = 70.0;
+const ROW: f32 = 46.0;
 /// Seconds in which a tube gets most of the way to a new amount.
 const EASE: f64 = 0.4;
 
@@ -376,12 +376,12 @@ mod tests {
     fn knows_which_rows_are_in_view() {
         let mut t = new();
         assert_eq!(t.in_view(0.0, 500.0), 0..0);
-        // Two groups, with a heading of 40 above each.
-        t.place(vec![40.0, 110.0, 220.0, 290.0]);
+        // Two groups, with a heading of 36 above each.
+        t.place(vec![36.0, 82.0, 164.0, 210.0]);
         assert_eq!(t.in_view(0.0, 500.0), 0..4);
-        assert_eq!(t.in_view(0.0, 40.0), 0..0);
-        assert_eq!(t.in_view(109.0, 100.0), 0..2);
-        assert_eq!(t.in_view(110.0, 111.0), 1..3);
+        assert_eq!(t.in_view(0.0, 36.0), 0..0);
+        assert_eq!(t.in_view(81.0, 83.0), 0..2);
+        assert_eq!(t.in_view(82.0, 83.0), 1..3);
         assert_eq!(t.in_view(900.0, 100.0), 4..4);
     }
 

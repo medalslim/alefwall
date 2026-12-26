@@ -11,6 +11,13 @@ microsoft|gamingservices|games
 microsoft|xboxpcapp|games
 microsoft|minecraft|games
 microsoft|minecraftlauncher|games
+microsoft|teamsupdate|chat
+microsoft|lync|chat
+microsoft|onenotem|work
+microsoft|msaccess|work
+microsoft|mspub|work
+microsoft|visio|work
+microsoft|winproj|work
 microsoft|msmpeng|security
 microsoft|nissrv|security
 microsoft|mpdefendercoreservice|security
@@ -39,18 +46,36 @@ rockstar games|*|games
 gog|*|games
 roblox|*|games
 mojang|*|games
-spotify|*|media
+spotify|*|music
+tidal|*|music
+deezer|*|music
+amazon|amazon music|music
+qobuz|*|music
+xandrie|*|music
+roon labs|*|music
+winamp|*|music
+plex|plexamp|music
+apple|itunes|music
+apple|applemusic|music
+apple|amplibraryagent|music
+soundcloud|*|music
 netflix|*|media
 videolan|*|media
+disney|*|media
+hulu|*|media
+roku|*|media
+obs project|*|media
 plex|*|media
-apple|itunes|media
-apple|applemusic|media
 apple|appletv|media
 apple|*|work
 discord|*|chat
 slack|*|chat
 zoom|*|chat
 telegram|*|chat
+viber|*|chat
+line corporation|*|chat
+cisco|webex|chat
+mattermost|*|chat
 signal|*|chat
 whatsapp|*|chat
 teamspeak|*|chat
@@ -59,6 +84,28 @@ notion|*|work
 adobe|*|work
 github|*|work
 obsidian|*|work
+johannes schindelin|*|work
+anysphere|*|work
+jetbrains|*|work
+docker|*|work
+postman|*|work
+figma|*|work
+canva|*|work
+atlassian|*|work
+gitlab|*|work
+python software foundation|*|work
+node.js|*|work
+openjs foundation|*|work
+box, inc.|*|work
+sync.com|*|work
+backblaze|*|work
+evernote|*|work
+grammarly|*|work
+libreoffice|*|work
+the document foundation|*|work
+autodesk|*|work
+teamviewer|*|work
+anydesk|*|work
 anthropic|*|work
 openai|*|work
 mullvad|*|security
@@ -68,3 +115,18 @@ malwarebytes|*|security
 bitwarden|*|security
 agilebits|*|security
 wireguard|*|security
+openvpn|*|security
+nord|*|security
+nordvpn|*|security
+express vpn|*|security
+expressvpn|*|security
+tailscale|*|security
+eset|*|security
+kaspersky|*|security
+bitdefender|*|security
+avast|*|security
+avg|*|security
+norton|*|security
+sophos|*|security
+trend micro|*|security
+1password|*|security

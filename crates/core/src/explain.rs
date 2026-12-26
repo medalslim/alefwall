@@ -138,10 +138,11 @@ fn guess(facts: &Facts) -> Explanation {
     let calls = facts.ports.iter().any(|port| matches!(port, 3478 | 5349 | 19302));
     let kind_of_game = if facts.left_alone { "" } else { "It's a game app." };
     let (short, what, kind) = match facts.group {
-        Group::Browsing => ("Probably web pages", "Probably the web pages you have open.", "It's a web browser."),
+        Group::Browsing => ("Probably web pages", "Probably the web pages you have open, and any music or video in them.", "It's a web browser."),
         Group::Chat if calls => ("Probably a call", "Probably a call.", "It's a chat app, using ports meant for calls."),
         Group::Chat => ("Probably messages", "Probably messages, and waiting for new ones.", "It's a chat app."),
-        Group::Media => ("Probably streaming", "Probably video or music.", "It's an app for that."),
+        Group::Media => ("Probably streaming", "Probably video.", "It's an app for that."),
+        Group::Music => ("Probably music", "Probably playing or loading music.", "It's an app for that."),
         Group::Games if other.is_some() => ("Probably game service", "Probably online play, friends or game chat.", kind_of_game),
         Group::Games => ("Probably game service", "Probably its store, sign-in or updates.", kind_of_game),
         Group::Work => ("Probably syncing", "Probably syncing files or checking for changes.", "It's an app for work or files."),
@@ -205,7 +206,7 @@ mod tests {
     #[test]
     fn reads_well() {
         let e = explain(&facts(Group::Browsing, &[443; 9]));
-        assert_eq!((&*e.what, &*e.why), ("Probably the web pages you have open.", "It's a web browser. It has 9 connections, all of the kind that websites use."));
+        assert_eq!((&*e.what, &*e.why), ("Probably the web pages you have open, and any music or video in them.", "It's a web browser. It has 9 connections, all of the kind that websites use."));
         assert_eq!(explain(&facts(Group::Games, &[443, 27020])).why, "It's a game app. It has 2 connections, including port 27020 for Steam.");
         assert_eq!(explain(&facts(Group::Other, &[443; 5])).what, "Purpose unknown.");
         assert_eq!(explain(&Facts { minutes: 58, ..facts(Group::Other, &[443]) }).short, "Probably just waiting");

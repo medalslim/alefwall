@@ -191,8 +191,8 @@ impl Entry {
     pub fn height(&self) -> f32 {
         match self {
             Self::News(lines) => 46.0 + 20.0 * lines.len() as f32,
-            Self::Heading { .. } => 40.0,
-            Self::App(_) => 70.0,
+            Self::Heading { .. } => 36.0,
+            Self::App(_) => 46.0,
         }
     }
 }

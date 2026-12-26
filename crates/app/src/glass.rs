@@ -36,7 +36,7 @@ impl Tone {
 
 /// Heights in the window's own units.
 pub const TUBE: f32 = 24.0;
-const LINE: f32 = 56.0;
+const LINE: f32 = 36.0;
 
 pub fn mix(a: f32, b: f32, p: f32) -> f32 {
     a + (b - a) * p
