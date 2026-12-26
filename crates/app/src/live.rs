@@ -811,6 +811,63 @@ mod tests {
         world.apps.iter().find(|app| app.name == name).unwrap_or_else(|| panic!("{name}"))
     }
 
+    /// Compares with netstat, on the PC it runs on. Prints counts only.
+    /// cargo test -p alefwall -- --ignored --nocapture nothing_that_windows_lists
+    #[test]
+    #[ignore = "depends on this PC"]
+    fn nothing_that_windows_lists_is_missing() {
+        type Row = (bool, IpAddr, u16, Option<(IpAddr, u16)>, u32);
+        let netstat = || -> HashSet<Row> {
+            let said = std::process::Command::new("C:\\Windows\\System32\\netstat.exe").arg("-ano").output().unwrap().stdout;
+            let end = |text: &str| -> Option<(IpAddr, u16)> {
+                let (address, port) = text.rsplit_once(':')?;
+                let address = address.trim_matches(['[', ']']).split('%').next()?;
+                Some((address.parse::<IpAddr>().ok()?.to_canonical(), port.parse().ok()?))
+            };
+            let said = String::from_utf8_lossy(&said).into_owned();
+            said.lines().filter_map(|line| {
+                let words: Vec<_> = line.split_whitespace().collect();
+                let (udp, pid) = (*words.first()? == "UDP", words.last()?.parse().ok()?);
+                let (local, port) = end(words.get(1)?)?;
+                let to = end(words[2]).filter(|to| to.1 != 0);
+                (pid != 0).then_some((udp, local, port, to, pid))
+            }).collect()
+        };
+        lines::listing(true);
+        doors::reading(true);
+        let folder = std::env::temp_dir().join(format!("alefwall-netstat-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut look = source(Here::open(&folder, None), Counting::default());
+        let (mut links, mut open, mut missing) = (0, 0, 0);
+        for _ in 0..5 {
+            let before = netstat();
+            let world = look();
+            let after = netstat();
+            let rows: HashSet<_> = world.lines.as_ref().unwrap().all.iter().map(|line| (line.ends.local, line.ends.local_port, line.ends.remote, line.ends.port, line.ends.pid)).collect();
+            let ports = world.ports.as_ref().unwrap();
+            let doors: HashSet<_> = ports.network.iter().chain(&ports.here).flat_map(|app| &app.ports).flat_map(|port| port.pids.iter().map(|pid| (port.number, *pid))).collect();
+            for (udp, local, port, to, pid) in before.intersection(&after) {
+                match to {
+                    // Pairs inside this PC are no traffic.
+                    Some((remote, _)) if remote.is_loopback() || remote == local => {}
+                    Some((remote, end)) if !udp => {
+                        links += 1;
+                        missing += usize::from(!rows.contains(&(*local, *port, *remote, *end, *pid)));
+                    }
+                    _ => {
+                        open += 1;
+                        missing += usize::from(!doors.contains(&(*port, *pid)));
+                    }
+                }
+            }
+        }
+        lines::listing(false);
+        doors::reading(false);
+        std::fs::remove_dir_all(folder).unwrap();
+        println!("5 looks: {links} connections and {open} open ports in Windows' own list, {missing} of them missing here");
+        assert!(links + open > 0 && missing == 0);
+    }
+
     #[test]
     fn says_only_what_is_known() {
         let world = pretend(Vpn::On, false);
