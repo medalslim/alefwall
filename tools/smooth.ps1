@@ -2,15 +2,20 @@
 Example: smooth.ps1 -Only normal,apps200 -Seconds 15
 The busy test uses our own load program: below normal priority, at most 60 seconds, ended by
 the file target\STOP-TESTS, and only when nothing else heavy is running.
-"limits" is ordinary traffic, and "large" the same in a window that fills a screen. At 100 % scaling it fails above 20 MB or 3 % of one core. #>
-param([string]$Only = '', [int]$Seconds = 15, [string]$Scale = '1', [string]$Live = '')
+"limits" is ordinary traffic, and "large" the same in a window that fills a screen. In "full"
+and "fulllarge" every row in sight is busy. -Exe times another build, to compare. At 100 % scaling it fails above 20 MB or 3 % of one core. #>
+param([string]$Only = '', [int]$Seconds = 15, [string]$Scale = '1', [string]$Live = '', [string]$Exe = '')
 $ErrorActionPreference = 'Stop'; $Only = $Only -replace ' ', ','
 $root = Split-Path $PSScriptRoot; $exe = "$root\target\trial\release\alefwall.exe"; $stop = "$root\target\STOP-TESTS"
+if ($Exe) { $exe = (Resolve-Path $Exe).Path }
 $tests = [ordered]@{
     normal   = @{}
     watch    = @{ ACT = 'watch' }
     limits   = @{ ACT = 'watch'; LIVE = 'counting' }
     large    = @{ ACT = 'watch'; LIVE = 'counting'; SIZE = '1920x1009' }
+    full     = @{ ACT = 'watch'; APPS = '20' }
+    fulllarge = @{ ACT = 'watch'; APPS = '20'; SIZE = '1920x1009' }
+    scrolllarge = @{ ACT = 'scroll'; APPS = '200'; SIZE = '1920x1009' }
     behind   = @{ ACT = 'watch'; LIVE = 'counting' }
     jumping  = @{ ACT = 'watch'; DATA = 'wild'; DATA_EACH = '1000' }
     apps200  = @{ APPS = '200' }
@@ -62,7 +67,7 @@ try {
         if (-not $app.WaitForExit(8000)) { Write-Output "[$name] did not finish" }
         $text = Get-Content "$folder\smooth.txt" -Raw -ErrorAction SilentlyContinue
         if ($text -match 'cycles (\d+)') {
-            if ($name -in 'limits', 'large', 'behind' -and $Scale -eq '1' -and ($mb -gt 20 -or [double]$Matches[1] / $speed -gt 0.03)) { $over++; Write-Output "[$name] OVER THE LIMIT of 20 MB and 3 %" }
+            if ($name -in 'limits', 'large', 'full', 'fulllarge', 'behind' -and $Scale -eq '1' -and ($mb -gt 20 -or [double]$Matches[1] / $speed -gt 0.03)) { $over++; Write-Output "[$name] OVER THE LIMIT of 20 MB and 3 %" }
             $text = $text -replace 'cycles \d+', "processor $([math]::Round([double]$Matches[1] / $speed * 100, 2)) % of one core; $mb MB; exit $($app.ExitCode)"
         }
         Write-Output "[$name, scaling $Scale] $text"

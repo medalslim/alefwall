@@ -4,18 +4,19 @@
 
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 
-use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{Image, Model, ModelRc, VecModel};
 
 use crate::{
     book::{App, State, World},
     feed::{Feed, Health},
-    glass::{self, SPLIT, TRY, Tone, Tube},
+    glass::{self, Lane, SPLIT, Stream, TRY, Tone, Tube},
 };
 
 /// The height of a row.
 const ROW: f32 = 46.0;
-/// A lane reaches a new amount in three times this many seconds, so in about 0.8.
-const EASE: f64 = 0.8 / 3.0;
+/// A lane reaches a larger amount in about half a second, and lets go of one more slowly, so
+/// that a short burst is not over at once. It takes three times these seconds.
+const EASE: [f64; 2] = [0.5 / 3.0, 0.9 / 3.0];
 
 /// A number that asks for a new picture when it changes. Each app has its own, so that
 /// one app never makes another be drawn again.
@@ -35,6 +36,10 @@ struct Flow {
     /// How much is downloaded and uploaded, on its way to the newest amounts.
     power: [f32; 2],
     target: [f32; 2],
+    /// The same on the scale of its streams, which says how strong and how fast they are, and how
+    /// far they have come. That is the sum of all speeds so far, so nothing jumps when one changes.
+    pace: [f32; 2],
+    place: [f64; 2],
     /// Seconds since it was last blocked or allowed. None when that is long over.
     since: Option<f64>,
     /// The last picture showed something that has to be cleared up.
@@ -44,14 +49,14 @@ struct Flow {
     light: Turn,
 }
 
-/// A picture of lights: its colour, which lane, how much, and for what size.
-type Which = (u8, bool, usize, i32, u32);
-/// The long ones are only needed while the window draws itself. In bytes.
-const MOST: usize = 500_000;
 
 impl Flow {
-    fn new(app: &App) -> Self {
+    /// `nth` makes each begin at another place, so that rows don't move in step.
+    fn new(app: &App, nth: usize) -> Self {
+        let begin = |lane: usize| ((nth * 2 + lane) as f64 * 0.618_034).fract() * f64::from(glass::SPAN);
         Self {
+            pace: app.power.map(glass::pace),
+            place: [begin(0), begin(1)],
             power: app.power,
             target: app.power,
             since: None,
@@ -80,16 +85,16 @@ pub struct Traffic {
     calm: bool,
     /// An open tube looks the same in every row. For one size.
     tube: RefCell<Option<((u32, u32), Image)>>,
-    /// One light for each colour and amount, for the copies.
-    light: RefCell<HashMap<Which, SharedPixelBuffer<Rgba8Pixel>>>,
-    /// Rows with the same colour and amount share a picture.
-    lights: RefCell<HashMap<Which, SharedPixelBuffer<Rgba8Pixel>>>,
+    /// The streams for each colour and amount, for one size.
+    streams: RefCell<HashMap<(u8, usize, u32), Stream>>,
+    /// All lanes without light share a picture. For one size.
+    dark: RefCell<Option<((i32, u32), Image)>>,
 }
 
 impl Traffic {
     pub fn new(world: Arc<World>, feed: Feed<Arc<World>>) -> Self {
         Self {
-            flows: world.apps.iter().map(Flow::new).collect(),
+            flows: world.apps.iter().enumerate().map(|(nth, app)| Flow::new(app, nth)).collect(),
             world,
             time: 0.0,
             shown: Vec::new(),
@@ -99,8 +104,8 @@ impl Traffic {
             fresh: false,
             calm: false,
             tube: RefCell::default(),
-            light: RefCell::default(),
-            lights: RefCell::default(),
+            streams: RefCell::default(),
+            dark: RefCell::default(),
         }
     }
 
@@ -197,30 +202,32 @@ impl Traffic {
         }
     }
 
-    /// One light of a lane, or nothing for a tube without open lanes.
-    pub fn light(&self, app: usize, up: bool, s: f32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    /// Whether there is a stream in a lane.
+    pub fn streams(&self, app: usize, up: bool) -> bool {
+        self.open(app) && self.flows[app].pace[usize::from(up)] > 0.0
+    }
+
+    /// What is in a lane now and where its picture begins, or nothing for a tube without open
+    /// lanes.
+    pub fn lane(&self, app: usize, up: bool, s: f32) -> Option<(Lane, usize)> {
         if !self.open(app) {
             return None;
         }
-        let (tone, level) = (self.flows[app].tone, self.level(app, up));
-        let mut all = self.light.borrow_mut();
-        if all.len() > 200 {
-            all.clear();
-        }
-        Some(all.entry((tone as u8, up, level, 0, s.to_bits())).or_insert_with(|| glass::light(tone, up, level, s)).clone())
+        let (flow, lane) = (&self.flows[app], usize::from(up));
+        Some((Lane::new(flow.tone, flow.pace[lane], s, &mut self.streams.borrow_mut()), glass::start(up, flow.place[lane], s)))
     }
 
-    /// The same for the whole lane and one light more, for the window's own drawing.
-    pub fn strip(&self, app: usize, up: bool, long: i32, s: f32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
-        let one = self.light(app, up, s)?;
-        let (tone, level) = (self.flows[app].tone, self.level(app, up));
-        let mut all = self.lights.borrow_mut();
-        // Those of another window size are of no use any more.
-        all.retain(|which, _| (which.3, which.4) == (long, s.to_bits()));
-        if all.values().map(|strip| strip.as_bytes().len()).sum::<usize>() > MOST {
-            all.clear();
+    /// The same as a picture, for the window's own drawing.
+    pub fn picture(&self, app: usize, up: bool, long: i32, s: f32) -> Option<Image> {
+        let (lane, start) = self.lane(app, up, s)?;
+        if self.streams(app, up) {
+            return Some(lane.image(start, long));
         }
-        Some(all.entry((tone as u8, up, level, long, s.to_bits())).or_insert_with(|| glass::lights(&one, long)).clone())
+        let (size, mut kept) = ((long, s.to_bits()), self.dark.borrow_mut());
+        if kept.as_ref().is_none_or(|(was, _)| *was != size) {
+            *kept = Some((size, lane.image(0, long)));
+        }
+        kept.as_ref().map(|(_, lane)| lane.clone())
     }
 
     /// Whether anything can go through the tube of an app.
@@ -248,7 +255,7 @@ impl Traffic {
         for (i, app) in new.apps.iter().enumerate() {
             match self.flows.get_mut(i) {
                 Some(flow) => flow.target = app.power,
-                None => self.flows.push(Flow::new(app)),
+                None => self.flows.push(Flow::new(app, i)),
             }
         }
         (self.world, self.fresh) = (new, true);
@@ -264,6 +271,7 @@ impl Traffic {
         for (app, flow) in self.flows.iter_mut().enumerate() {
             if flow.power != flow.target && (calm || !seen.contains(&app)) {
                 flow.power = flow.target;
+                flow.pace = flow.target.map(glass::pace);
                 flow.light.again();
                 flow.light.again();
             }
@@ -285,28 +293,35 @@ impl Traffic {
     }
 
     /// Moves time on and asks for new pictures of the rows in `view` whose amounts look
-    /// different now. The lights themselves are moved by the window, all together.
+    /// different now. The lights are moved on here, and shown by lanes.rs.
     /// Returns whether anything is moving.
     pub fn pass(&mut self, seconds: f64, view: Range<usize>) -> bool {
         self.listen();
         self.time += seconds;
         let mut moving = false;
-        let ease = 1.0 - (-seconds / EASE).exp() as f32;
+        let ease = EASE.map(|ease| 1.0 - (-seconds / ease).exp() as f32);
         for row in view.start.min(self.shown.len())..view.end.min(self.shown.len()) {
             let app = self.shown[row];
-            let before = [false, true].map(|up| self.level(app, up));
             let flow = &mut self.flows[app];
             for (power, target) in flow.power.iter_mut().zip(flow.target) {
-                *power += (target - *power) * ease;
+                *power += (target - *power) * ease[usize::from(target < *power)];
                 if (target - *power).abs() < 0.003 {
                     *power = target;
                 }
+            }
+            for lane in 0..2 {
+                let (pace, target) = (&mut flow.pace[lane], glass::pace(flow.target[lane]));
+                *pace += (target - *pace) * ease[usize::from(target < *pace)];
+                if (target - *pace).abs() < 0.002 {
+                    *pace = target;
+                }
+                flow.place[lane] = (flow.place[lane] + glass::speed(*pace) * seconds) % f64::from(glass::SPAN);
             }
             let since = flow.since;
             flow.since = since.map(|s| s + seconds).filter(|&s| s < f64::from(SPLIT));
             let tube = self.tube(app);
             let busy = tube.changing() || tube.trying();
-            let now = [false, true].map(|up| self.level(app, up));
+            let streaming = [false, true].map(|up| self.streams(app, up)).contains(&true);
             let flow = &mut self.flows[app];
             // Once more after it has split or joined, for the last picture.
             if since.is_some() {
@@ -316,7 +331,7 @@ impl Traffic {
                 flow.light.again();
             }
             flow.unsettled = busy;
-            moving |= busy || since.is_some() || before != now || now != [0; 2] || flow.power != flow.target;
+            moving |= busy || since.is_some() || streaming || flow.power != flow.target;
         }
         moving
     }
@@ -360,12 +375,9 @@ mod tests {
         let (still, light) = (stills(&t), lights(&t));
         assert!((0..20).all(|_| t.pass(0.05, ALL)), "the window still moves the lights");
         assert_eq!((stills(&t), lights(&t)), (still, light));
-        assert_eq!(t.lights.borrow().len(), 0);
-        assert!(t.strip(0, false, 300, 1.0).is_some() && t.strip(4, false, 300, 1.0).is_none(), "nothing goes through a blocked one");
-        (0..100).for_each(|_| _ = t.strip(0, false, 300, 1.0));
-        assert_eq!(t.lights.borrow().len(), 1);
-        (301..320).for_each(|long| _ = t.strip(0, false, long, 1.0));
-        assert_eq!(t.lights.borrow().len(), 1, "old sizes go");
+        assert!(t.picture(0, false, 300, 1.0).is_some() && t.picture(4, false, 300, 1.0).is_none(), "nothing goes through a blocked one");
+        (0..100).for_each(|_| _ = t.picture(0, false, 300, 1.0));
+        assert_eq!(t.streams.borrow().len(), 2);
     }
 
     #[test]
@@ -391,10 +403,38 @@ mod tests {
             for _ in 0..60 {
                 let before = t.flows[1].power[0];
                 t.pass(1.0 / 60.0, ALL);
-                assert!((t.flows[1].power[0] - before).abs() < 0.065);
+                assert!((t.flows[1].power[0] - before).abs() < 0.096);
             }
             assert!((t.flows[1].power[0] - target).abs() < 0.05, "there after a second");
         }
+    }
+
+    /// However the amount jumps, a light only ever goes on, by no more than the fastest one does.
+    #[test]
+    fn each_lane_goes_its_own_way_and_never_jumps() {
+        let mut t = all_apps();
+        t.state.blocked.clear();
+        let round = f64::from(glass::SPAN);
+        let ahead = |t: &Traffic, before: [f64; 2]| [0, 1].map(|lane| (t.flows[1].place[lane] - before[lane]).rem_euclid(round));
+        for target in [[1.0, 0.1], [0.05, 0.9], [0.0, 0.3], [0.7, 0.7]] {
+            t.flows[1].target = target;
+            let mut last = [None; 2];
+            for _ in 0..120 {
+                let before = t.flows[1].place;
+                t.pass(1.0 / 60.0, ALL);
+                for (step, last) in ahead(&t, before).into_iter().zip(&mut last) {
+                    assert!((14.0 / 60.0 - 1e-9..=184.1 / 60.0).contains(&step), "{step}");
+                    assert!(last.is_none_or(|last: f64| (last - step).abs() < 0.35), "a soft change of speed");
+                    *last = Some(step);
+                }
+            }
+        }
+        // The same time in other steps is the same way.
+        let (mut one, mut other) = (all_apps(), all_apps());
+        (0..60).for_each(|_| _ = one.pass(1.0 / 60.0, ALL));
+        (0..50).for_each(|_| _ = other.pass(1.0 / 50.0, ALL));
+        assert!((one.flows[0].place[0] - other.flows[0].place[0]).abs() < 0.5);
+        assert_ne!(one.flows[0].place[0], one.flows[0].place[1]);
     }
 
     #[test]
@@ -453,7 +493,7 @@ mod tests {
         let t = Traffic::new(world.clone(), Feed::start(world.clone(), || Duration::from_secs(9), move || world.clone()));
         let empty = Image::default().size();
         assert_eq!([t.still(1, 90.0, 1.0), t.attempt(1, 90.0, 1.0), t.hour(1, 90.0, 20.0, 1.0)].map(|i| i.size()), [empty; 3]);
-        assert!(t.level(1, false) == 0 && !t.busy(1) && t.strip(1, true, 90, 1.0).is_none());
+        assert!(t.level(1, false) == 0 && !t.busy(1) && t.picture(1, true, 90, 1.0).is_none());
         t.turns(1);
     }
 

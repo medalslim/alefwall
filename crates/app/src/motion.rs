@@ -146,9 +146,7 @@ impl Mover {
             let view = crate::in_view(&window, &traffic);
             self.idle = !traffic.pass(passed.min(0.15), view);
             if !self.idle {
-                // A late frame goes as far as the ones it stands for, in whole steps.
-                let frames = (passed.min(0.15) / self.frame).round().max(1.0) as i32;
-                lanes::step(&window, &traffic, frames, self.frame);
+                lanes::step(&window, &traffic);
             }
             #[cfg(feature = "trial")]
             if !self.idle {

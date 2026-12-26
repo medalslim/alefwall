@@ -64,11 +64,12 @@ conflict card. Only sample data has switches to block with.
 
 - **Tubes** (`crates/app/src/glass.rs`, `crates/app/src/traffic.rs`). Each app has two lanes. The
   top one is download and runs left, to your PC. The bottom one is upload and runs right, to the
-  internet. More data is longer and brighter, never faster. A blocked tube is split with a red rim,
+  internet. More data flows faster and is brighter. A blocked tube is split with a red rim,
   and a try lights the rim.
-- **Movement** (`crates/app/src/motion.rs`, `crates/app/src/lanes.rs`). All lanes share one clock,
-  one speed and one spacing, whether the window is in front or not. The lights are copied straight to
-  the window, so moving them doesn't draw the rest again. Minimised, covered or in another view,
+- **Movement** (`crates/app/src/motion.rs`, `crates/app/src/lanes.rs`). Each lane flows
+  at its own speed, by parts of a pixel, and changes speed smoothly. The speed follows the amount
+  on a scale that levels off, so it isn't an exact measure. The lights are copied straight to the
+  window, so moving them doesn't draw the rest again. Minimised, covered or in another view,
   nothing moves; one short check a second remains (`crates/app/src/visible.rs`). If the PC can't keep
   up, or Windows' "Animation effects" is off, all lanes become still bars that show the amount.
 - **Data** (`crates/app/src/feed.rs`) comes in on its own thread. The window picks up what is ready

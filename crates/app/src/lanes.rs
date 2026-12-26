@@ -1,5 +1,5 @@
-//! Moves the lights without drawing the window again. They are ready-made pictures, so a frame
-//! only needs one copy per lane, straight to the window. Everything else is drawn by the
+//! Moves the lights without drawing the window again. A frame only needs one small picture per
+//! lane, straight to the window. Everything else is drawn by the
 //! window itself, and only when it changed.
 //!
 //! The window tells where each lane is while it draws it. Between two drawings nothing is
@@ -7,7 +7,7 @@
 
 use std::{cell::{Cell, RefCell}, collections::HashMap, time::{Duration, Instant}};
 
-use slint::{ComponentHandle, Rgba8Pixel, Weak};
+use slint::{ComponentHandle, Weak};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     Graphics::Gdi::*,
@@ -43,8 +43,9 @@ struct Look {
 #[derive(Default)]
 struct Lanes {
     window: Weak<MainWindow>,
-    /// Screen pixels that all lights have moved, up to one full round.
-    moved: i32,
+    /// Goes up when the lights move, and what it was when the window drew them.
+    steps: u32,
+    shown: u32,
     /// Goes up with each new list of rows.
     lists: u32,
     /// How everything was when it was last drawn, and where the lanes were.
@@ -91,20 +92,19 @@ pub fn new_list() {
 fn before_drawing() {
     let Some(window) = LANES.with_borrow(|lanes| lanes.window.upgrade()) else { return };
     let now = look(&window);
-    let moved = LANES.with_borrow_mut(|lanes| {
+    let drawn = LANES.with_borrow_mut(|lanes| {
         let same = lanes.drawn.as_ref() == Some(&now);
         let echo = std::mem::take(&mut lanes.echo);
-        if same && (echo || window.global::<Glass>().get_moved() == lanes.moved) {
-            return None;
+        if same && (echo || lanes.shown == lanes.steps) {
+            return true;
         }
         lanes.echo = true;
         lanes.places.clear();
-        lanes.drawn = Some(now);
-        Some(lanes.moved)
+        (lanes.drawn, lanes.shown) = (Some(now), lanes.steps);
+        false
     });
-    if let Some(moved) = moved {
+    if !drawn {
         let glass = window.global::<Glass>();
-        glass.set_moved(moved);
         glass.set_drawing(glass.get_drawing().wrapping_add(1));
     }
 }
@@ -129,19 +129,19 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
     unsafe { DefSubclassProc(window, message, w, l) }
 }
 
-/// Moves all lights on and shows them.
-pub fn step(window: &MainWindow, traffic: &Traffic, frames: i32, frame: f64) {
+/// Shows the lights where they are now.
+pub fn step(window: &MainWindow, traffic: &Traffic) {
     let Some(handle) = visible::handle(window.window()) else { return };
     let scale = window.window().scale_factor();
     let now = look(window);
-    let (moved, ready) = LANES.with_borrow_mut(|lanes| {
+    let ready = LANES.with_borrow_mut(|lanes| {
         if lanes.window.upgrade().is_none() {
             lanes.window = window.as_weak();
             // SAFETY: a window of this thread, and the function stays.
             _ = unsafe { SetWindowSubclass(handle, Some(on_message), 1, 0) };
         }
-        lanes.moved = (lanes.moved + frames * glass::stride(scale, frame)) % glass::period(scale);
-        (lanes.moved, lanes.drawn.as_ref() == Some(&now))
+        lanes.steps = lanes.steps.wrapping_add(1);
+        lanes.drawn.as_ref() == Some(&now)
     });
     if !ready {
         window.window().request_redraw();
@@ -160,15 +160,14 @@ pub fn step(window: &MainWindow, traffic: &Traffic, frames: i32, frame: f64) {
             if place.y >= list.1 || place.y + glass::lane_height(scale) <= list.0 {
                 continue;
             }
-            let light = traffic.level(app, up) > 0;
+            let light = traffic.streams(app, up);
             if !std::mem::replace(lit, light) && !light {
                 continue;
             }
-            let Some(one) = traffic.light(app, up, scale) else { continue };
-            let from = if up { glass::period(scale) - moved } else { moved };
-            let (top, end) = (place.y.max(list.0), (place.y + one.height() as i32).min(list.1));
+            let Some((lane, start)) = traffic.lane(app, up, scale) else { continue };
+            let (top, end) = (place.y.max(list.0), (place.y + lane.height()).min(list.1));
             if top < end && place.long > 0 {
-                copies.push((one, from as usize % glass::period(scale) as usize, *place, top, end));
+                copies.push((lane, start, *place, top, end));
             }
         }
         let long = copies.iter().map(|copy| copy.2.long).max().unwrap_or(0);
@@ -180,17 +179,15 @@ pub fn step(window: &MainWindow, traffic: &Traffic, frames: i32, frame: f64) {
         // SAFETY: only for as long as this frame takes, and given back.
         let to = unsafe { GetDC(Some(handle)) };
         let mut line = 0;
-        for (one, from, place, top, end) in &copies {
+        for (lane, start, place, top, end) in &copies {
             if line + end - top > sheet.size.1 {
                 // The lanes so far have to be copied before others take their place.
                 // SAFETY: plain call.
                 _ = unsafe { GdiFlush() };
                 line = 0;
             }
-            let wide = one.width() as usize;
             for y in *top..*end {
-                let start = (y - place.y) as usize * wide;
-                sheet.write(line + y - top, &one.as_slice()[start..start + wide], *from, place.long as usize);
+                lane.line((y - place.y) as usize, *start, sheet.line(line + y - top, place.long as usize));
             }
             // SAFETY: both are there, and the sheet has these lines.
             _ = unsafe { BitBlt(to, place.x, *top, place.long, end - top, Some(sheet.dc), 0, line, SRCCOPY) };
@@ -245,18 +242,11 @@ impl Sheet {
         }
     }
 
-    /// One line: the same light again and again, the first one from its dot `first` on.
-    fn write(&mut self, line: i32, one: &[Rgba8Pixel], first: usize, long: usize) {
-        assert!((0..self.size.1).contains(&line) && long <= self.size.0 as usize && first < one.len());
+    /// The dots of one line.
+    fn line(&mut self, line: i32, long: usize) -> &mut [u32] {
+        assert!((0..self.size.1).contains(&line) && long <= self.size.0 as usize);
         // SAFETY: a whole line of the picture, as checked, and Windows is done with it.
-        let to = unsafe { std::slice::from_raw_parts_mut(self.dots.add((line * self.size.0) as usize), long) };
-        let (start, rest) = to.split_at_mut(long.min(one.len()));
-        for (to, p) in start.iter_mut().zip(one[first..].iter().chain(&one[..first])) {
-            *to = u32::from_le_bytes([p.b, p.g, p.r, 255]);
-        }
-        for part in rest.chunks_mut(one.len()) {
-            part.copy_from_slice(&start[..part.len()]);
-        }
+        unsafe { std::slice::from_raw_parts_mut(self.dots.add((line * self.size.0) as usize), long) }
     }
 }
 

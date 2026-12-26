@@ -69,6 +69,8 @@ pub fn paced(rate: motion::Rate) {
 pub fn stepped(due: Instant, begun: Instant, each: f64, full: bool) {
     LOG.with_borrow_mut(|log| {
         if log.on {
+            // The lights are drawn apart from the rest, so a slow computer is slow here too.
+            hold_up(log);
             log.frames.push(Frame { due, each, begun, drawn: Some(Instant::now()), full });
         }
     });

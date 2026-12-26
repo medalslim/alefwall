@@ -94,9 +94,8 @@ component Lane inherits Rectangle {
     in property <length> bottom;
     clip: true;
     if !Glass.resting && Glass.open(root.app, root.turn): Image {
-        property <int> period: Glass.period(1px / 1phx);
-        x: (root.up ? Glass.moved - self.period : -Glass.moved) * 1phx;
-        width: root.width + self.period * 1phx;
+        x: 0;
+        width: root.width;
         height: root.height;
         source: Glass.lights(root.app, root.up, Glass.drawing, root.absolute-position.x / 1px, root.absolute-position.y / 1px, root.width / 1px, root.top / 1px, root.bottom / 1px, 1px / 1phx);
     }

@@ -54,12 +54,9 @@ export global Glass {
     // Whether anything can go through a tube, and how much is in a lane, from 0 to 1.
     pure callback open(app: int, turn: int) -> bool;
     pure callback level(app: int, up: bool, turn: int) -> float;
-    // The lights of a lane as one long picture, which moves by `moved` screen pixels, the same
-    // for all, up to one `period`. Between two drawings lanes.rs moves it, so it is told where
-    // the lane is: x, y and width, and from where to where the list goes.
+    // A lane with its lights as they are now. Between two drawings lanes.rs moves them, so it is
+    // told where the lane is: x, y and width, and from where to where the list goes.
     pure callback lights(app: int, up: bool, drawing: int, x: float, y: float, width: float, top: float, bottom: float, scale: float) -> image;
-    pure callback period(scale: float) -> int;
-    in property <int> moved;
     in property <int> drawing;
     // Nothing moves, so the lanes show plain bars.
     in property <bool> resting;

@@ -2,6 +2,8 @@
 //! bending. The background is made once per window size. Everything else is
 //! see-through and lies on top of it.
 
+use std::{collections::HashMap, rc::Rc};
+
 use slint::{Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 
 type Colour = [f32; 3];
@@ -43,9 +45,13 @@ const LANE: f32 = 6.0;
 const INSET: f32 = 12.0;
 /// The empty lane. Solid, so that a strip of lights needs nothing below it.
 const GROOVE: [u8; 3] = [0x1c, 0x1c, 0x1f];
-/// From one light to the next. The same everywhere, so that nothing ever changes its pace.
-const SPAN: f32 = 120.0;
-/// Steps between no light and the longest and brightest one.
+/// After this much of a lane its stream repeats.
+pub const SPAN: f32 = 240.0;
+/// Over how much of a lane's ends the stream comes and goes.
+const FADE: f32 = 26.0;
+/// Pictures between no stream and the strongest one. What lies between two of them is mixed.
+const STEPS: usize = 12;
+/// Steps of a still bar, from nothing to the longest one.
 pub const LEVELS: usize = 24;
 const LINE: f32 = 36.0;
 
@@ -482,57 +488,137 @@ pub fn level(power: f32) -> usize {
     if power <= 0.0 { 0 } else { ((power * LEVELS as f32).round() as usize).clamp(1, LEVELS) }
 }
 
-/// Screen pixels from one light to the next.
-pub fn period(s: f32) -> i32 {
-    pixels(SPAN, s) as i32
-}
-
 pub fn lane_height(s: f32) -> i32 {
     pixels(LANE, s) as i32
 }
 
-/// Screen pixels the light moves in one frame, always whole ones: anything else would make
-/// it tremble. About 60 units a second on every screen.
-pub fn stride(s: f32, frame: f64) -> i32 {
-    ((60.0 * f64::from(s) * frame).round() as i32).max(1)
+/// Units a second that a stream moves, for an amount from 0 to 1. On a scale
+/// where ten times as much is always the same step, or all but the largest would crawl.
+pub fn speed(pace: f32) -> f64 {
+    14.0 + 170.0 * f64::from(pace.clamp(0.0, 1.0)).powf(1.5)
 }
 
-/// One light of a lane with the way to the next. From here on it is only repeated and moved.
+/// Such a scale, up to 1 for the most. Any traffic at all can be seen.
+pub fn pace(power: f32) -> f32 {
+    if power <= 0.0 { 0.0 } else { (1.0 + 0.464 * power.ln()).clamp(0.12, 1.0) }
+}
+
+/// Parts of a screen pixel. A slow stream moves by less than a whole one in each frame.
+const PARTS: usize = 256;
+
+/// Where in its picture a lane begins when its stream has gone `place` units.
 /// Downloads run to the left, uploads to the right.
-pub fn light(tone: Tone, up: bool, level: usize, s: f32) -> SharedPixelBuffer<Rgba8Pixel> {
-    let (span, rows) = (pixels(SPAN, s), pixels(LANE, s));
-    let part = level as f32 / LEVELS as f32;
-    let (colour, strength) = tone.light();
-    // The weakest steps fade out, so that a lane never goes dark at once.
-    let bright = mix(0.5, 1.0, part) * strength * (level as f32 / 4.0).min(1.0);
-    let (tail, round) = (mix(14.0, 100.0, part) * s, rows as f32 / 2.0);
-    let mut one = SharedPixelBuffer::<Rgba8Pixel>::new(span as u32, rows as u32);
-    for (i, p) in one.make_mut_slice().iter_mut().enumerate() {
-        *p = Rgba8Pixel::new(GROOVE[0], GROOVE[1], GROOVE[2], 255);
-        let (x, y) = ((i % span) as f32 + 0.5, (i / span) as f32 + 0.5 - round);
-        // How far behind the head.
-        let back = if up { tail - x } else { x };
-        if back <= 0.0 || back >= tail {
-            continue;
-        }
-        // Round in front, thin at the back.
-        let half = if back < round { (round * round - (round - back).powi(2)).sqrt() } else { round * mix(1.0, 0.45, back / tail) };
-        let a = bright * (1.0 - back / tail) * (half - y.abs() + 0.5).clamp(0.0, 1.0);
-        let on = |i: usize| mix(GROOVE[i].into(), colour[i], a).round() as u8;
-        *p = Rgba8Pixel::new(on(0), on(1), on(2), 255);
-    }
-    one
+pub fn start(up: bool, place: f64, s: f32) -> usize {
+    let round = pixels(SPAN, s) * PARTS;
+    let at = ((place / f64::from(SPAN)).rem_euclid(1.0) * round as f64) as usize;
+    if up { round - at.min(round - 1) - 1 } else { at.min(round - 1) }
 }
 
-/// The same light again and again, as long as the lane and one more.
-pub fn lights(one: &SharedPixelBuffer<Rgba8Pixel>, long: i32) -> SharedPixelBuffer<Rgba8Pixel> {
-    let span = one.width() as usize;
-    let wide = long.max(0) as usize + span;
-    let mut out = SharedPixelBuffer::<Rgba8Pixel>::new(wide as u32, one.height());
-    for (line, one) in out.make_mut_slice().chunks_exact_mut(wide).zip(one.as_slice().chunks_exact(span)) {
-        line.chunks_mut(span).for_each(|part| part.copy_from_slice(&one[..part.len()]));
+/// An empty lane.
+const DARK: u32 = dot(GROOVE[0], GROOVE[1], GROOVE[2]);
+
+const fn dot(r: u8, g: u8, b: u8) -> u32 {
+    u32::from_le_bytes([b, g, r, 255])
+}
+
+/// `part` of 256 from one colour to another, two of its bytes at a time.
+fn between(a: u32, b: u32, part: u32) -> u32 {
+    const HALF: u32 = 0x00ff_00ff;
+    let two = |a: u32, b: u32| (a & HALF) * (256 - part) + (b & HALF) * part;
+    two(a, b) >> 8 & HALF | two(a >> 8, b >> 8) & !HALF
+}
+
+/// A picture of a stream, once around, in blue, green, red and 255.
+pub type Stream = Rc<Vec<u32>>;
+
+/// The stream of a lane, for one of the steps. Slow swells of two lengths, so that it doesn't
+/// look like a row of the same thing. More is brighter and thicker.
+fn stream(tone: Tone, step: usize, s: f32) -> Vec<u32> {
+    let (span, rows) = (pixels(SPAN, s), pixels(LANE, s));
+    let (colour, strength) = tone.light();
+    let p = step as f32 / STEPS as f32;
+    let mut out = vec![DARK; span * rows];
+    for x in 0..span {
+        let w = std::f32::consts::TAU * (x as f32 + 0.5) / span as f32 * 2.0;
+        let v = 0.5 + 0.5 * (0.62 * w.sin() + 0.38 * (w / 2.0 + 1.3).sin());
+        let k = v.max(0.0).powf(3.2 - 2.2 * p);
+        let bright = (8.0 * p).min(1.0) * (0.2 * p + k * (0.35 + 0.6 * p)).min(1.0) * strength;
+        let half = 1.4 + 1.7 * (0.4 + 0.6 * k);
+        for y in 0..rows {
+            let off = ((y as f32 + 0.5) / s - LANE / 2.0).abs();
+            let a = bright * smooth((half - off) / 1.8);
+            let on = |i: usize| mix(GROOVE[i].into(), colour[i], a).round() as u8;
+            out[y * span + x] = dot(on(0), on(1), on(2));
+        }
     }
     out
+}
+
+/// What is in a lane now: two neighbouring steps, and how much of the second.
+pub struct Lane {
+    steps: [Stream; 2],
+    part: u32,
+    rows: usize,
+    fade: usize,
+}
+
+impl Lane {
+    /// `kept` has the pictures that were made before.
+    pub fn new(tone: Tone, pace: f32, s: f32, kept: &mut HashMap<(u8, usize, u32), Stream>) -> Self {
+        let at = pace.clamp(0.0, 1.0) * STEPS as f32;
+        let first = (at as usize).min(STEPS - 1);
+        // A handful of colours and steps are in use at once. Making one again takes no time.
+        if kept.len() > 40 {
+            kept.clear();
+        }
+        let steps = [first, first + 1].map(|step| kept.entry((tone as u8, step, s.to_bits())).or_insert_with(|| stream(tone, step, s).into()).clone());
+        let part = ((at - first as f32) * 256.0) as u32;
+        Self { steps, part, rows: pixels(LANE, s), fade: pixels(FADE, s) }
+    }
+
+    pub fn height(&self) -> i32 {
+        self.rows as i32
+    }
+
+    /// One line of it, from `start` on. At both ends the stream comes and goes softly.
+    pub fn line(&self, y: usize, start: usize, to: &mut [u32]) {
+        let (span, long) = (self.steps[0].len() / self.rows, to.len());
+        let [one, other] = [0, 1].map(|i| &self.steps[i][y * span..(y + 1) * span]);
+        let (first, part) = (start / PARTS % span, (start % PARTS) as u32);
+        let (once, rest) = to.split_at_mut(long.min(span));
+        let here = |x: usize| between(one[x], other[x], self.part);
+        // In two pieces, so that each is one plain run.
+        let mut last = here(first);
+        let ways = (first + 1..span).chain(0..=first);
+        for (to, x) in once.iter_mut().zip(ways) {
+            let next = here(x);
+            *to = between(last, next, part);
+            last = next;
+        }
+        for part in rest.chunks_mut(span) {
+            part.copy_from_slice(&once[..part.len()]);
+        }
+        for i in 0..self.fade.min(long) {
+            let t = (2 * i as u32 + 1) * 128 / self.fade as u32;
+            let lit = t * t * (768 - 2 * t) >> 16;
+            to[i] = between(DARK, to[i], lit);
+            to[long - 1 - i] = between(DARK, to[long - 1 - i], lit);
+        }
+    }
+
+    /// The same as a picture, for when the window draws itself.
+    pub fn image(&self, start: usize, long: i32) -> Image {
+        let wide = long.max(1) as usize;
+        let (mut line, mut out) = (vec![0; wide], SharedPixelBuffer::<Rgb8Pixel>::new(wide as u32, self.rows as u32));
+        for (y, to) in out.make_mut_slice().chunks_exact_mut(wide).enumerate() {
+            self.line(y, start, &mut line);
+            for (to, from) in to.iter_mut().zip(&line) {
+                let [b, g, r, _] = from.to_le_bytes();
+                *to = Rgb8Pixel::new(r, g, b);
+            }
+        }
+        Image::from_rgb8(out)
+    }
 }
 
 /// The red end of a blocked tube, and the red light inside it.
@@ -693,38 +779,83 @@ mod tests {
                 let size = (pixels(402.0, s) as u32, pixels(TUBE, s) as u32);
                 assert_eq!([t.still(402.0, s), t.attempt(402.0, s)].map(|i| (i.size().width, i.size().height)), [size; 2]);
             }
-            let lights = lights(&super::light(Tone::Through, true, 9, s), 378);
-            assert_eq!((lights.width() as i32, lights.height() as usize), (378 + period(s), pixels(LANE, s)));
+            let lane = Lane::new(Tone::Through, 0.4, s, &mut HashMap::new()).image(700, 378).size();
+            assert_eq!((lane.width, lane.height as i32), (378, lane_height(s)));
         }
     }
 
-    /// Moving on by one light brings back the same picture, so going round shows no jump.
+    /// The middle line of a lane that is `long`.
+    fn line(pace: f32, start: usize, long: usize, s: f32) -> Vec<u32> {
+        let (lane, mut to) = (Lane::new(Tone::Open, pace, s, &mut HashMap::new()), vec![0; long]);
+        lane.line(lane.rows / 2, start, &mut to);
+        to
+    }
+    /// The largest change of any dot.
+    fn most(a: &[u32], b: &[u32]) -> u8 {
+        a.iter().zip(b).flat_map(|(a, b)| a.to_le_bytes().into_iter().zip(b.to_le_bytes())).map(|(a, b)| a.abs_diff(b)).max().unwrap()
+    }
+
+    /// Going once around brings back the same picture, and there is no seam in it.
     #[test]
-    fn the_lights_repeat_and_more_is_longer_and_brighter() {
+    fn the_stream_repeats_and_more_is_brighter() {
         for (up, s) in [(false, 1.0), (true, 1.5)] {
             let mut before = 0;
-            for level in 1..=LEVELS {
-                let picture = lights(&super::light(Tone::Open, up, level, s), 300);
-                let (wide, span) = (picture.width() as usize, period(s) as usize);
-                for line in picture.as_slice().chunks(wide) {
-                    assert_eq!(line[..wide - span], line[span..]);
-                }
-                let sum = picture.as_slice().iter().map(|p| u64::from(p.r) + u64::from(p.g)).sum();
-                assert!(sum > before, "{level}");
+            for step in 1..=20 {
+                let (span, start) = (pixels(SPAN, s), start(up, 17.3, s));
+                let line = line(step as f32 / 20.0, start, 3 * span, s);
+                assert_eq!(line[span..span + 50], line[2 * span..][..50]);
+                assert_eq!(start, super::start(up, 17.3 + 3.0 * f64::from(SPAN), s));
+                assert!(line.windows(2).all(|two| most(&two[..1], &two[1..]) <= 14), "{step}");
+                let sum: u64 = line[span..2 * span].iter().flat_map(|dot| dot.to_le_bytes()).map(u64::from).sum();
+                assert!(sum > before, "{step}");
                 before = sum;
             }
         }
+        assert!(line(0.0, 5, 300, 1.0).iter().all(|&dot| dot == DARK), "nothing at all is dark");
         assert_eq!([level(0.0), level(0.001), level(1.0)], [0, 1, LEVELS]);
     }
 
+    /// A step much smaller than a pixel, or a slightly other amount, changes every dot by very
+    /// little.
     #[test]
-    fn the_same_pace_on_every_screen() {
-        for s in [1.0f32, 1.25, 1.5, 2.0] {
-            for hz in [50.0f64, 60.0, 72.0, 75.0] {
-                let pace = f64::from(stride(s, 1.0 / hz)) * hz / f64::from(s);
-                assert!((40.0..=80.0).contains(&pace), "{pace} units a second at {hz} Hz and {s}");
+    fn a_slow_stream_glides() {
+        for up in [false, true] {
+            let at = |place: f64, pace: f32| line(pace, start(up, place, 1.0), 400, 1.0);
+            for step in 0..2_500 {
+                let (place, pace) = (f64::from(step) * 0.1, step as f32 / 2_500.0);
+                assert!(most(&at(place, 0.8), &at(place + 0.1, 0.8)) <= 2, "{up} {place}");
+                assert!(most(&at(place, pace), &at(place, pace + 0.002)) <= 3, "{up} {pace}");
             }
+            // Which way it goes, seen where the ends don't matter.
+            let (then, now) = (at(50.0, 1.0), at(60.0, 1.0));
+            if up { assert!(most(&then[40..300], &now[50..310]) <= 1) } else { assert!(most(&then[50..310], &now[40..300]) <= 1) }
         }
+    }
+
+    #[test]
+    fn a_stream_is_never_cut_off() {
+        for start in (0..240 * PARTS).step_by(77) {
+            let line = line(1.0, start, 300, 1.0);
+            assert!(most(&[line[0], line[299]], &[DARK; 2]) <= 2);
+        }
+        // Not above or below either, and a lane shorter than both ends together is no trouble.
+        let lane = Lane::new(Tone::Open, 1.0, 2.0, &mut HashMap::new());
+        for y in [0, 11] {
+            let mut to = [0; 480];
+            lane.line(y, 0, &mut to);
+            assert!(most(&to, &[DARK; 480]) < 40, "{y}");
+        }
+        for long in [1, 2, 25, 26, 40, 51] {
+            assert_eq!(line(1.0, 500, long, 1.0).len(), long);
+        }
+    }
+
+    #[test]
+    fn more_goes_faster() {
+        let of = |kb: f64| speed(pace(crate::sample::power(kb)));
+        assert!((14.0..22.0).contains(&of(0.5)) && (175.0..185.0).contains(&of(20_000.0)));
+        let speeds: Vec<_> = [3.0, 30.0, 300.0, 3_000.0, 20_000.0].map(of).into();
+        assert!(speeds.windows(2).all(|two| two[1] > two[0] + 5.0), "{speeds:?}");
     }
 
     #[test]
