@@ -24,6 +24,16 @@ export global Theme {
     in-out property <bool> asking;
 }
 
+// The full text of a name that is cut off, shown under it while someone points at it.
+export global Hover {
+    in-out property <string> text;
+    in-out property <length> x;
+    in-out property <length> y;
+    public function show(text: string, x: length, y: length) { root.text = text; root.x = x; root.y = y; }
+    // Only by whoever showed it.
+    public function hide(text: string) { if (root.text == text) { root.text = ""; } }
+}
+
 export struct Edge { x: float, y: float, width: float, height: float, picture: image }
 
 // Pictures made in crates/app/src/glass.rs. `scale` is how many screen pixels one unit has.
@@ -86,6 +96,9 @@ export component Press inherits Rectangle {
     in property <length> radius: 14px;
     callback activated();
     callback move(int);
+    // The right button, the Menu key or Shift+F10: where to open a menu, in the window.
+    callback menu(length, length);
+    out property <bool> pointed: touch.has-hover;
     out property <bool> focused: keys.has-focus;
 
     background: touch.has-hover || touch.pressed ? root.over : root.rest;
@@ -105,6 +118,11 @@ export component Press inherits Rectangle {
 
     touch := TouchArea {
         clicked => { root.activated(); }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
     }
     keys := FocusScope {
         focus-on-click: false;
@@ -112,6 +130,10 @@ export component Press inherits Rectangle {
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == Key.Space) {
                 root.activated();
+                return accept;
+            }
+            if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) {
+                root.menu(root.absolute-position.x + 60px, root.absolute-position.y + root.height);
                 return accept;
             }
             if (event.text == Key.DownArrow) { root.move(1); return accept; }

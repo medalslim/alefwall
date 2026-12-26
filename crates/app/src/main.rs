@@ -16,6 +16,7 @@ mod ports;
 mod report;
 mod safety;
 mod sample;
+mod search;
 mod tips;
 mod traffic;
 #[cfg(feature = "trial")]
@@ -23,7 +24,7 @@ mod trial;
 mod visible;
 
 use alefwall_watch::flows::Unread;
-use std::{cell::RefCell, collections::BTreeSet, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::{Cell, RefCell}, collections::BTreeSet, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use alefwall_core::{
     conflicts::{Conflict, Conflicts},
@@ -50,6 +51,10 @@ fn main() -> Result<(), PlatformError> {
     let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
     if std::env::args().nth(1).as_deref() == Some(live::READ_FILES) {
         live::read_for_window();
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some(icons::READ_ICONS) {
+        icons::read_for_window();
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("--close") {
@@ -390,6 +395,7 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     window.set_live(!matches!(from, From::Sample));
     let folder = folder.filter(|_| !matches!(from, From::Sample)).map(std::path::Path::to_owned);
     let kept = folder.as_deref().map(groups::Kept::load).unwrap_or_default();
+    let searched = Rc::new(Cell::new(kept.searched));
     let folded = Rc::new(RefCell::new(kept.folded));
     let mut state = State { moved: kept.moved, hidden: kept.hidden, ..State::default() };
     let mut history = None;
@@ -538,11 +544,11 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     connections::answer_save(&window, &connections, &traffic, move || chosen.borrow().now.clone());
 
     let remember = {
-        let (choices, folded) = (choices.clone(), folded.clone());
+        let (choices, folded, searched) = (choices.clone(), folded.clone(), searched.clone());
         move || {
             if let Some(folder) = &folder {
                 let State { moved, hidden, .. } = choices.borrow().now.clone();
-                let kept = groups::Kept { folded: folded.borrow().clone(), moved, hidden };
+                let kept = groups::Kept { folded: folded.borrow().clone(), moved, hidden, searched: searched.get() };
                 // If it cannot be saved, it still holds until the window closes.
                 let _ = kept.save(folder);
             }
@@ -638,6 +644,32 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
         save();
         again();
     });
+    // What to search for is settled at the click, so a new list can't change it.
+    let (window2, seen, asked) = (window.as_weak(), traffic.clone(), searched.clone());
+    let ready = Rc::new(RefCell::new(String::new()));
+    let go = search_now(&window, &connections);
+    let (start, wanted, saying) = (go.clone(), ready.clone(), connections.clone());
+    window.on_search_web(move |app| {
+        let world = seen.borrow().world();
+        let (Some(window), Some(app)) = (window2.upgrade(), usize::try_from(app).ok().and_then(|app| world.apps.get(app))) else { return };
+        let words = search::words(&app.program, &app.signature);
+        if words.is_empty() {
+            saying.borrow().say(&window, "There is no name to search for");
+        } else if asked.get() {
+            start(words);
+        } else {
+            window.set_search_note(app.search_note().into());
+            *wanted.borrow_mut() = words;
+            window.set_search_asking(true);
+            window.global::<Theme>().set_asking(true);
+        }
+    });
+    let save = remember.clone();
+    window.on_search_anyway(move || {
+        searched.set(true);
+        save();
+        go(ready.take());
+    });
     let (window2, seen, usual, again) = (window.as_weak(), traffic.clone(), history.clone(), refresh.clone());
     window.on_this_is_normal(move || {
         let (Some(window), Some(kept)) = (window2.upgrade(), &usual) else { return };
@@ -695,6 +727,27 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
         }
     });
     Ok((window, traffic))
+}
+
+/// Opens the browser from a thread of its own, and says so if that didn't work.
+fn search_now(window: &MainWindow, connections: &Rc<RefCell<Connections>>) -> impl Fn(String) + Clone + 'static {
+    let (weak, connections) = (window.as_weak(), connections.clone());
+    window.on_search_failed({
+        let weak = weak.clone();
+        move |why| {
+            if let Some(window) = weak.upgrade() {
+                connections.borrow().say(&window, &why);
+            }
+        }
+    });
+    move |words| {
+        let weak = weak.clone();
+        std::thread::spawn(move || {
+            if let Err(why) = search::open(&words) {
+                let _ = weak.upgrade_in_event_loop(move |window| window.invoke_search_failed(why.into()));
+            }
+        });
+    }
 }
 
 /// The demo's VPN can be off too, for its card about that.
@@ -761,6 +814,8 @@ fn fill(
                 Route::Open | Route::Near | Route::Unknown => theme.get_unknown(),
             },
             file: app.file.as_str().into(),
+            search: app.search_note().into(),
+            claim: app.claim().into(),
             signature: app.signature_text().into(),
             vpn: match (&app.vpn, window.get_vpn()) {
                 (Some(vpn), _) => vpn,

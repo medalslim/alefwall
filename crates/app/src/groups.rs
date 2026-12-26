@@ -15,6 +15,8 @@ pub struct Kept {
     pub folded: BTreeSet<Group>,
     pub moved: BTreeMap<String, Group>,
     pub hidden: BTreeSet<String>,
+    /// What a web search tells Google was shown once, and the person went on.
+    pub searched: bool,
 }
 
 const FILE: &str = "groups.txt";
@@ -30,6 +32,7 @@ impl Kept {
             match line.split('\t').collect::<Vec<_>>()[..] {
                 ["folded", id] => kept.folded.extend(Group::from_id(id)),
                 ["moved", id, key] => kept.moved.extend(Group::from_id(id).map(|group| (key.to_string(), group))),
+                ["searched"] => kept.searched = true,
                 ["hidden", key] if !key.is_empty() => _ = kept.hidden.insert(key.into()),
                 _ => {}
             }
@@ -43,6 +46,9 @@ impl Kept {
         self.folded.iter().for_each(|group| text += &format!("folded\t{}\n", group.id()));
         self.moved.iter().for_each(|(key, group)| text += &format!("moved\t{}\t{key}\n", group.id()));
         self.hidden.iter().for_each(|key| text += &format!("hidden\t{key}\n"));
+        if self.searched {
+            text += "searched\n";
+        }
         fs::create_dir_all(folder)?;
         let new = folder.join("groups.new");
         let mut file = fs::File::create(&new)?;
@@ -64,6 +70,7 @@ mod tests {
             folded: [Group::Windows, Group::Games].into(),
             moved: [("c:\\a b\\ü.exe".to_string(), Group::Chat)].into(),
             hidden: ["c:\\ü\\*\\b.exe".to_string(), "windows services".to_string()].into(),
+            searched: true,
         };
         kept.save(&folder).unwrap();
         assert_eq!(Kept::load(&folder), kept);

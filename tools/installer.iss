@@ -99,12 +99,26 @@ begin
   if StopOurs('--remove') then Result := '' else Result := 'The Alefwall service could not be stopped. Nothing was changed. Try again.';
 end;
 
+function FileAttributes(Name: String): Cardinal;
+external 'GetFileAttributesW@kernel32.dll stdcall';
+
+{ A folder that is a link leads somewhere else, and nothing there is ours. Not there counts too. }
+function IsRealFolder(const Folder: String): Boolean;
+var
+  About: Cardinal;
+begin
+  About := FileAttributes(Folder);
+  Result := (About <> $FFFFFFFF) and ((About and $10) <> 0) and ((About and $400) = 0);
+end;
+
 { Only the files Alefwall makes, by name, and the folder if nothing else is in it. }
 procedure DeleteData(const Folder: String);
 var
   Rest, Name: String;
   Bar: Integer;
 begin
+  if not IsRealFolder(Folder) then
+    exit;
   Rest := Names + '|';
   repeat
     Bar := Pos('|', Rest);

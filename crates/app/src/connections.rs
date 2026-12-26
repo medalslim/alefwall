@@ -192,6 +192,10 @@ fn app_text(app: &App, group: &str) -> String {
     if app.key.contains('\\') {
         facts[3].1 = &app.icon;
     }
+    let claim = app.claim();
+    if !claim.is_empty() {
+        facts.push(("Note", &claim));
+    }
     let mut text = list::text(facts.into_iter().filter(|(_, value)| !value.is_empty()));
     for place in &app.places {
         let address = place.address.replace('\n', ", ");

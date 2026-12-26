@@ -176,6 +176,8 @@ fn world(kb: &[f64]) -> World {
             levels: [levels(app, 1), levels(app, 2), levels(app, 3), levels(app, 4)],
             hour: hour(app),
             file: app.file.into(),
+            program: app.file.split(" (").next().unwrap_or(app.file).into(),
+            says: String::new(),
             signature,
             tool: None,
             reaches_out: true,
@@ -232,6 +234,7 @@ fn lines() -> Arc<Lines> {
             let services: Vec<String> = if service { vec!["Windows Update".into()] } else { Vec::new() };
             let path = format!("C:\\Example\\{}", app.file.split(" (").next().unwrap_or(app.file));
             let who = Arc::new(Who {
+                vpn: false,
                 key: app.name.into(),
                 name: app.name.into(),
                 icon: app.name.into(),

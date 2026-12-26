@@ -54,6 +54,10 @@ pub struct App {
     pub levels: [Vec<f32>; 4],
     pub hour: Vec<f32>,
     pub file: String,
+    /// The name of its program file alone, or nothing if that isn't known.
+    pub program: String,
+    /// What an unsigned file says about itself. Never proven, so nothing may depend on it.
+    pub says: String,
     pub signature: Signature,
     /// One of Windows' tools that attackers misuse, or named like one.
     pub tool: Option<Tool>,
@@ -84,6 +88,20 @@ impl App {
             Signature::Bad => "Not valid",
             Signature::None => "None",
             Signature::Unknown => "Not checked",
+        }
+    }
+
+    /// The file's own words, always as such.
+    pub fn claim(&self) -> String {
+        if self.says.is_empty() { String::new() } else { format!("The file says: \u{201c}{}\u{201d}. There's no signature to prove it.", self.says) }
+    }
+
+    /// What a web search would tell, or nothing without a name to search for.
+    pub fn search_note(&self) -> &'static str {
+        match self.signature {
+            _ if self.program.is_empty() => "",
+            Signature::Valid(_) => "This opens Google in your browser. Google sees the file name and the publisher.",
+            _ => "This opens Google in your browser. Google sees the file name.",
         }
     }
 }
@@ -152,6 +170,8 @@ pub struct World {
     pub parts: BTreeMap<String, usize>,
     /// Apps that were online for the first time today, and this week.
     pub new: [Vec<usize>; 2],
+    /// More new programs came than are told apart, likewise.
+    pub many: [bool; 2],
     /// Apps that reached a company's network for the first time, and which, likewise.
     pub reached: [Vec<(usize, String)>; 2],
     /// None in the demo.
@@ -280,6 +300,7 @@ impl World {
         let line = |words: &str, apps: Vec<&str>| (!apps.is_empty()).then(|| format!("{words}: {}", some(&apps)));
         let unusual = (0..self.apps.len()).filter(|&app| self.apps[app].unusual.is_some());
         [
+            self.many[range - 1].then(|| "More new programs than fit in the list. The rest are together under \"Many other programs\"".into()),
             line("First time online", self.new[range - 1].iter().filter_map(name).collect()),
             line("Reached a new company", reached.iter().map(String::as_str).collect()),
             line("Sending more than usual today", unusual.filter_map(|app| name(&app)).collect()),

@@ -2,7 +2,10 @@
 //! revocation uses what Windows already has stored.
 
 use std::{
-    ffi::c_void, fs::File, os::windows::ffi::OsStrExt, os::windows::io::AsRawHandle, path::Path,
+    ffi::c_void,
+    fs::File,
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
+    path::Path,
 };
 
 use windows::{
@@ -11,6 +14,10 @@ use windows::{
             CERT_E_REVOCATION_FAILURE, CRYPT_E_NO_REVOCATION_CHECK, CRYPT_E_REVOCATION_OFFLINE,
             HANDLE, HWND, TRUST_E_NOSIGNATURE, TRUST_E_PROVIDER_UNKNOWN,
             TRUST_E_SUBJECT_FORM_UNKNOWN,
+        },
+        Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FILE_READ_ATTRIBUTES, FileBasicInfo,
+            GetFileInformationByHandle, GetFileInformationByHandleEx,
         },
         Security::{
             Cryptography::{CERT_NAME_SIMPLE_DISPLAY_TYPE, Catalog::*, CertGetNameStringW},
@@ -21,6 +28,40 @@ use windows::{
 };
 
 use crate::verified::Signature;
+
+/// Which file this is, and which state of it. An answer about a file counts only for as long
+/// as this stays the same, because another file can take its place under the same name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    volume: u32,
+    file: u64,
+    size: u64,
+    written: i64,
+    changed: i64,
+}
+
+impl Stamp {
+    /// Reads nothing from inside the file. None if it isn't there.
+    pub fn of(path: &Path) -> Option<Self> {
+        let file = File::options().access_mode(FILE_READ_ATTRIBUTES.0).open(path).ok()?;
+        let handle = HANDLE(file.as_raw_handle());
+        let (mut about, mut times) = (BY_HANDLE_FILE_INFORMATION::default(), FILE_BASIC_INFO::default());
+        // SAFETY: both buffers are of the kind and size that Windows is told.
+        unsafe {
+            GetFileInformationByHandle(handle, &mut about).ok()?;
+            let size = size_of::<FILE_BASIC_INFO>() as u32;
+            GetFileInformationByHandleEx(handle, FileBasicInfo, (&raw mut times).cast(), size).ok()?;
+        }
+        let whole = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+        Some(Self {
+            volume: about.dwVolumeSerialNumber,
+            file: whole(about.nFileIndexHigh, about.nFileIndexLow),
+            size: whole(about.nFileSizeHigh, about.nFileSizeLow),
+            written: times.LastWriteTime,
+            changed: times.ChangeTime,
+        })
+    }
+}
 
 /// Reads the whole file, so call it away from the window's own thread.
 pub fn check(path: &Path) -> Signature {
@@ -198,6 +239,30 @@ mod tests {
             };
             assert!(publisher.starts_with("Microsoft"), "{name}: {publisher}");
         }
+    }
+
+    #[test]
+    fn another_file_under_the_same_name_is_noticed() {
+        let folder = env::temp_dir().join(format!("alefwall-stamp-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (file, other) = (folder.join("a.exe"), folder.join("b.exe"));
+        assert_eq!(Stamp::of(&file), None);
+        fs::write(&file, "one").unwrap();
+        fs::write(&other, "two").unwrap();
+        let first = Stamp::of(&file).unwrap();
+        assert_eq!(Stamp::of(&file), Some(first));
+        // Another file with the same length and the same times.
+        let times = file.metadata().unwrap().modified().unwrap();
+        File::options().write(true).open(&other).unwrap().set_modified(times).unwrap();
+        fs::rename(&other, &file).unwrap();
+        let second = Stamp::of(&file).unwrap();
+        assert_ne!(second, first);
+        // The same file with something else in it, and its time set back.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(&file, "six").unwrap();
+        File::options().write(true).open(&file).unwrap().set_modified(times).unwrap();
+        assert_ne!(Stamp::of(&file), Some(second));
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

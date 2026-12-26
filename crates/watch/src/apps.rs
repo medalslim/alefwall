@@ -1,9 +1,24 @@
 //! Which app a program belongs to, and which programs are left alone.
 
-use std::{os::windows::ffi::OsStrExt, path::{Path, PathBuf}, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
-use alefwall_core::diary::short;
-use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+use alefwall_core::{
+    diary::short,
+    signature::{self, Stamp},
+    verified::Signature,
+};
+use windows::{
+    Win32::System::{
+        Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW},
+        SystemInformation::GetSystemDirectoryW,
+    },
+    core::w,
+};
 
 pub const WINDOWS_ITSELF: &str = "windows itself";
 pub const SERVICES: &str = "windows services";
@@ -55,8 +70,56 @@ pub fn hands_off(path: &Path) -> bool {
         .any(|part| path.contains(&format!("\\{part}")))
 }
 
-pub fn is_mullvad(path: &str) -> bool {
-    path.to_lowercase().contains(":\\program files\\mullvad vpn\\")
+/// Where Windows installs programs. Only administrators can put anything there. It comes from
+/// Windows' own settings, because anyone can change what their environment says.
+pub fn program_files() -> Option<&'static Path> {
+    static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let read = || {
+        let (mut text, mut size) = ([0u16; 300], 600u32);
+        // SAFETY: the buffer is as long as stated.
+        let read = unsafe {
+            RegGetValueW(HKEY_LOCAL_MACHINE, w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion"), w!("ProgramFilesDir"), RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut size))
+        };
+        let end = text.iter().position(|&c| c == 0)?;
+        (read.is_ok() && end > 3).then(|| String::from_utf16_lossy(&text[..end]).into())
+    };
+    FOLDER.get_or_init(read).as_deref()
+}
+
+fn in_mullvads_folder(path: &str) -> bool {
+    let Some(folder) = program_files() else { return false };
+    let folder = format!("{}\\mullvad vpn\\", folder.to_string_lossy()).to_lowercase();
+    path.to_lowercase().strip_prefix(&folder).is_some_and(|rest| !rest.contains(".."))
+}
+
+/// Mullvad's own program, in the place where it is installed. Its folder alone proves nothing.
+pub fn is_mullvad(path: &str, signature: &Signature) -> bool {
+    matches!(signature, Signature::Valid(by) if by == "Mullvad VPN AB") && in_mullvads_folder(path)
+}
+
+/// Which running programs are the VPN's own. Each file is checked once, and again when it
+/// changes.
+#[derive(Default)]
+pub struct Own(HashMap<PathBuf, (Stamp, bool)>);
+
+impl Own {
+    pub fn is(&mut self, path: &Path) -> bool {
+        let text = path.to_string_lossy();
+        if !in_mullvads_folder(&text) {
+            return false;
+        }
+        let Some(stamp) = Stamp::of(path) else { return false };
+        if let Some((then, own)) = self.0.get(path) && *then == stamp {
+            return *own;
+        }
+        let signature = signature::check(path);
+        let own = is_mullvad(&text, &signature) && Stamp::of(path) == Some(stamp);
+        // If it couldn't be read, the next look tries again.
+        if signature != Signature::Unknown {
+            self.0.insert(path.into(), (stamp, own));
+        }
+        own
+    }
 }
 
 #[cfg(test)]
@@ -71,6 +134,21 @@ mod tests {
         for other in ["q:\\windows\\system32\\svchost.exe", "\\\\pc\\c:\\windows\\system32\\svchost.exe", "c:\\x\\svchost.exe"] {
             assert_ne!(host(other), SERVICES, "{other}");
         }
+    }
+
+    #[test]
+    fn a_folder_name_does_not_make_a_vpn() {
+        let (folder, by) = (program_files().unwrap().to_string_lossy().into_owned(), Signature::Valid("Mullvad VPN AB".into()));
+        assert!(is_mullvad(&format!("{folder}\\Mullvad VPN\\resources\\mullvad-daemon.exe"), &by));
+        let there = format!("{folder}\\Mullvad VPN\\x.exe");
+        for other in [Signature::None, Signature::Bad, Signature::Unknown, Signature::Valid("Somebody".into())] {
+            assert!(!is_mullvad(&there, &other), "{other:?}");
+        }
+        for path in ["q:\\program files\\mullvad vpn\\x.exe", "c:\\users\\a\\c:\\program files\\mullvad vpn\\x.exe", "\\\\pc\\c\\program files\\mullvad vpn\\x.exe", &format!("{folder}\\Mullvad VPN\\..\\Other\\x.exe"), &format!("{folder}\\Mullvad VPN 2\\x.exe")] {
+            assert!(!is_mullvad(path, &by), "{path}");
+        }
+        let mut own = Own::default();
+        assert!(!own.is(Path::new(&there)) && !own.is(&std::env::current_exe().unwrap()) && own.0.is_empty());
     }
 
     #[test]

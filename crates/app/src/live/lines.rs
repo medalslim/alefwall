@@ -48,6 +48,8 @@ const ASK_SERVICES: f64 = 5.0;
 pub struct Who {
     /// The app it belongs to in the other view.
     pub key: String,
+    /// It is the VPN's own program.
+    pub vpn: bool,
     pub name: String,
     pub icon: String,
     pub maker: String,
@@ -241,7 +243,7 @@ impl Table {
                 before.filter(|before| **before == new).unwrap_or_else(|| Arc::new(new))
             });
             if row.state != State::Ended || row.route.is_none() {
-                row.route = Some(route(&row.ends, &who.path, look));
+                row.route = Some(route(&row.ends, who, look));
             }
             let near = is_nearby(row.ends.remote);
             let line = Line {
@@ -313,11 +315,12 @@ pub(super) fn who(key: String, path: Option<&Path>, app: Option<&str>, services:
     };
     let sort = name.to_lowercase();
     let words = [name.as_str(), &maker, &text, signed, &services.join(" "), if key == SERVICES { "Windows services" } else { "" }].join(" ").to_lowercase();
-    Who { key, name, icon, maker, path: text, signed, services, doubt, sort, words }
+    let vpn = is_mullvad(&text, &signature);
+    Who { key, vpn, name, icon, maker, path: text, signed, services, doubt, sort, words }
 }
 
 /// How one connection goes. Its own address tells whether the VPN carries it.
-fn route(ends: &Ends, path: &str, look: &Look) -> Route {
+fn route(ends: &Ends, who: &Who, look: &Look) -> Route {
     let near = is_nearby(ends.remote);
     let inside = |address: &IpAddr| look.tunnel.contains(address);
     match look.status.vpn {
@@ -325,7 +328,7 @@ fn route(ends: &Ends, path: &str, look: &Look) -> Route {
         _ if near => Route::Near,
         Vpn::Missing | Vpn::Off => Route::Open,
         // The VPN's own packets are sent by Windows itself or by the VPN's program.
-        Vpn::On | Vpn::Part if is_mullvad(path) || look.carriers.pids.contains(&ends.pid) && (ends.pid != 4 || ends.udp) => Route::Itself,
+        Vpn::On | Vpn::Part if who.vpn || look.carriers.pids.contains(&ends.pid) && (ends.pid != 4 || ends.udp) => Route::Itself,
         Vpn::On | Vpn::Part if !look.tunnel.is_empty() => Route::Around,
         _ => Route::Unknown,
     }
@@ -343,7 +346,7 @@ mod tests {
     }
 
     fn write(table: &mut Table, look: &Look) -> Lines {
-        table.write(look, &World::default(), |_| Some(About { name: Some("App".into()), signature: Signature::Valid("Maker".into()), tool: false }))
+        table.write(look, &World::default(), |_| Some(About { name: Some("App".into()), signature: Signature::Valid("Maker".into()), tool: false, says: None }))
     }
 
     #[test]

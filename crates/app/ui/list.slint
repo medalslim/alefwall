@@ -1,6 +1,6 @@
 // Every connection in a row of its own, and all that is known about one of them.
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Glass, Press, Label, Soft, AppIcon, Button } from "parts.slint";
+import { Theme, Hover, Glass, Press, Label, Soft, AppIcon, Button } from "parts.slint";
 
 export struct LinkRow {
     // Its place in the list. Below 0 there is none.
@@ -38,6 +38,7 @@ component Number inherits Label {
 component LinkCells inherits HorizontalLayout {
     in property <LinkRow> link;
     in property <LinkColumns> columns;
+    in property <bool> pointed;
     property <color> ink: root.link.ended ? Theme.unknown : Theme.text;
     padding-left: 8px;
     padding-right: 34px;
@@ -51,7 +52,15 @@ component LinkCells inherits HorizontalLayout {
         width: root.columns.app;
         spacing: 8px;
         VerticalLayout { alignment: center; AppIcon { size: 23px; app: root.link.icon; opacity: root.link.ended ? 0.6 : 1; } }
-        Label { text: root.link.app; font-size: 13px; font-weight: 600; color: root.ink; horizontal-stretch: 1; }
+        Label {
+            text: root.link.app;
+            font-size: 13px;
+            font-weight: 600;
+            color: root.ink;
+            horizontal-stretch: 1;
+            property <bool> hint: root.pointed && self.preferred-width > self.width;
+            changed hint => { if (self.hint) { Hover.show(root.link.app, root.absolute-position.x + 32px, root.absolute-position.y + root.height); } else { Hover.hide(root.link.app); } }
+        }
         if root.link.unknown: VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: @image-url("look.svg"); } }
     }
     Label { text: root.link.to; font-size: 13px; color: root.ink; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
@@ -209,7 +218,7 @@ export component LinkList inherits Rectangle {
                             accessible-item-index: row.index;
                             accessible-item-selected: row.id == root.open;
                             accessible-action-default => { root.choose(row.index); }
-                            LinkCells { width: parent.width; height: 28px; link: row; columns: root.columns; }
+                            LinkCells { width: parent.width; height: 28px; link: row; columns: root.columns; pointed: touch.hit >= 0 && touch.hit == row.index; }
                         }
                         if touch.hit >= 0 && touch.hit < root.count: Press {
                             x: parent.width - 32px;
@@ -260,8 +269,8 @@ export component LinkDetails inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 1;
-                    Label { text: root.name; font-size: 17px; font-weight: 600; }
-                    Soft { text: root.maker; font-size: 14px; }
+                    Label { text: root.name; font-size: 17px; font-weight: 600; wrap: word-wrap; overflow: clip; }
+                    Soft { text: root.maker; font-size: 14px; wrap: word-wrap; overflow: clip; }
                 }
                 Press {
                     width: 44px;

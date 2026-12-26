@@ -166,7 +166,7 @@ mod tests {
 
     fn about(path: &Path) -> Option<About> {
         let signature = if path.to_string_lossy().contains("signed") { Signature::Valid("Maker".into()) } else { Signature::None };
-        Some(About { name: Some(path.file_stem().unwrap().to_string_lossy().into()), signature, tool: false })
+        Some(About { name: Some(path.file_stem().unwrap().to_string_lossy().into()), signature, tool: false, says: None })
     }
 
     fn read(doors: &[Door], look: &Look) -> Ports {

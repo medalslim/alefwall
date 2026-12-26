@@ -252,6 +252,7 @@ impl Book {
             (!recent, world.apps[at].name.to_lowercase(), known.key.clone())
         });
         let midnight = look.minute - look.minute % 1440;
+        world.many = [1, 7].map(|days| kept.diary.crowded(look.minute, days));
         let position = |(key, _): &(&str, _)| self.known.iter().position(|known| known.key == *key);
         world.new = [midnight, midnight.saturating_sub(6 * 1440)].map(|from| kept.diary.new_since(from).iter().filter_map(position).collect());
         // Browsers and Windows reach new companies all the time, so that is no news.
@@ -385,7 +386,7 @@ fn describe(
     }
     let far: Vec<_> = links.iter().filter(|l| !net::is_nearby(l.remote)).collect();
     let carries = |pid: &u32| *pid != 4 && look.paths.get(pid).is_some_and(|carrier| carrier.as_os_str() == path);
-    let vpn_itself = is_mullvad(path) || look.carriers.pids.iter().any(carries);
+    let vpn_itself = is_mullvad(path, &signature) || look.carriers.pids.iter().any(carries);
     let group = match known.key.as_str() {
         WINDOWS_ITSELF | SERVICES => Group::Windows,
         LOST | OTHERS => Group::Unsure,
@@ -530,6 +531,8 @@ fn describe(
         levels: [by_hour, (0..7).rev().map(|day| by_day(day).sqrt()).collect(), by_month, by_week],
         hour: (0..12).rev().map(part).collect(),
         file: file.into(),
+        program: file.into(),
+        says: about.and_then(|about| about.says).unwrap_or_default(),
         tool,
         reaches_out: !far.is_empty(),
         signature,
@@ -736,11 +739,12 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
         // Asked anew each time, because Windows uses process numbers again.
         // One that has just ended is still known from the look before.
         look.paths = pids.into_iter().filter_map(|pid| Some((pid, paths.of(pid).or_else(|| before.remove(&pid)).or_else(|| ended.remove(&pid))?))).collect();
+        files.started(look.paths.iter().filter(|&(pid, path)| before.get(pid) != Some(path)).map(|(_, path)| path));
         before.clone_from(&look.paths);
         // The service sees more, so its word counts.
         if !matches!(&talk, Some(talk) if talk.is_on()) {
-            let known: Vec<_> = look.paths.iter().filter(|(_, path)| is_mullvad(&path.to_string_lossy())).map(|(pid, _)| *pid).collect();
-            look.carriers = search.look(&found, look.links.iter().map(|link| (link.pid, link.local, link.remote)), &known);
+            let known: Vec<_> = look.paths.iter().filter(|(_, path)| files.about(path).is_some_and(|about| is_mullvad(&path.to_string_lossy(), &about.signature))).map(|(pid, _)| *pid).collect();
+            look.carriers = search.look(&found, look.links.iter().map(|link| (link.pid, link.local, link.remote)), &known, |pid| paths.of(pid));
         }
         if let Some(now) = net::cards() {
             if let Some((before, then)) = &cards {
@@ -842,11 +846,11 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
             "mullvad-daemon.exe" => ("Mullvad VPN", "Mullvad VPN AB"),
             "OneDrive.exe" => ("Microsoft OneDrive", "Microsoft Corporation"),
             "spoolsv.exe" => ("Spooler SubSystem App", "Microsoft Windows"),
-            "powershell.exe" => return Some(About { name: Some("Windows PowerShell".into()), signature: Signature::Valid("Microsoft Windows".into()), tool: true }),
-            "setup_helper.exe" => return Some(About { name: None, signature: Signature::None, tool: false }),
-            _ => return Some(About { name: None, signature: Signature::Unknown, tool: false }),
+            "powershell.exe" => return Some(About { name: Some("Windows PowerShell".into()), signature: Signature::Valid("Microsoft Windows".into()), tool: true, says: None }),
+            "setup_helper.exe" => return Some(About { name: None, signature: Signature::None, tool: false, says: Some("Setup Helper, Any Company".into()) }),
+            _ => return Some(About { name: None, signature: Signature::Unknown, tool: false, says: None }),
         };
-        Some(About { name: Some(name.into()), signature: Signature::Valid(signed.into()), tool: false })
+        Some(About { name: Some(name.into()), signature: Signature::Valid(signed.into()), tool: false, says: None })
     };
     let mut kept = Kept::nowhere();
     // A week of made-up hours, then this look.
@@ -958,7 +962,7 @@ mod tests {
     #[test]
     fn a_helper_shares_the_row_of_its_app() {
         let folder = "C:\\Program Files\\WindowsApps\\Maker.App_1.2_x64__a\\app\\";
-        let about = |path: &Path| Some(About { name: Some(if path.ends_with("app.exe") { "app" } else { "App" }.into()), signature: Signature::Valid("Maker".into()), tool: false });
+        let about = |path: &Path| Some(About { name: Some(if path.ends_with("app.exe") { "app" } else { "App" }.into()), signature: Signature::Valid("Maker".into()), tool: false, says: None });
         let look = |time: f64| Look {
             paths: [(4_000, format!("{folder}Main.exe").into()), (4_004, format!("{folder}resources\\app.exe").into()), (4_008, "D:\\other\\app.exe".into())].into(),
             counted: Counted { on: true, seconds: 1, amounts: [4_000, 4_004, 4_008].map(|pid| (pid, Amount { down: 1_000_000, up: 1_000 })).into(), ..Counted::default() },

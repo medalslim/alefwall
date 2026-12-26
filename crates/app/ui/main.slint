@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Glass, Edge, Pane, Press, Label, Soft, AppIcon, Switch, Shield, ShieldMark, SettingRow, Pill, Button, Fact } from "parts.slint";
+import { Theme, Hover, Glass, Edge, Pane, Press, Label, Soft, AppIcon, Switch, Shield, ShieldMark, SettingRow, Pill, Button, Fact } from "parts.slint";
 import { LinkList, LinkDetails, LinkRow, LinkFact } from "list.slint";
 import { PortList, PortRow } from "ports.slint";
 export { Theme, Glass, Edge, Shield, LinkRow, LinkFact }
@@ -21,6 +21,10 @@ export struct AppRow {
     route: string,
     route-ink: color,
     file: string,
+    // What a web search would tell, or nothing if there is no name to search for.
+    search: string,
+    // What an unsigned file says about itself, in a sentence that says it isn't proven.
+    claim: string,
     signature: string,
     vpn: string,
     hidden: bool,
@@ -133,7 +137,13 @@ component Row inherits Press {
         VerticalLayout {
             width: root.columns.name;
             alignment: center;
-            Label { text: root.app.name; font-size: 14px; font-weight: 600; }
+            title := Label {
+                text: root.app.name;
+                font-size: 14px;
+                font-weight: 600;
+                property <bool> hint: root.pointed && self.preferred-width > self.width;
+                changed hint => { if (self.hint) { Hover.show(root.app.name, root.absolute-position.x + root.pad, root.absolute-position.y + root.height); } else { Hover.hide(root.app.name); } }
+            }
             // A warning takes the place of what it is doing, which the details still say.
             // Without room for a column of its own, the way it goes stands here too.
             if root.app.warning == "": Soft { property <bool> way: root.columns.route == 0px && root.app.route != ""; text: self.way ? root.app.route : root.app.doing; font-size: 12px; color: self.way ? root.app.route-ink : Theme.soft; }
@@ -206,6 +216,16 @@ component GroupHeading inherits Press {
     }
 }
 
+component MenuLine inherits Press {
+    in property <string> text;
+    height: 36px;
+    radius: 8px;
+    behind: false;
+    label: root.text;
+    over: Theme.selected;
+    Label { x: 12px; text: root.text; }
+}
+
 component Heading inherits Text {
     color: Theme.text;
     font-size: 26px;
@@ -267,6 +287,14 @@ component ProblemCard inherits Rectangle {
     }
 }
 
+component SearchButton inherits VerticalLayout {
+    in property <AppRow> app;
+    callback search();
+    spacing: 6px;
+    Button { text: "Search the web"; hint: root.app.search; activated => { root.search(); } }
+    Text { text: root.app.search; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+}
+
 component Details inherits Rectangle {
     // Kept free under the panel for the Undo message, so that it never covers a button.
     in property <length> room;
@@ -285,6 +313,7 @@ component Details inherits Rectangle {
     callback hide();
     callback flip();
     callback copy();
+    callback search();
     accessible-role: groupbox;
     accessible-label: root.app.name + " details";
 
@@ -306,8 +335,8 @@ component Details inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 1;
-                    Label { text: root.app.name; font-size: 17px; font-weight: 600; }
-                    Soft { text: root.app.maker; font-size: 14px; }
+                    Label { text: root.app.name; font-size: 17px; font-weight: 600; wrap: word-wrap; overflow: clip; }
+                    Soft { text: root.app.maker; font-size: 14px; wrap: word-wrap; overflow: clip; }
                 }
                 Press {
                     width: 44px;
@@ -321,6 +350,9 @@ component Details inherits Rectangle {
             Rectangle { height: 20px; }
             Text { text: root.app.what; color: Theme.text; font-size: 15px; font-weight: 600; wrap: word-wrap; accessible-role: text; }
             if root.app.why != "": Text { text: root.app.why; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+            if root.app.claim != "": Text { text: root.app.claim; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+            // For an app that nobody knows, this is the best next step, so it comes first.
+            if root.app.group == 0 && root.app.search != "": SearchButton { padding-top: 16px; app: root.app; search => { root.search(); } }
             if root.app.tool-title != "": VerticalLayout {
                 padding-top: 20px;
                 spacing: 6px;
@@ -444,7 +476,7 @@ component Details inherits Rectangle {
                 padding-top: 4px;
                 padding-bottom: 12px;
                 spacing: 8px;
-                Soft { text: root.app.file; }
+                Soft { text: root.app.file; wrap: word-wrap; overflow: clip; }
                 for place in root.places: VerticalLayout {
                     Label { text: place.port; font-size: 13px; }
                     Soft { text: place.address; }
@@ -457,6 +489,7 @@ component Details inherits Rectangle {
                 activated => { root.flip(); }
             }
             Rectangle { height: 8px; }
+            if root.app.group != 0 && root.app.search != "": SearchButton { padding-bottom: 8px; app: root.app; search => { root.search(); } }
             Button { text: "Copy details"; activated => { root.copy(); } }
             Rectangle { height: 8px; }
             Button {
@@ -606,9 +639,38 @@ export component MainWindow inherits Window {
     in-out property <bool> saving;
     callback save-report();
     callback folder-chosen(path: string);
-    function close-question() {
+    // Looking up an app in the person's own browser. The first time it asks.
+    callback search-web(app: int);
+    callback search-anyway();
+    callback search-failed(why: string);
+    in property <string> search-note;
+    in-out property <bool> search-asking;
+    // The menu of a row: for which app, where, and which row gets the keyboard back.
+    in-out property <int> menu-app: -1;
+    property <bool> menu-search;
+    property <int> menu-row: -1;
+    property <length> menu-x;
+    property <length> menu-y;
+    function open-menu(app: AppRow, row: int, x: length, y: length) {
+        Hover.text = "";
+        root.menu-app = app.id;
+        root.menu-search = app.search != "";
+        root.menu-row = row;
+        root.menu-x = x;
+        root.menu-y = y;
+        Theme.asking = true;
+    }
+    public function close-question() {
         Theme.asking = false;
         root.saving = false;
+        root.search-asking = false;
+        root.menu-app = -1;
+    }
+    // After a menu, or the question it led to, the keyboard goes on where it was.
+    function back-to-row() {
+        root.close-question();
+        root.focus-row = root.menu-row;
+        root.menu-row = -1;
     }
     public function put-on-clipboard(text: string) {
         clipboard.text = text;
@@ -618,6 +680,12 @@ export component MainWindow inherits Window {
     }
     clipboard := TextInput { visible: false; width: 0px; height: 0px; single-line: false; }
     callback hide-current();
+    function search-now() {
+        root.searching = root.menu-app;
+        root.close-question();
+        root.search-web(root.searching);
+    }
+    property <int> searching;
     callback problem-answered(main: bool);
     // Called on the interface thread when the background thread has read an icon.
     callback icon-loaded(name: string, size: int, icon: image);
@@ -654,7 +722,8 @@ export component MainWindow inherits Window {
     // The tip goes first when there is little height.
     property <bool> tip-fits: root.height > (root.message != "" ? 640px : 548px) + (root.tiny ? 36px : 0px);
     property <Columns> columns: {
-        name: root.tight ? 132px : 164px,
+        // More for the names, as long as the tubes keep most of it.
+        name: root.tight ? 132px : clamp(root.main * 0.22, 164px, 240px),
         place: root.small || root.details || (root.live && root.range > 0) ? 0px : 112px,
         route: root.range == 0 && !root.small && !root.details ? 92px : 0px,
         switch: root.live ? 0px : 48px,
@@ -1048,6 +1117,7 @@ export component MainWindow inherits Window {
                                 chosen: root.open == item.app.id;
                                 activated => { root.tech = false; root.moving-app = false; root.open = root.open == item.app.id ? -1 : item.app.id; root.refresh(); }
                                 flip => { root.flip(item.app.id); }
+                                menu(x, y) => { root.open-menu(item.app, i, x, y); }
                                 move(by) => { place.step(by); }
                                 changed focused => { if (self.focused) { place.show(); } }
                                 property <bool> wanted: place.wanted;
@@ -1228,6 +1298,7 @@ export component MainWindow inherits Window {
             close => { root.open = -1; root.refresh(); }
             room: root.small && root.toast != "" ? 76px : 0px;
             copy => { root.copy-app(); }
+            search => { root.search-web(root.open); }
             hide => { root.hide-current(); }
             flip => { root.flip(root.open); }
         }
@@ -1291,7 +1362,110 @@ export component MainWindow inherits Window {
         }
     }
 
-    if Theme.asking && !root.saving: Rectangle {
+    if Theme.asking && root.search-asking: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #000000B0;
+        TouchArea { clicked => { root.back-to-row(); } }
+        FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.back-to-row(); return accept; }
+                reject
+            }
+            Rectangle {
+                width: 340px;
+                height: web.preferred-height;
+                border-radius: 22px;
+                background: Theme.raised;
+                accessible-role: groupbox;
+                accessible-label: "Search the web. " + root.search-note;
+                TouchArea { }
+                Pane { width: parent.width; height: parent.height; radius: 22px; }
+                web := VerticalLayout {
+                    padding: 24px;
+                    Text { text: root.search-note; font-size: 15px; color: Theme.text; wrap: word-wrap; horizontal-alignment: center; }
+                    Rectangle { height: 20px; }
+                    go-on := Button { text: "Search"; solid: true; behind: false; activated => { root.back-to-row(); root.search-anyway(); } }
+                    Rectangle { height: 8px; }
+                    Button { text: "Cancel"; behind: false; activated => { root.back-to-row(); } }
+                }
+                init => { go-on.take-focus(); }
+            }
+        }
+    }
+
+    if Theme.asking && root.menu-app >= 0: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        TouchArea {
+            clicked => { root.back-to-row(); }
+            pointer-event(event) => { if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) { root.back-to-row(); } }
+        }
+        FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.back-to-row(); return accept; }
+                reject
+            }
+            Rectangle {
+                x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
+                y: clamp(root.menu-y, 8px, root.height - self.height - 8px);
+                width: 200px;
+                height: menu-lines.preferred-height;
+                border-radius: 14px;
+                background: Theme.raised;
+                accessible-role: groupbox;
+                accessible-label: "Menu";
+                TouchArea { }
+                Pane { width: parent.width; height: parent.height; radius: 14px; }
+                menu-lines := VerticalLayout {
+                    padding: 6px;
+                    first := MenuLine {
+                        text: "Details";
+                        activated => { root.tech = false; root.moving-app = false; root.open = root.menu-app; root.back-to-row(); root.refresh(); }
+                        move(by) => { if (root.menu-search) { second.take-focus(); } }
+                    }
+                    second := MenuLine {
+                        visible: root.menu-search;
+                        height: root.menu-search ? 36px : 0px;
+                        text: "Search the web";
+                        activated => { root.search-now(); }
+                        move(by) => { first.take-focus(); }
+                    }
+                }
+                init => { first.take-focus(); }
+            }
+        }
+    }
+
+    // Stays between the icon and the tube, because the lights are drawn over everything.
+    if Hover.text != "" && !Theme.asking: Rectangle {
+        property <bool> shown;
+        init => { self.shown = true; }
+        x: Hover.x;
+        y: min(Hover.y, root.height - self.height - 8px);
+        width: min(words.preferred-width + 24px, root.columns.name + 48px);
+        height: words-in.preferred-height;
+        border-radius: 10px;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: #FFFFFF2E;
+        opacity: self.shown ? 1 : 0;
+        animate opacity { delay: 350ms; duration: 120ms; }
+        words := Text { visible: false; text: Hover.text; font-size: 13px; }
+        words-in := VerticalLayout {
+            width: parent.width;
+            padding: 8px;
+            padding-left: 12px;
+            padding-right: 12px;
+            Text { text: Hover.text; font-size: 13px; color: Theme.text; wrap: word-wrap; }
+        }
+    }
+
+    if Theme.asking && !root.saving && !root.search-asking && root.menu-app < 0: Rectangle {
         x: 0;
         y: 0;
         width: root.width;

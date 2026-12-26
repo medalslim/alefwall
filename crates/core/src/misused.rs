@@ -3,8 +3,9 @@
 
 use crate::verified::Signature;
 
-const TOOLS: [&str; 11] = [
-    "bitsadmin", "certutil", "cmd", "cscript", "curl", "mshta", "powershell", "pwsh", "regsvr32", "rundll32", "wscript",
+const TOOLS: [&str; 23] = [
+    "bitsadmin", "certreq", "certutil", "cmd", "cscript", "curl", "finger", "ftp", "hh", "installutil", "msbuild", "mshta", "msiexec",
+    "powershell", "pwsh", "regasm", "regsvcs", "regsvr32", "rundll32", "ssh", "tftp", "wmic", "wscript",
 ];
 
 /// Whether a file name is one of them. Also for the name inside a file, which can end in

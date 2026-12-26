@@ -362,7 +362,7 @@ fn folder() -> PathBuf {
 #[cfg(feature = "software")]
 type Screen = (&'static str, fn(&MainWindow));
 #[cfg(feature = "software")]
-const SCREENS: [Screen; 30] = [
+const SCREENS: [Screen; 33] = [
     ("activity", |w| {
         w.set_tech(false);
         w.set_range(0);
@@ -474,13 +474,46 @@ const SCREENS: [Screen; 30] = [
         w.set_view(1);
     }),
     ("ports-details", |w| w.invoke_choose_port(1)),
-    ("save-report", |w| {
+    ("search-question", |w| {
         w.invoke_close_port();
         w.set_view(0);
+        w.invoke_show_list(false);
+        w.set_open(4);
+        w.invoke_refresh();
+        w.invoke_search_web(4);
+    }),
+    ("row-menu", |w| {
+        w.invoke_close_question();
+        w.set_open(-1);
+        w.invoke_refresh();
+        right_click(w, 380.0, 245.0);
+    }),
+    ("long-name", |w| {
+        w.invoke_close_question();
+        let items = w.get_items();
+        let at = items.iter().position(|item| item.app.name == "Steam").expect("Steam");
+        let mut item = items.row_data(at).unwrap();
+        item.app.name = "a_control_and_monitoring_service_with_a_long_name".into();
+        let y = 222.0 + item.y;
+        items.set_row_data(at, item);
+        let _ = w.window().take_snapshot();
+        let position = slint::LogicalPosition::new(330.0, y);
+        let _ = w.window().dispatch_event_with_result(slint::platform::WindowEvent::PointerMoved { position });
+    }),
+    ("save-report", |w| {
+        w.invoke_close_question();
         w.set_saving(true);
         w.global::<crate::Theme>().set_asking(true);
     }),
 ];
+
+fn right_click(window: &MainWindow, x: f32, y: f32) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let (position, button) = (slint::LogicalPosition::new(x, y), PointerEventButton::Right);
+    for event in [WindowEvent::PointerMoved { position }, WindowEvent::PointerPressed { position, button }, WindowEvent::PointerReleased { position, button }] {
+        let _ = window.window().dispatch_event_with_result(event);
+    }
+}
 
 /// Every screen at every width in ALEFWALL_TRIAL_WIDTHS, at one scaling.
 #[cfg(feature = "software")]
@@ -703,6 +736,22 @@ fn keys() -> Result<(), PlatformError> {
                 .dispatch_event_with_result(WindowEvent::KeyPressed { text })
                 .expect("key");
             log += &format!("Down, Enter: opened app {} (want 4 in the demo)\n", window.get_open());
+            // The row's menu, then "Search the web" and its question, with keys alone.
+            window.set_open(-1);
+            let press = |key: Key| {
+                window.window().take_snapshot().expect("menu");
+                slint::platform::update_timers_and_animations();
+                window.window().dispatch_event_with_result(WindowEvent::KeyPressed { text: key.into() }).expect("key");
+                slint::platform::update_timers_and_animations();
+                (window.get_menu_app(), window.get_search_asking(), window.global::<crate::Theme>().get_asking())
+            };
+            for last in [Key::Escape, Key::Return] {
+                let opened = press(Key::Menu);
+                let down = press(Key::DownArrow);
+                log += &format!("Menu key {opened:?}, Down {down:?}, Enter {:?}, then {:?}, message '{}'\n", press(Key::Return), press(last), window.get_toast());
+                window.window().take_snapshot().expect("list");
+            }
+            log += "(want (4, false, true) twice, (-1, true, true), (-1, false, false))\n";
             // The question about the VPN: Escape and Enter both keep it on.
             window.set_open(-1);
             let mullvad = window.get_items().iter().find(|item| item.app.name == crate::sample::MULLVAD).expect("Mullvad").app.id;

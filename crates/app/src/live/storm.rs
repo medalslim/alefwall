@@ -58,7 +58,7 @@ impl Storm {
         look.opened = self.news.since(&look.links);
         let about = |path: &Path| {
             let name = file_name(&path.to_string_lossy()).trim_end_matches(".exe").to_string();
-            Some(About { name: Some(name), signature: Signature::None, tool: false })
+            Some(About { name: Some(name), signature: Signature::None, tool: false, says: None })
         };
         let mut world = self.book.write(&look, &mut self.kept, about);
         if lines::is_listing() {

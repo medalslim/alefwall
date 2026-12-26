@@ -5,6 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::c_void,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    path::PathBuf,
     sync::{
         Once, OnceLock,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -131,30 +132,45 @@ pub struct Carriers {
 #[derive(Default)]
 pub struct Search {
     of: Found,
-    pids: HashSet<u32>,
+    /// Every running program that contacted a VPN's server from outside the VPN.
+    to: HashMap<IpAddr, HashMap<u32, PathBuf>>,
 }
 
 impl Search {
     /// `seen` is what programs sent: their number, this PC's address and the other one.
-    /// `known` are running programs that belong to a VPN for certain.
-    pub fn look(&mut self, found: &Found, seen: impl Iterator<Item = (u32, IpAddr, IpAddr)>, known: &[u32]) -> Carriers {
+    /// `known` are running programs that belong to a VPN for certain. `path` tells which
+    /// program has a number now, because Windows uses numbers again.
+    pub fn look(&mut self, found: &Found, seen: impl Iterator<Item = (u32, IpAddr, IpAddr)>, known: &[u32], path: impl Fn(u32) -> Option<PathBuf>) -> Carriers {
         if self.of != *found {
-            (self.of, self.pids) = (found.clone(), HashSet::new());
+            (self.of, self.to) = (found.clone(), HashMap::new());
         }
         if found.by_programs > 0 && !found.servers.is_empty() {
-            let mut to: HashMap<IpAddr, HashSet<u32>> = HashMap::new();
+            for all in self.to.values_mut() {
+                all.retain(|pid, program| path(*pid).as_ref() == Some(program));
+            }
             for (pid, local, remote) in seen {
-                if found.servers.contains(&remote) && !found.addresses.contains(&local) {
-                    to.entry(remote).or_default().insert(pid);
+                if found.servers.contains(&remote) && !found.addresses.contains(&local) && let Some(program) = path(pid) {
+                    self.to.entry(remote).or_default().insert(pid, program);
                 }
             }
-            // If two programs go there, nobody can tell which one is the VPN.
-            self.pids.extend(to.values().filter(|pids| pids.len() == 1).flatten());
         }
-        let mut pids = self.pids.clone();
         let known = if matches!(found.carries, Carries::Nothing) { &[] } else { known };
+        // If two programs went there, nobody can tell which one is the VPN, so neither is left
+        // out.
+        let mut pids = HashSet::new();
+        let mut doubt = false;
+        for all in self.to.values().filter(|all| !all.keys().any(|pid| known.contains(pid))) {
+            doubt |= all.len() > 1;
+            pids.extend(all.keys());
+        }
+        if doubt || pids.len() > found.by_programs {
+            pids.clear();
+            doubt = true;
+        }
+        // The known one can be the VPN whose packets Windows sends itself.
+        let sure = pids.len() + usize::from(!known.is_empty() && !found.in_windows);
+        let unsure = doubt || found.by_programs > sure;
         pids.extend(known);
-        let unsure = found.by_programs > pids.len();
         if found.in_windows {
             pids.insert(4);
         }
@@ -355,6 +371,10 @@ mod tests {
         find(&[lan(), vpn], ways).carries
     }
 
+    fn program(pid: u32) -> Option<PathBuf> {
+        Some(format!("C:\\{pid}.exe").into())
+    }
+
     #[test]
     fn every_kind_of_vpn_is_found() {
         for vpn in [
@@ -418,7 +438,7 @@ mod tests {
     fn what_is_left_out_follows_the_vpn_through_all_its_states() {
         let mut search = Search::default();
         let mut left_out = |cards: &[Card], ways: &Ways| {
-            let mut pids: Vec<_> = search.look(&find(cards, ways), std::iter::empty(), &[50]).pids.into_iter().collect();
+            let mut pids: Vec<_> = search.look(&find(cards, ways), std::iter::empty(), &[50], program).pids.into_iter().collect();
             pids.sort();
             pids
         };
@@ -447,19 +467,50 @@ mod tests {
         let open = find(&[lan(), card(VPN, ETHERNET, "tap0901", "")], &ways);
         assert_eq!(open.servers, [server]);
         let mut search = Search::default();
-        assert_eq!(search.look(&open, [(50, inside, server)].into_iter(), &[]), Carriers { pids: HashSet::new(), unsure: true });
+        assert_eq!(search.look(&open, [(50, inside, server)].into_iter(), &[], program), Carriers { pids: HashSet::new(), unsure: true });
         let sure = Carriers { pids: [50].into(), unsure: false };
-        assert_eq!(search.look(&open, [(50, home, server), (60, inside, [8, 8, 8, 8].into())].into_iter(), &[]), sure);
-        assert_eq!(search.look(&open, std::iter::empty(), &[]), sure, "it stays known in a quiet second");
-        assert!(Search::default().look(&open, [(50, home, server), (60, home, server)].into_iter(), &[]).unsure, "two go there");
+        assert_eq!(search.look(&open, [(50, home, server), (60, inside, [8, 8, 8, 8].into())].into_iter(), &[], program), sure);
+        assert_eq!(search.look(&open, std::iter::empty(), &[], program), sure, "it stays known in a quiet second");
+        assert!(Search::default().look(&open, [(50, home, server), (60, home, server)].into_iter(), &[], program).unsure, "two go there");
         // Without a way of its own nobody can tell, unless the program is known.
         let no_way = Found { servers: Vec::new(), ..open };
-        assert!(search.look(&no_way, [(50, home, server)].into_iter(), &[]).unsure);
-        assert_eq!(search.look(&no_way, std::iter::empty(), &[70]), Carriers { pids: [70].into(), unsure: false });
+        assert!(search.look(&no_way, [(50, home, server)].into_iter(), &[], program).unsure);
+        assert_eq!(search.look(&no_way, std::iter::empty(), &[70], program), Carriers { pids: [70].into(), unsure: false });
         // WireGuard's own driver sends as Windows itself.
         let wire = find(&[lan(), card(VPN, VIRTUAL, "wireguard", "")], &by(VPN, None));
-        assert_eq!(search.look(&wire, std::iter::empty(), &[]), Carriers { pids: [4].into(), unsure: false });
-        assert_eq!(search.look(&Found { carries: Carries::Nothing, ..Found::default() }, std::iter::empty(), &[70]), Carriers::default());
+        assert_eq!(search.look(&wire, std::iter::empty(), &[], program), Carriers { pids: [4].into(), unsure: false });
+        assert_eq!(search.look(&Found { carries: Carries::Nothing, ..Found::default() }, std::iter::empty(), &[70], program), Carriers::default());
+    }
+
+    /// Any program can contact the VPN's server, so doing it alone for a second proves little.
+    #[test]
+    fn a_second_program_there_makes_it_unsure_for_good() {
+        let server: IpAddr = [203, 0, 113, 7].into();
+        let home: IpAddr = [10, 0, 5, 2].into();
+        let found = find(&[lan(), card(VPN, ETHERNET, "tap0901", "")], &Ways { single: vec![(server, LAN)], ..by(VPN, None) });
+        let there = |pid: u32| [(pid, home, server)].into_iter();
+        let nobody = || std::iter::empty();
+        let unsure = Carriers { pids: HashSet::new(), unsure: true };
+        let sure = |pid: u32| Carriers { pids: [pid].into(), unsure: false };
+        let mut search = Search::default();
+        assert_eq!(search.look(&found, there(50), &[], program), sure(50));
+        assert_eq!(search.look(&found, there(666), &[], program), unsure, "in a second in which the VPN was quiet");
+        assert_eq!(search.look(&found, there(50), &[], program), unsure);
+        assert_eq!(search.look(&found, nobody(), &[], program), unsure);
+        // The other one ends.
+        let without = |gone: u32| move |pid: u32| program(pid).filter(|_| pid != gone);
+        assert_eq!(search.look(&found, nobody(), &[], without(666)), sure(50));
+        // The VPN's program ends, and Windows gives its number to another one.
+        let another = |_: u32| Some(PathBuf::from("C:\\another.exe"));
+        assert_eq!(search.look(&found, nobody(), &[], another), unsure);
+        assert_eq!(search.look(&found, nobody(), &[], program), unsure, "and it stays forgotten");
+        // Where the VPN's own program is known, others there change nothing.
+        search.look(&found, there(70), &[70], program);
+        assert_eq!(search.look(&found, there(666), &[70], program), sure(70));
+        // Two servers, but only one VPN.
+        let far: IpAddr = [203, 0, 113, 8].into();
+        let two = Found { servers: vec![server, far], ..found };
+        assert_eq!(search.look(&two, [(50, home, server), (666, home, far)].into_iter(), &[], program), unsure);
     }
 
     /// On the PC it runs on. It only has to answer, and the same way twice.

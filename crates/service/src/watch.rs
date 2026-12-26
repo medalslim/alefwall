@@ -13,7 +13,7 @@ use std::{
 use alefwall_watch::{
     kept::local_minute,
     flows::State,
-    apps::is_mullvad,
+    apps::Own,
     net::{Link, News, Paths},
     vpn::{Looker, Search},
 };
@@ -56,6 +56,7 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
     let mut before = HashMap::new();
     let mut sessions: HashMap<u32, u32> = HashMap::new();
     let (mut looker, mut search) = (Looker::default(), Search::default());
+    let mut own = Own::default();
     let mut mine = windows::mine();
     locked(books).signed_in(people::signed_in());
     loop {
@@ -120,8 +121,8 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
                 }
             }
         }
-        let known: Vec<u32> = seen.paths.iter().filter(|(_, path)| is_mullvad(&path.to_string_lossy())).map(|(pid, _)| *pid).collect();
-        seen.carriers = search.look(&vpn, seen.flows.keys().map(|ends| (ends.pid, ends.local, ends.remote)), &known);
+        let known: Vec<u32> = seen.paths.iter().filter(|(_, path)| own.is(path)).map(|(pid, _)| *pid).collect();
+        seen.carriers = search.look(&vpn, seen.flows.keys().map(|ends| (ends.pid, ends.local, ends.remote)), &known, |pid| paths.of(pid));
         before.clone_from(&seen.paths);
         seen.sessions = pids.iter().filter_map(|pid| Some((*pid, *sessions.get(pid)?))).collect();
         let stranger = seen.sessions.values().any(|&session| !locked(books).knows_session(session));

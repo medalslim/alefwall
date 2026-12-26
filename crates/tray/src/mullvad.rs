@@ -3,7 +3,6 @@
 //! `split-tunnel get` are ever used, which change nothing.
 
 use std::{
-    env,
     io::Read,
     os::windows::process::CommandExt,
     path::PathBuf,
@@ -16,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use alefwall_watch::apps::program_files;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::vpn::Vpn;
@@ -31,13 +31,13 @@ pub struct Status {
 const PATIENCE: Duration = Duration::from_secs(15);
 
 fn tool() -> Option<PathBuf> {
-    let tool = PathBuf::from(env::var_os("ProgramFiles")?).join("Mullvad VPN/resources/mullvad.exe");
+    let tool = program_files()?.join("Mullvad VPN/resources/mullvad.exe");
     tool.is_file().then_some(tool)
 }
 
 /// Its window, for a button that opens it.
 pub fn app() -> Option<PathBuf> {
-    let app = PathBuf::from(env::var_os("ProgramFiles")?).join("Mullvad VPN/Mullvad VPN.exe");
+    let app = program_files()?.join("Mullvad VPN/Mullvad VPN.exe");
     (tool().is_some() && app.is_file()).then_some(app)
 }
 

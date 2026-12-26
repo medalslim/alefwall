@@ -34,6 +34,8 @@ pub fn judge(found: &Found, tool: &Status, seen: bool) -> Vpn {
     match (tool.vpn, found.carries) {
         (Vpn::Blocking, _) => Vpn::Blocking,
         (Vpn::Connecting, _) => Vpn::Connecting,
+        // It says that it is on, but Windows has no such card.
+        (Vpn::On, Carries::Nothing) => Vpn::Unknown,
         (Vpn::On, _) | (_, Carries::All) => Vpn::On,
         (_, Carries::Some) => Vpn::Part,
         (_, Carries::Unknown) => Vpn::Unknown,
@@ -79,6 +81,8 @@ mod tests {
         assert_eq!(look(Nothing, Vpn::Missing, true), Vpn::Off);
         assert_eq!(look(Nothing, Vpn::Off, false), Vpn::Off, "it is on this PC, and says so itself");
         assert_eq!(look(Nothing, Vpn::Unknown, true), Vpn::Unknown);
+        assert_eq!(look(Nothing, Vpn::On, true), Vpn::Unknown, "nothing shows that it is");
+        assert_eq!(look(Some, Vpn::On, true), Vpn::On);
         for tool in [Vpn::Missing, Vpn::Off, Vpn::Unknown] {
             assert_eq!(look(Unknown, tool, true), Vpn::Unknown);
             assert_eq!(look(All, tool, false), Vpn::On, "another VPN is on");
