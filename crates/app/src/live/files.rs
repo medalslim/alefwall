@@ -7,7 +7,7 @@
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
-    os::windows::{ffi::OsStrExt, process::CommandExt},
+    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -19,6 +19,7 @@ use std::{
 };
 
 use crate::safety::{contained, locked};
+use alefwall_watch::apps::hands_off;
 use alefwall_core::{misused, signature, verified::Signature};
 use windows::{
     Win32::{
@@ -40,14 +41,6 @@ pub struct About {
 
 /// Checking a signature reads the whole file.
 const LARGEST: u64 = 400 * 1024 * 1024;
-
-/// Games and their anti-cheat. Their files are left alone, not even read.
-pub fn hands_off(path: &Path) -> bool {
-    let path = path.to_string_lossy().to_lowercase();
-    ["riot games", "riot vanguard", "steamapps\\common", "epic games\\", "xboxgames", "easyanticheat", "battleye", "faceit", "ea games", "gog galaxy\\games", "battle.net\\games"]
-        .iter()
-        .any(|part| path.contains(&format!("\\{part}")))
-}
 
 /// Starts the copy that only reads files.
 pub const READ_FILES: &str = "--read-files";
@@ -218,18 +211,6 @@ pub fn tidy(name: &str) -> Option<String> {
     Some(plain.trim().to_string()).filter(|name| !name.is_empty())
 }
 
-/// The same app after an update, when its folder is named after its version. Only used to
-/// keep one line of history; the signature is always checked for the real file.
-pub fn key(path: &Path) -> String {
-    let part = |part: &std::ffi::OsStr| {
-        let part = part.to_string_lossy().to_lowercase();
-        let version = part.split(|c: char| !c.is_ascii_digit() && c != '.').any(|p| p.trim_matches('.').contains('.'));
-        if version && !part.ends_with(".exe") { "*".into() } else { part }
-    };
-    debug_assert!(path.as_os_str().encode_wide().count() < 32_768);
-    path.iter().map(part).collect::<Vec<_>>().join("\\")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,11 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn updates_keep_their_history() {
-        let discord = |v| key(Path::new(&format!("C:\\Users\\x\\AppData\\Local\\Discord\\app-{v}\\Discord.exe")));
-        assert_eq!(discord("1.0.9100"), discord("1.0.9200"));
-        assert_ne!(key(Path::new("C:\\a\\one.exe")), key(Path::new("C:\\b\\one.exe")));
-        assert!(key(Path::new("C:\\a\\tool-2.1.exe")).ends_with("tool-2.1.exe"));
+    fn names_are_made_tidy() {
         assert_eq!(tidy("  A\u{7}pp\0rest"), Some("App".into()));
     }
 }

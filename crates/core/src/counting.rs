@@ -1,7 +1,6 @@
 //! How many bytes each program sends and receives, from the events of Windows' own
-//! "Microsoft-Windows-Kernel-Network" provider. Reading them needs a permission that
-//! Alefwall does not have or ask for yet, so nothing starts this. The events carry sizes
-//! and addresses, never what was sent.
+//! "Microsoft-Windows-Kernel-Network" provider, and which connections it opens. The events
+//! carry sizes and addresses, never what was sent.
 
 use std::{
     collections::HashMap,
@@ -38,6 +37,12 @@ pub fn read(id: u16, data: &[u8]) -> Option<Piece> {
         27 | 59 => (true, true),
         _ => return None,
     };
+    let (pid, bytes, ends) = body(data, six)?;
+    Some(Piece { pid, bytes, down, ends })
+}
+
+/// All these events begin alike: program, size, the address at the other end, and ours.
+fn body(data: &[u8], six: bool) -> Option<(u32, u32, [IpAddr; 2])> {
     let number = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
     let end = |n: usize| {
         Some(if six {
@@ -48,7 +53,29 @@ pub fn read(id: u16, data: &[u8]) -> Option<Piece> {
             Ipv4Addr::from(bytes).into()
         })
     };
-    Some(Piece { pid: number(0)?, bytes: number(4)?, down, ends: [end(0)?, end(1)?] })
+    Some((number(0)?, number(4)?, [end(0)?, end(1)?]))
+}
+
+/// A connection that a program opened, or that it let in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub pid: u32,
+    pub remote: IpAddr,
+    pub inward: bool,
+}
+
+/// Reads such an event. `None` for other kinds and for connections within this PC.
+pub fn read_opened(id: u16, data: &[u8]) -> Option<Opened> {
+    let (inward, six) = match id {
+        12 => (false, false),
+        15 => (true, false),
+        28 => (false, true),
+        31 => (true, true),
+        _ => return None,
+    };
+    let (pid, _, [remote, local]) = body(data, six)?;
+    let leaves = !remote.is_loopback() && !remote.is_unspecified() && remote != local;
+    leaves.then_some(Opened { pid, remote, inward })
 }
 
 /// The same, straight from what Windows hands over.
@@ -56,13 +83,23 @@ pub fn read(id: u16, data: &[u8]) -> Option<Piece> {
 /// # Safety
 /// The record and its data must be valid, as they are inside Windows' own call.
 pub unsafe fn read_record(record: &EVENT_RECORD) -> Option<Piece> {
+    // SAFETY: as promised by the caller.
+    let (id, data) = unsafe { parts(record) }?;
+    read(id, data)
+}
+
+/// The number of one of our events, and its data.
+///
+/// # Safety
+/// As above.
+pub unsafe fn parts(record: &EVENT_RECORD) -> Option<(u16, &[u8])> {
     let length = usize::from(record.UserDataLength);
     if record.EventHeader.ProviderId != PROVIDER || record.UserData.is_null() {
         return None;
     }
     // SAFETY: the caller promises that the data is there.
     let data = unsafe { std::slice::from_raw_parts(record.UserData.cast::<u8>(), length) };
-    read(record.EventHeader.EventDescriptor.Id, data)
+    Some((record.EventHeader.EventDescriptor.Id, data))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -175,5 +212,22 @@ mod tests {
         assert_eq!(total(&amounts, Some(99)), Amount { down: 1000, up: 500 });
         assert_eq!(total(&amounts, None).down, 2700);
         assert!(counter.take().is_empty());
+    }
+
+    #[test]
+    fn connections_are_told_in_both_directions_and_kinds() {
+        let four = [&7u32.to_le_bytes()[..], &0u32.to_le_bytes(), &[203, 0, 113, 9, 192, 0, 2, 1, 1, 0xbb, 0xc0, 0]].concat();
+        let six = [&8u32.to_le_bytes()[..], &0u32.to_le_bytes(), &[0x20; 16], &[0x21; 16], &[0; 4]].concat();
+        let remote: IpAddr = "203.0.113.9".parse().unwrap();
+        assert_eq!(read_opened(12, &four), Some(Opened { pid: 7, remote, inward: false }));
+        assert_eq!(read_opened(15, &four), Some(Opened { pid: 7, remote, inward: true }));
+        assert_eq!(read_opened(28, &six).map(|o| (o.pid, o.inward)), Some((8, false)));
+        assert_eq!(read_opened(31, &six).map(|o| (o.pid, o.inward)), Some((8, true)));
+        for id in [10, 11, 13, 14, 29] {
+            assert_eq!(read_opened(id, &four), None, "{id}");
+        }
+        assert_eq!(read_opened(12, &four[..15]), None, "cut off");
+        let here = [&7u32.to_le_bytes()[..], &0u32.to_le_bytes(), &[127, 0, 0, 1, 127, 0, 0, 1]].concat();
+        assert_eq!(read_opened(12, &here), None);
     }
 }

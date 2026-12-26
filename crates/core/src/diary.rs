@@ -41,6 +41,10 @@ impl Day {
         self.received = self.received.saturating_add(other.received);
     }
 
+    fn larger(self, other: Self) -> Self {
+        Self { links: self.links.max(other.links), sent: self.sent.max(other.sent), received: self.received.max(other.received) }
+    }
+
     pub fn bytes(&self) -> u64 {
         self.sent.saturating_add(self.received)
     }
@@ -440,13 +444,62 @@ impl Diary {
             }
             for (day, new) in new.days {
                 let one = page.days.entry(day).or_default();
-                *one = Day { links: one.links.max(new.links), sent: one.sent.max(new.sent), received: one.received.max(new.received) };
+                *one = one.larger(new);
             }
             for (name, days) in new.companies {
                 let known = page.companies.entry(name).or_insert(days);
                 known.1 = known.1.max(days.1);
             }
         }
+    }
+
+    /// Adds a newer history to this one, for the day on which the service takes over. As in
+    /// `add`, the larger number counts where both know something.
+    pub fn join(&mut self, newer: Self) {
+        self.keep = newer.keep.or(self.keep);
+        for (key, new) in &newer.pages {
+            let Some(page) = self.pages.get_mut(key) else { continue };
+            page.first = page.first.min(new.first);
+            page.accepted = page.accepted.max(new.accepted);
+            if !new.old.is_empty() {
+                let mut all: BTreeMap<_, _> = years::days(&page.old).collect();
+                for (day, new) in years::days(&new.old) {
+                    let one = all.entry(day).or_default();
+                    *one = one.larger(new);
+                }
+                page.old = years::pack(&all);
+            }
+        }
+        self.add(newer);
+    }
+
+    /// Drops everything after tomorrow. A clock that was wrong could have left it, and in a
+    /// file from elsewhere it could be anything.
+    pub fn forget_future(&mut self, now: u64) {
+        let end = day(now) + 2;
+        self.open.retain(|&day, _| day < end);
+        for page in self.pages.values_mut() {
+            page.hours.retain(|&hour, _| hour < end * 24);
+            page.days.retain(|&day, _| day < end);
+            page.companies.retain(|_, days| days.0 <= days.1 && days.1 < end);
+            page.old = years::pack(&years::days(&page.old).filter(|(day, _)| *day < end).collect());
+            (page.first, page.last) = (page.first.min(now), page.last.min(now));
+        }
+        self.began = self.began.map(|began| began.min(now));
+    }
+
+    pub fn page(&self, key: &str) -> Option<&Page> {
+        self.pages.get(key)
+    }
+
+    /// Gives packed days, as `packed` wrote them, to their apps. False if they are damaged.
+    pub fn unpack(&mut self, bytes: &[u8]) -> bool {
+        bytes.is_empty() || years::unpack(&mut self.pages, bytes)
+    }
+
+    /// The packed days as they are written to their file.
+    pub fn packed(&self) -> Vec<u8> {
+        years::bytes(&self.pages)
     }
 
     /// What was kept, or an empty one and whether a damaged file was set aside.

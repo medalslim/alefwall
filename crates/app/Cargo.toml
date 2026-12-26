@@ -18,6 +18,7 @@ trial = ["slint/unstable-winit-030"]
 raw-window-handle = "0.6"
 alefwall-core = { path = "../core" }
 alefwall-counter = { path = "../counter" }
+alefwall-watch = { path = "../watch" }
 slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "accessibility", "raw-window-handle-06"] }
 windows = { version = "0.101", features = [
     "Win32_Foundation",

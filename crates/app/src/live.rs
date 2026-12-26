@@ -4,7 +4,6 @@
 mod data;
 mod files;
 mod mullvad;
-mod net;
 #[cfg(any(test, feature = "trial"))]
 pub mod storm;
 
@@ -13,7 +12,7 @@ use std::{
     net::IpAddr,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -22,7 +21,7 @@ use std::{
 use alefwall_core::{
     companies::{self, Company},
     counting::Amount,
-    diary::{Day, Diary, MOST_BYTES},
+    diary::{Day, Diary},
     explain::{Facts, explain},
     groups::{self, Group},
     misused,
@@ -31,21 +30,21 @@ use alefwall_core::{
     verified::Signature,
 };
 use windows::{
-    Win32::{
-    Foundation::FILETIME,
-    Globalization::{GEO_FRIENDLYNAME, GetGeoInfoEx},
-    System::{SystemInformation::GetLocalTime, Time::SystemTimeToFileTime},
-    },
+    Win32::Globalization::{GEO_FRIENDLYNAME, GetGeoInfoEx},
     core::HSTRING,
 };
 
 pub use data::{Counting, can_start};
 use data::Counted;
-pub use net::program;
-pub use files::{READ_FILES, hands_off, read_for_window};
+pub use alefwall_watch::{apps::hands_off, kept::{History, Kept, history}, net::program};
+pub use files::{READ_FILES, read_for_window};
 use files::{About, Files};
 use mullvad::{Mullvad, Status};
-use net::{Cards, Link, News, Paths};
+use alefwall_watch::{
+    apps::{LOST, SERVICES, WINDOWS_ITSELF, is_mullvad, key},
+    kept::local_minute,
+    net::{self, Cards, Link, News, Paths},
+};
 
 use crate::safety::locked;
 use crate::book::{App, Live, Place, Route, Unusual, Vpn, World};
@@ -71,85 +70,6 @@ const SAVE: f64 = 900.0;
 const SAVE_RECENT: f64 = 50.0;
 /// More than this are not told apart. No PC comes close.
 const MOST_APPS: usize = 600;
-
-/// The history, shared with the "Delete history" button.
-pub struct Kept {
-    pub diary: Diary,
-    file: PathBuf,
-    /// Something is not on disk yet, and likewise for the packed days.
-    unsaved: bool,
-    old_unsaved: bool,
-    /// The minute of the last save of everything.
-    saved_at: u64,
-}
-
-pub type History = Arc<Mutex<Kept>>;
-
-/// Also returns whether a damaged file was set aside.
-pub fn history(folder: &Path) -> (History, bool) {
-    let file = folder.join("history.txt");
-    let (diary, damaged) = Diary::load(&file);
-    (Arc::new(Mutex::new(Kept { diary, file, unsaved: false, old_unsaved: false, saved_at: local_minute() })), damaged)
-}
-
-impl Kept {
-    pub fn save(&mut self) {
-        self.save_at(local_minute());
-    }
-
-    fn save_at(&mut self, now: u64) {
-        if !self.unsaved {
-            return;
-        }
-        self.old_unsaved |= self.diary.trim(now, MOST_BYTES);
-        // First the packed days, so that a day is never missing from both files.
-        self.old_unsaved = self.old_unsaved && self.diary.save_old(&self.file).is_err();
-        self.unsaved = self.old_unsaved || self.diary.save(&self.file).is_err();
-        if !self.unsaved {
-            self.saved_at = now;
-        }
-    }
-
-    fn save_recent(&mut self) {
-        if self.unsaved {
-            // If it fails, the next one has the same and more. The clock may have been set back.
-            let _ = self.diary.save_recent(&self.file, self.saved_at.min(local_minute()));
-        }
-    }
-
-    pub fn keep(&self) -> u32 {
-        self.diary.keep()
-    }
-
-    /// Deletes what is older at once.
-    pub fn set_keep(&mut self, days: u32) {
-        self.diary.set_keep(days);
-        self.unsaved = true;
-        self.save();
-    }
-
-    /// The person says that what an app sends today is normal.
-    pub fn accept(&mut self, key: &str) {
-        let sent = self.diary.today(key, local_minute()).sent;
-        self.diary.accept(key, sent);
-        self.unsaved = true;
-        self.save();
-    }
-
-    pub fn delete(&mut self) -> bool {
-        (self.unsaved, self.old_unsaved) = (false, false);
-        self.diary.delete(&self.file).is_ok()
-    }
-}
-
-/// Minutes since 1601 on the clock on the wall, so that days begin at midnight.
-fn local_minute() -> u64 {
-    let mut time = FILETIME::default();
-    // SAFETY: plain questions.
-    let known = unsafe { SystemTimeToFileTime(&GetLocalTime(), &mut time) };
-    let ticks = u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
-    if known.is_ok() { ticks / 600_000_000 } else { 0 }
-}
 
 /// One app as the list knows it. It keeps its place for as long as the window is open.
 struct Known {
@@ -183,25 +103,6 @@ struct Book {
     known: Vec<Known>,
     /// When some traffic was last missed.
     missed_at: Option<f64>,
-}
-
-const WINDOWS_ITSELF: &str = "windows itself";
-const SERVICES: &str = "windows services";
-const LOST: &str = "not known";
-
-/// Which app a program belongs to. Windows runs its services in many copies of one
-/// program, which are shown as one.
-fn key(path: Option<&PathBuf>, pid: u32) -> String {
-    match path {
-        _ if pid == 4 => WINDOWS_ITSELF.into(),
-        None => LOST.into(),
-        Some(path) if is_service_host(path) => SERVICES.into(),
-        Some(path) => files::key(path),
-    }
-}
-
-fn is_service_host(path: &Path) -> bool {
-    path.to_string_lossy().to_lowercase().ends_with(":\\windows\\system32\\svchost.exe")
 }
 
 impl Book {
@@ -356,10 +257,6 @@ fn total(sum: u64, data: bool) -> String {
 
 fn file_name(path: &str) -> &str {
     path.rsplit('\\').next().unwrap_or(path)
-}
-
-fn is_mullvad(path: &str) -> bool {
-    path.to_lowercase().contains(":\\program files\\mullvad vpn\\")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -762,7 +659,7 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
         };
         Some(About { name: Some(name.into()), signature: Signature::Valid(signed.into()), tool: false })
     };
-    let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false, saved_at: 0 };
+    let mut kept = Kept::nowhere();
     // A week of made-up hours, then this look.
     for (pid, path) in look.paths.iter().filter(|(pid, _)| **pid != 6) {
         for back in (1..7 * 24 * 60u64).filter(|back| (back / 37 + u64::from(*pid) * 5) % (u64::from(*pid) + 2) == 0) {
@@ -780,7 +677,7 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
             }
         }
     }
-    kept.diary.trim(look.minute, MOST_BYTES);
+    kept.diary.trim(look.minute, alefwall_core::diary::MOST_BYTES);
     // And a new backup, as it will look once amounts are counted.
     let drive = key(look.paths.get(&10), 10);
     for back in (0..8).filter(|_| counting) {
@@ -850,7 +747,7 @@ mod tests {
         let path = PathBuf::from("C:\\Users\\x\\AppData\\Local\\Temp\\Riot Games\\update.exe");
         let link = Link { pid: 1, local: [192, 168, 1, 5].into(), local_port: 5, remote: [203, 0, 113, 9].into(), port: 443 };
         let look = Look { links: vec![link], paths: HashMap::from([(1, path)]), minute: 224_000_000, ..Look::default() };
-        let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false, saved_at: 0 };
+        let mut kept = Kept::nowhere();
         let files = Files::new();
         let world = Book::default().write(&look, &mut kept, |path| files.about(path));
         let app = app(&world, "update");
@@ -902,7 +799,7 @@ mod tests {
 
     #[test]
     fn missed_traffic_is_never_shown_as_complete() {
-        let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false, saved_at: 0 };
+        let mut kept = Kept::nowhere();
         let mut book = Book::default();
         let counted = |missed| Counted { on: true, missed, seconds: 1, amounts: HashMap::from([(1, Amount { down: 5_000, up: 0 })]) };
         let mut look = Look { minute: 224_000_640, counted: counted(false), ..Look::default() };
@@ -934,7 +831,7 @@ mod tests {
 
     #[test]
     fn a_new_company_is_told_once() {
-        let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false, saved_at: 0 };
+        let mut kept = Kept::nowhere();
         let mut book = Book::default();
         let link = |remote: &str| Link { pid: 1, local: [10, 0, 0, 1].into(), local_port: 1, remote: remote.parse().unwrap(), port: 443 };
         let mut look = Look { paths: HashMap::from([(1, "C:\\tool.exe".into())]), minute: 224_000_640, ..Look::default() };
@@ -987,7 +884,7 @@ mod tests {
     #[test]
     fn a_row_keeps_its_place_and_lingers() {
         let mut book = Book::default();
-        let mut kept = Kept { diary: Diary::default(), file: PathBuf::new(), unsaved: false, old_unsaved: false, saved_at: 0 };
+        let mut kept = Kept::nowhere();
         let link = |pid, port| Link { pid, local: [10, 0, 0, 1].into(), local_port: port, remote: [203, 0, 113, 1].into(), port: 443 };
         let mut look = Look {
             links: vec![link(1, 1), link(2, 2)],

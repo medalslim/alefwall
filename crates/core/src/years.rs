@@ -95,10 +95,15 @@ pub fn load(pages: &mut BTreeMap<String, Page>, file: &Path) -> bool {
         Ok(_) => Vec::new(),
         Err(_) => return true,
     };
-    let Some(all) = parse(&bytes) else {
+    let whole = unpack(pages, &bytes);
+    if !whole {
         let _ = fs::rename(file, file.with_extension("days-damaged"));
-        return false;
-    };
+    }
+    whole
+}
+
+pub fn unpack(pages: &mut BTreeMap<String, Page>, bytes: &[u8]) -> bool {
+    let Some(all) = parse(bytes) else { return false };
     for (key, old) in all {
         if let Some(page) = pages.get_mut(&key) {
             page.old = old;

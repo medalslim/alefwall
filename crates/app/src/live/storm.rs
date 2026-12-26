@@ -17,7 +17,7 @@ pub const OPENING: u64 = 400;
 impl Storm {
     pub fn new(apps: u32, folder: &Path) -> Self {
         let (diary, _) = Diary::load(&folder.join("history.txt"));
-        let kept = Kept { diary, file: folder.join("history.txt"), unsaved: false, old_unsaved: false, saved_at: 0 };
+        let kept = Kept::new(diary, folder.join("history.txt"), 224_000_000);
         Self { apps, book: Book::default(), news: News::default(), kept, turn: 0 }
     }
 
@@ -52,7 +52,7 @@ impl Storm {
         if self.turn % 120 == 0 {
             self.kept.save_at(look.minute);
         } else if self.turn % 5 == 0 && self.apps <= 100 {
-            let _ = self.kept.diary.save_recent(&self.kept.file, self.kept.saved_at.max(224_000_000));
+            self.kept.save_recent_at(look.minute);
         }
         world
     }

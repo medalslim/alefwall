@@ -1,8 +1,11 @@
 //! Windows keeps a counting session until somebody ends it. When a helper is ended by force,
 //! its session stays, and the next helper has to end it first.
 
-/// The session's name. Only a session with exactly this name is ever ended.
+/// The helper's session. Only a session with exactly this name, or the next, is ever ended.
 pub const NAME: &str = "Alefwall data counter";
+
+/// The service's session.
+pub const WATCHER: &str = "Alefwall watcher";
 
 /// Windows' answer when a session with this name is there already.
 pub const THERE_ALREADY: u32 = 183;
@@ -84,14 +87,15 @@ mod tests {
     }
 
     /// The real code can't run without administrator rights, so its text is checked: one
-    /// place that ends a session, always by our name.
+    /// place that ends a session, always by the name it was given, and that is one of ours.
     #[test]
     fn the_real_code_ends_a_session_only_by_our_name() {
-        let code = include_str!("events.rs");
+        let code = include_str!("session.rs");
         assert_eq!(code.matches("EVENT_TRACE_CONTROL_STOP)").count(), 1);
         assert_eq!(code.matches("ControlTraceW(").count(), 2, "the other one only asks");
         assert!(code.contains("&raw mut now.of, EVENT_TRACE_CONTROL_QUERY)"));
-        assert!(code.contains("ControlTraceW(CONTROLTRACE_HANDLE::default(), &HSTRING::from(NAME), "));
+        assert!(code.contains("ControlTraceW(CONTROLTRACE_HANDLE::default(), name, "));
+        assert!(include_str!("events.rs").contains("session::Events::start(NAME, "));
         assert!(!code.contains("QueryAllTraces") && !code.contains("StopTrace"));
     }
 }

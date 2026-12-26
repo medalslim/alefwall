@@ -1,0 +1,614 @@
+//! What each person's apps did. Everybody has a history of their own, and is told only about
+//! their own programs and those of Windows itself.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs, io,
+    net::IpAddr,
+    path::{Path, PathBuf},
+};
+
+use alefwall_core::{
+    companies,
+    counting::Amount,
+    diary::Diary,
+};
+use alefwall_service::wire::{LONGEST_ANSWER, MOST, MOST_BROUGHT, News, Program, Question, Status, room, sendable};
+use alefwall_watch::{
+    apps::{LOST, SERVICES, WINDOWS_ITSELF, is_mullvad, key},
+    kept::{Kept, local_minute},
+    net::{Link, is_nearby},
+};
+
+/// Seconds between two saves, as in the window without a service.
+const SAVE: u64 = 900;
+const SAVE_RECENT: u64 = 50;
+/// How long "some were missed" is said.
+const LATELY: u64 = 120;
+/// People who can be signed in at once and are told apart.
+const MOST_PEOPLE: usize = 32;
+/// Programs that wait to be told to one window.
+const MOST_WAITING: usize = 4_000;
+
+/// What the watching brought since the last time.
+#[derive(Default)]
+pub struct Seen {
+    pub minute: u64,
+    /// Seconds since the service began, and since the last time.
+    pub time: u64,
+    pub seconds: u32,
+    /// Windows' events come in, and some of them were dropped.
+    pub counting: bool,
+    pub missed: bool,
+    pub amounts: HashMap<u32, Amount>,
+    pub opened: Vec<(u32, IpAddr)>,
+    /// All open connections, every now and then.
+    pub links: Vec<Link>,
+    pub paths: HashMap<u32, PathBuf>,
+    /// In whose session each program runs. 0 is Windows' own.
+    pub sessions: HashMap<u32, u32>,
+    pub tunnel: bool,
+}
+
+struct Person {
+    kept: Kept,
+    folder: PathBuf,
+    saved: u64,
+    saved_recent: u64,
+    saves: bool,
+    /// The history from before the service has come, or is not wanted any more.
+    brought: bool,
+    /// Its pieces, as they arrive: text and packed days.
+    pieces: [Vec<u8>; 2],
+}
+
+/// One window or tray icon.
+struct Client {
+    sid: String,
+    waiting: BTreeMap<u32, Program>,
+    told: HashMap<u32, String>,
+    seconds: u32,
+    missed: bool,
+}
+
+/// Makes a folder that only this person can read, besides administrators.
+pub type Fence = fn(&Path, &str) -> io::Result<()>;
+
+pub struct Books {
+    root: PathBuf,
+    fence: Fence,
+    people: BTreeMap<String, Person>,
+    /// Who is signed in, by session.
+    signed_in: HashMap<u32, String>,
+    clients: HashMap<u64, Client>,
+    next: u64,
+    time: u64,
+    counting: bool,
+    missed_at: Option<u64>,
+}
+
+/// Real people have such numbers. Services and Windows itself do not.
+pub fn is_person(sid: &str) -> bool {
+    let rest = sid.strip_prefix("S-1-5-21-").or_else(|| sid.strip_prefix("S-1-12-1-"));
+    sid.len() < 100 && rest.is_some_and(|rest| rest.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())))
+}
+
+impl Person {
+    fn load(folder: PathBuf, time: u64) -> Self {
+        let file = folder.join("history.txt");
+        let (diary, _) = Diary::load(&file);
+        let brought = folder.join("brought").exists();
+        Self { kept: Kept::new(diary, file, local_minute()), folder, saved: time, saved_recent: time, saves: true, brought, pieces: Default::default() }
+    }
+
+    fn save(&mut self, time: u64) {
+        (self.saved, self.saved_recent) = (time, time);
+        self.kept.save();
+        self.saves = !self.kept.unsaved;
+    }
+
+    /// A piece has to follow the one before it.
+    fn bring(&mut self, packed: bool, from: u32, all: u32, bytes: &[u8]) -> bool {
+        let pieces = &mut self.pieces[usize::from(packed)];
+        if from == 0 {
+            pieces.clear();
+        }
+        let fits = !self.brought && pieces.len() == from as usize && from as usize + bytes.len() <= (all as usize).min(MOST_BROUGHT);
+        if fits {
+            pieces.extend(bytes);
+        }
+        fits
+    }
+
+    /// Takes in the earlier history, if it can be read.
+    fn take_in(&mut self, time: u64) -> bool {
+        let [text, days] = std::mem::take(&mut self.pieces);
+        if self.brought {
+            return false;
+        }
+        let Some(mut diary) = String::from_utf8(text).ok().and_then(|text| Diary::parse(&text)) else { return false };
+        if !diary.unpack(&days) {
+            return false;
+        }
+        diary.forget_future(local_minute());
+        diary.join(self.kept.diary.clone());
+        self.kept.replace(diary);
+        self.save(time);
+        self.brought = self.saves && fs::write(self.folder.join("brought"), "").is_ok();
+        self.brought
+    }
+
+    fn delete(&mut self) -> bool {
+        self.pieces = Default::default();
+        // What was deleted here must not come back from the older files.
+        self.brought = fs::write(self.folder.join("brought"), "").is_ok();
+        self.kept.delete()
+    }
+}
+
+/// What one app did, all its programs together.
+#[derive(Default)]
+struct Did {
+    path: String,
+    amount: Amount,
+    links: usize,
+    opened: usize,
+    places: HashSet<IpAddr>,
+}
+
+impl Books {
+    pub fn new(root: PathBuf, fence: Fence) -> Self {
+        Self { root, fence, people: BTreeMap::new(), signed_in: HashMap::new(), clients: HashMap::new(), next: 0, time: 0, counting: false, missed_at: None }
+    }
+
+    fn folder(&self, sid: &str) -> PathBuf {
+        self.root.join("people").join(sid)
+    }
+
+    /// Who is signed in now. Only people who have opened Alefwall before are recorded.
+    pub fn signed_in(&mut self, now: HashMap<u32, String>) {
+        self.signed_in = now;
+        let here: HashSet<_> = self.signed_in.values().cloned().collect();
+        let gone: Vec<_> = self.people.keys().filter(|sid| !here.contains(*sid) && !self.clients.values().any(|client| client.sid == **sid)).cloned().collect();
+        for sid in gone {
+            if let Some(mut person) = self.people.remove(&sid) {
+                person.save(self.time);
+            }
+        }
+        for sid in here.into_iter().filter(|sid| is_person(sid)) {
+            let folder = self.folder(&sid);
+            if !self.people.contains_key(&sid) && self.people.len() < MOST_PEOPLE && folder.is_dir() {
+                self.people.insert(sid, Person::load(folder, self.time));
+            }
+        }
+    }
+
+    pub fn knows_session(&self, session: u32) -> bool {
+        session == 0 || self.signed_in.contains_key(&session)
+    }
+
+    /// Several people are signed in at once.
+    pub fn several(&self) -> bool {
+        self.signed_in.len() > 1
+    }
+
+    /// Those who came to us by themselves, where Windows' list says nothing.
+    pub fn add_known(&self, now: &mut HashMap<u32, String>) {
+        for (session, sid) in &self.signed_in {
+            if self.clients.values().any(|client| client.sid == *sid) {
+                now.entry(*session).or_insert_with(|| sid.clone());
+            }
+        }
+    }
+
+    /// A window or tray icon of this person has come. Gives it a number.
+    pub fn welcome(&mut self, sid: &str, session: u32) -> Option<u64> {
+        if !is_person(sid) || self.clients.values().filter(|client| client.sid == sid).count() >= 4 {
+            return None;
+        }
+        if !self.people.contains_key(sid) {
+            let folder = self.folder(sid);
+            (self.people.len() < MOST_PEOPLE).then_some(())?;
+            (self.fence)(&folder, sid).ok()?;
+            self.people.insert(sid.into(), Person::load(folder, self.time));
+        }
+        self.signed_in.insert(session, sid.into());
+        self.next += 1;
+        self.clients.insert(self.next, Client { sid: sid.into(), waiting: BTreeMap::new(), told: HashMap::new(), seconds: 0, missed: false });
+        Some(self.next)
+    }
+
+    pub fn goodbye(&mut self, client: u64) {
+        self.clients.remove(&client);
+    }
+
+    /// Puts what was seen into everybody's history.
+    pub fn write(&mut self, seen: &Seen) {
+        (self.time, self.counting) = (seen.time, seen.counting);
+        if seen.missed {
+            self.missed_at = Some(seen.time);
+        }
+        let alone = self.people.len() == 1 && self.signed_in.values().all(|sid| self.people.contains_key(sid));
+        let theirs = |signed_in: &HashMap<u32, String>, sid: &str, pid: u32| match seen.sessions.get(&pid) {
+            Some(0) => true,
+            Some(session) => signed_in.get(session).is_some_and(|owner| owner == sid),
+            // It ended before anyone could tell whose it was.
+            None => alone,
+        };
+        for (sid, person) in &mut self.people {
+            if !self.signed_in.values().any(|here| here == sid) {
+                continue;
+            }
+            person.write(seen, |pid| theirs(&self.signed_in, sid, pid));
+        }
+        for client in self.clients.values_mut() {
+            client.seconds = client.seconds.saturating_add(seen.seconds);
+            client.missed |= seen.missed;
+            let mut add = |pid: u32, change: &dyn Fn(&mut Program)| {
+                if !theirs(&self.signed_in, &client.sid, pid) {
+                    return;
+                }
+                if client.waiting.len() >= MOST_WAITING && !client.waiting.contains_key(&pid) {
+                    client.missed = true;
+                    return;
+                }
+                let program = client.waiting.entry(pid).or_insert_with(|| Program { pid, ..Program::default() });
+                if let Some(path) = seen.paths.get(&pid) {
+                    program.path = path.to_string_lossy().into_owned();
+                }
+                change(program);
+            };
+            for (&pid, amount) in &seen.amounts {
+                add(pid, &|program| {
+                    program.amount.down = program.amount.down.saturating_add(amount.down);
+                    program.amount.up = program.amount.up.saturating_add(amount.up);
+                });
+            }
+            for (pid, _) in &seen.opened {
+                add(*pid, &|program| program.opened = program.opened.saturating_add(1));
+            }
+        }
+    }
+
+    /// Saves everybody's history now, before the service ends.
+    pub fn save_all(&mut self) {
+        let time = self.time;
+        self.people.values_mut().for_each(|person| person.save(time));
+    }
+
+    /// Answers one question of one client, about its own person only.
+    pub fn answer(&mut self, client: u64, question: &Question) -> Option<alefwall_service::wire::Answer> {
+        use alefwall_service::wire::Answer;
+        let time = self.time;
+        let missed = self.missed_at.is_some_and(|then| time - then < LATELY);
+        let client = self.clients.get_mut(&client)?;
+        let person = self.people.get_mut(&client.sid)?;
+        Some(match question {
+            Question::Status => Answer::Status(Status { events: self.counting, missed, saves: person.saves, brought: person.brought, seconds: time }),
+            Question::News => Answer::News(client.news(self.counting)),
+            Question::Save => {
+                person.save(time);
+                // From here on it reads what comes, not what is in the file already.
+                (client.waiting, client.seconds, client.missed) = (BTreeMap::new(), 0, false);
+                Answer::Done(person.saves)
+            }
+            Question::Keep(days) => {
+                person.kept.set_keep(*days);
+                Answer::Done(!person.kept.unsaved)
+            }
+            Question::Accept(key) => {
+                person.kept.accept(key);
+                Answer::Done(!person.kept.unsaved)
+            }
+            Question::Delete => Answer::Done(person.delete()),
+            Question::Bring { packed, from, all, bytes } => Answer::Done(person.bring(*packed, *from, *all, bytes)),
+            Question::Brought => Answer::Done(person.take_in(time)),
+        })
+    }
+}
+
+impl Client {
+    fn news(&mut self, counting: bool) -> News {
+        let mut left = LONGEST_ANSWER - 64;
+        let mut news = News { seconds: std::mem::take(&mut self.seconds), counting, missed: std::mem::take(&mut self.missed), programs: Vec::new() };
+        if self.told.len() > MOST_WAITING {
+            self.told.clear();
+        }
+        while news.programs.len() < MOST {
+            let Some((pid, mut program)) = self.waiting.pop_first() else { break };
+            if self.told.get(&pid) == Some(&program.path) || !sendable(&program.path) {
+                program.path.clear();
+            }
+            if room(&program.path) > left {
+                self.waiting.insert(pid, program);
+                break;
+            }
+            left -= room(&program.path);
+            if !program.path.is_empty() {
+                self.told.insert(pid, program.path.clone());
+            }
+            news.programs.push(program);
+        }
+        news
+    }
+}
+
+impl Person {
+    fn write(&mut self, seen: &Seen, theirs: impl Fn(u32) -> bool) {
+        let mut apps: BTreeMap<String, Did> = BTreeMap::new();
+        let mut add = |pid: u32, change: &mut dyn FnMut(&mut Did)| {
+            if !theirs(pid) {
+                return;
+            }
+            let path = seen.paths.get(&pid);
+            let did = apps.entry(key(path, pid)).or_default();
+            if let Some(path) = path {
+                did.path = path.to_string_lossy().into_owned();
+            }
+            change(did);
+        };
+        for link in &seen.links {
+            add(link.pid, &mut |did| {
+                did.links += 1;
+                did.places.insert(link.remote);
+            });
+        }
+        for (pid, remote) in &seen.opened {
+            add(*pid, &mut |did| {
+                did.opened += 1;
+                did.places.insert(*remote);
+            });
+        }
+        for (&pid, amount) in &seen.amounts {
+            // What a VPN carries was counted already, for the apps it carries it for.
+            let carrier = pid == 4 && seen.tunnel || seen.paths.get(&pid).is_some_and(|path| is_mullvad(&path.to_string_lossy()));
+            if !carrier {
+                add(pid, &mut |did| {
+                    did.amount.down = did.amount.down.saturating_add(amount.down);
+                    did.amount.up = did.amount.up.saturating_add(amount.up);
+                });
+            }
+        }
+        let (diary, minute) = (&mut self.kept.diary, seen.minute);
+        diary.open(minute, seen.counting);
+        if seen.missed {
+            diary.miss(minute);
+            self.kept.unsaved = true;
+        }
+        for (key, did) in &apps {
+            if self.kept.diary.mark(key, &did.path, &self.name(key, &did.path), minute) {
+                self.kept.unsaved = true;
+            }
+            let diary = &mut self.kept.diary;
+            if did.links + did.opened > 0 {
+                diary.connect(key, minute, did.links.max(did.opened), did.opened);
+            }
+            if did.amount != Amount::default() {
+                diary.count(key, minute, did.amount.up, did.amount.down);
+            }
+            let companies: HashSet<_> = did.places.iter().filter(|place| !is_nearby(**place)).filter_map(|place| companies::of(*place)).map(|company| company.name).collect();
+            companies.into_iter().for_each(|name| diary.reach(key, name, minute));
+        }
+        if seen.time - self.saved > SAVE {
+            self.save(seen.time);
+        } else if seen.time - self.saved_recent > SAVE_RECENT {
+            self.saved_recent = seen.time;
+            self.kept.save_recent();
+        }
+    }
+
+    /// The name from before, or the file's. The service never reads the files themselves;
+    /// the window does, and shows their real names.
+    fn name(&self, key: &str, path: &str) -> String {
+        match key {
+            WINDOWS_ITSELF => return "Windows itself".into(),
+            SERVICES => return "Windows services".into(),
+            LOST => return "Unknown program".into(),
+            _ => {}
+        }
+        if let Some(page) = self.kept.diary.page(key).filter(|page| !page.name.is_empty()) {
+            return page.name.clone();
+        }
+        let file = path.rsplit('\\').next().unwrap_or(path);
+        file.rsplit_once('.').map_or(file, |(name, _)| name).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alefwall_service::wire::Answer;
+
+    const ANN: &str = "S-1-5-21-1-2-3-1001";
+    const BEN: &str = "S-1-5-21-1-2-3-1002";
+    const ANNS: &str = "C:\\Users\\Ann\\ann.exe";
+
+    fn books(name: &str) -> (Books, PathBuf) {
+        let root = std::env::temp_dir().join(format!("alefwall-books-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        (Books::new(root.clone(), |folder, _| fs::create_dir_all(folder)), root)
+    }
+
+    /// Program 10 is Ann's, 20 is Ben's, 30 belongs to Windows, and nobody knows about 40.
+    fn seen(time: u64) -> Seen {
+        let programs = [(10, ANNS), (20, "C:\\Users\\Ben\\ben.exe"), (30, "C:\\Windows\\System32\\svchost.exe")];
+        Seen {
+            minute: local_minute(),
+            time,
+            seconds: 1,
+            counting: true,
+            amounts: [10, 20, 30, 40].map(|pid| (pid, Amount { down: u64::from(pid) * 100, up: 1 })).into(),
+            opened: vec![(10, [142, 250, 1, 1].into()), (20, [203, 0, 113, 9].into())],
+            paths: programs.map(|(pid, path)| (pid, path.into())).into(),
+            sessions: HashMap::from([(10, 1), (20, 2), (30, 0)]),
+            ..Seen::default()
+        }
+    }
+
+    fn news(books: &mut Books, client: u64) -> News {
+        match books.answer(client, &Question::News) {
+            Some(Answer::News(news)) => news,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn keys(books: &Books, sid: &str) -> Vec<String> {
+        books.people[sid].kept.diary.apps().map(|(key, _)| key.into()).collect()
+    }
+
+    #[test]
+    fn nobody_sees_what_others_do() {
+        let (mut books, root) = books("two");
+        let (ann, ben) = (books.welcome(ANN, 1).unwrap(), books.welcome(BEN, 2).unwrap());
+        books.write(&seen(1));
+        assert_eq!(keys(&books, ANN), [key(Some(&ANNS.into()), 10), SERVICES.into()]);
+        assert_eq!(keys(&books, BEN), [key(Some(&"C:\\Users\\Ben\\ben.exe".into()), 20), SERVICES.into()]);
+        let pids = |news: News| news.programs.iter().map(|program| program.pid).collect::<Vec<_>>();
+        assert_eq!(pids(news(&mut books, ann)), [10, 30]);
+        assert_eq!(pids(news(&mut books, ben)), [20, 30]);
+        // What Ben deletes is his alone.
+        assert_eq!(books.answer(ben, &Question::Delete), Some(Answer::Done(true)));
+        assert!(keys(&books, BEN).is_empty() && !keys(&books, ANN).is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_people_who_opened_alefwall_are_recorded() {
+        let (mut books, root) = books("one");
+        books.signed_in([(1, ANN.into()), (2, BEN.into())].into());
+        books.write(&seen(1));
+        assert!(books.people.is_empty() && !root.exists());
+        books.welcome(ANN, 1).unwrap();
+        books.write(&seen(2));
+        assert_eq!(books.people.len(), 1);
+        // With Ben there too, what nobody knows about is not put down as Ann's.
+        assert!(!keys(&books, ANN).contains(&LOST.to_string()));
+        books.signed_in([(1, ANN.into())].into());
+        books.write(&seen(3));
+        assert!(keys(&books, ANN).contains(&LOST.to_string()));
+        // Signed out: saved, forgotten, and there again the next time.
+        books.clients.clear();
+        books.signed_in(HashMap::new());
+        assert!(books.people.is_empty());
+        books.signed_in([(3, ANN.into())].into());
+        assert_eq!(keys(&books, ANN).len(), 3);
+        for nobody in ["", "S-1-5-18", "S-1-5-19", "S-1-5-21-", "S-1-5-21-1\\..", "S-1-5-80-1-2-3"] {
+            assert!(books.welcome(nobody, 1).is_none(), "{nobody}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn amounts_are_added_up_until_they_are_asked_for() {
+        let (mut books, root) = books("sums");
+        let ann = books.welcome(ANN, 1).unwrap();
+        (1..=3).for_each(|time| books.write(&seen(time)));
+        let first = news(&mut books, ann);
+        assert_eq!((first.seconds, first.counting, first.missed), (3, true, false));
+        assert_eq!(first.programs[0], Program { pid: 10, amount: Amount { down: 3_000, up: 3 }, opened: 3, path: "C:\\Users\\Ann\\ann.exe".into() });
+        books.write(&Seen { missed: true, ..seen(4) });
+        let second = news(&mut books, ann);
+        assert!(second.missed && second.programs[0].path.is_empty(), "a path is told once");
+        assert!(news(&mut books, ann).programs.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_flood_of_programs_still_fits() {
+        let (mut books, root) = books("flood");
+        let ann = books.welcome(ANN, 1).unwrap();
+        let long = "x".repeat(3_000);
+        let many = Seen {
+            amounts: (0..9_000).map(|pid| (pid * 4 + 8, Amount { down: 1, up: 1 })).collect(),
+            paths: (0..9_000).map(|pid| (pid * 4 + 8, format!("C:\\{long}\\{pid}.exe").into())).collect(),
+            sessions: (0..9_000).map(|pid| (pid * 4 + 8, 1)).collect(),
+            ..seen(1)
+        };
+        books.write(&many);
+        let (mut told, mut asked) = (0, 0);
+        loop {
+            let news = news(&mut books, ann);
+            asked += 1;
+            assert!(Answer::News(news.clone()).write().len() <= LONGEST_ANSWER);
+            assert!(news.missed || asked > 1);
+            told += news.programs.len();
+            if news.programs.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(told, MOST_WAITING);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_history_from_before_is_taken_over_once() {
+        let (mut books, root) = books("before");
+        let now = local_minute();
+        let mut before = Diary::default();
+        for back in (0..200).rev() {
+            let then = now - back * 1440;
+            before.open(then, true);
+            before.mark("c:\\old.exe", "C:\\old.exe", "Old", then);
+            before.count("c:\\old.exe", then, 5, 50);
+        }
+        before.set_keep(92);
+        before.trim(now, alefwall_core::diary::MOST_BYTES);
+        let (text, days) = (before.text().into_bytes(), before.packed());
+        let ann = books.welcome(ANN, 1).unwrap();
+        books.write(&Seen { minute: now, ..seen(1) });
+        let mut ask = |question: Question| books.answer(ann, &question);
+        let (done, no) = (Some(Answer::Done(true)), Some(Answer::Done(false)));
+        let bring = |packed: bool, bytes: &[u8], from: usize| Question::Bring { packed, from: from as u32, all: (from + bytes.len()) as u32, bytes: bytes.to_vec() };
+        assert_eq!(ask(bring(false, &text[9..], 9)), no, "the first piece is missing");
+        assert_eq!(ask(Question::Brought), no, "nothing came");
+        assert_eq!(ask(bring(false, b"nonsense", 0)), done);
+        assert_eq!(ask(Question::Brought), no);
+        assert_eq!(ask(bring(false, &text, 0)), done);
+        assert_eq!(ask(bring(true, &days[..days.len() - 1], 0)), done);
+        assert_eq!(ask(Question::Brought), no, "damaged days");
+        assert_eq!(ask(bring(false, &text, 0)), done);
+        assert_eq!(ask(bring(true, &days, 0)), done);
+        assert_eq!(ask(Question::Brought), done);
+        assert_eq!(ask(bring(false, &text, 0)), no, "only once");
+        let (saved, damaged) = Diary::load(&root.join("people").join(ANN).join("history.txt"));
+        assert!(!damaged);
+        assert_eq!(saved.sums("c:\\old.exe", now, 92, 1), before.sums("c:\\old.exe", now, 92, 1));
+        assert_eq!(saved.keep(), 92);
+        assert!(saved.page(&key(Some(&ANNS.into()), 10)).is_some(), "and what the service saw");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_made_up_history_cannot_keep_it_busy() {
+        let (mut books, root) = books("future");
+        let ann = books.welcome(ANN, 1).unwrap();
+        let mut far = Diary::default();
+        far.mark("a", "a", "a", u64::from(u32::MAX) * 1440);
+        far.count("a", u64::from(u32::MAX) * 1440, 1, 1);
+        far.mark("a", "a", "a", local_minute());
+        let bytes = far.text().into_bytes();
+        let begin = std::time::Instant::now();
+        books.answer(ann, &Question::Bring { packed: false, from: 0, all: bytes.len() as u32, bytes });
+        assert!(books.answer(ann, &Question::Brought).is_some());
+        assert!(begin.elapsed().as_secs() < 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_vpns_own_traffic_is_not_counted_twice() {
+        let (mut books, root) = books("vpn");
+        books.welcome(ANN, 1).unwrap();
+        let mut look = seen(1);
+        look.amounts = HashMap::from([(4, Amount { down: 9, up: 9 }), (50, Amount { down: 9, up: 9 })]);
+        look.opened.clear();
+        look.sessions = HashMap::from([(4, 0), (50, 0)]);
+        look.paths = HashMap::from([(50, "C:\\Program Files\\Mullvad VPN\\resources\\mullvad-daemon.exe".into())]);
+        look.tunnel = true;
+        books.write(&look);
+        assert!(keys(&books, ANN).is_empty());
+        look.tunnel = false;
+        books.write(&look);
+        assert_eq!(keys(&books, ANN), [WINDOWS_ITSELF]);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -6,7 +6,7 @@
 use std::{collections::HashMap, os::windows::ffi::OsStringExt, path::PathBuf, process::ExitCode};
 
 use alefwall_core::counting::Amount;
-use alefwall_counter::{ended, pipe_name, wire};
+use alefwall_counter::{ended, modest, pipe_name, wire};
 use windows::{
     Win32::{
         Foundation::{HANDLE, WAIT_TIMEOUT},
@@ -25,7 +25,6 @@ use windows::{
     core::{HSTRING, PWSTR},
 };
 
-mod modest;
 #[cfg(not(feature = "trial"))]
 mod events;
 #[cfg(feature = "trial")]

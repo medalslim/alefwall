@@ -6,6 +6,9 @@
 //! window closes the pipe, or ends in any way, the helper ends too.
 
 pub mod leftover;
+pub mod modest;
+#[cfg(not(feature = "trial"))]
+pub mod session;
 pub mod wire;
 pub mod window;
 

@@ -228,6 +228,24 @@ pub fn cards(tunnel: &str) -> Option<Cards> {
     Some(cards)
 }
 
+/// Whether a VPN's own network card is up. What it carries is also counted for the apps
+/// that sent it.
+pub fn tunnel_is_up() -> bool {
+    // Virtual cards as VPNs make them, and dial-up. Those of virtual PCs say they are Ethernet.
+    const KINDS: [u32; 2] = [53, 23];
+    let mut table = std::ptr::null_mut();
+    // SAFETY: Windows makes the table, and it is read before it is freed.
+    unsafe {
+        if GetIfTable2(&mut table).ok().is_err() {
+            return false;
+        }
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+        let up = rows.iter().any(|row| row.OperStatus == IfOperStatusUp && KINDS.contains(&row.Type));
+        FreeMibTable(table.cast());
+        up
+    }
+}
+
 /// Counts how many of these are new since the last look, for each program.
 #[derive(Default)]
 pub struct News(std::collections::HashSet<Link>);

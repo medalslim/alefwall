@@ -29,20 +29,23 @@ pub const SUBLAYER_KEY: u128 = 0x3b689159_f5be_40c3_af3c_ab174823bd47;
 /// The program file.
 pub const PROGRAM_FILE: &str = "alefwall.exe";
 
-/// The Windows service. It does not exist yet.
+/// The small icon beside the clock.
+pub const TRAY_FILE: &str = "alefwall-tray.exe";
+
+/// The Windows service.
 pub const SERVICE_NAME: &str = "Alefwall";
 
 /// What the service was going to be called before. Another app is called Porthole,
 /// so the reset acts on these only if the program is in one of our own folders.
 pub const EARLIER_SERVICE_NAMES: [&str; 2] = ["PortholeFirewall", "Porthole"];
 
-/// Folder for an installed version, inside `%ProgramFiles%`. Not used yet.
+/// Folder for an installed version, inside `%ProgramFiles%`.
 pub const INSTALL_FOLDER: &str = "Alefwall";
 
-/// Folder for settings and history, inside `%ProgramData%`. Not used yet.
+/// Folder for everybody's history, inside `%ProgramData%`. Only the service writes there.
 pub const DATA_FOLDER: &str = "Alefwall";
 
-/// How the window will talk to the service. Not used yet.
+/// How the window and the tray icon talk to the service.
 pub const PIPE_NAME: &str = r"\\.\pipe\Alefwall";
 
 /// Keeps a second copy of the window from opening.

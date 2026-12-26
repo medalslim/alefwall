@@ -1,0 +1,128 @@
+//! The folders that hold the histories, and who may do what in them.
+
+use std::{ffi::c_void, fs, io, path::{Path, PathBuf}};
+
+use alefwall_core::DATA_FOLDER;
+use alefwall_service::who::only_these_change;
+use windows::{
+    Win32::{
+        Foundation::{HLOCAL, LocalFree},
+        Security::{
+            Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
+            PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+        },
+        Storage::FileSystem::CreateDirectoryW,
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_ProgramData, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+    },
+    core::HSTRING,
+};
+
+/// The service's own identity. Windows makes it from the name, so it is the same on every PC,
+/// and no other service has it.
+pub const SERVICE_SID: &str = "S-1-5-80-3581695161-2587440002-94234777-1878517386-2239334467";
+
+/// Administrators and Windows may do everything, the service may write. Nobody else gets in.
+fn rules(writer: &str) -> String {
+    format!("D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;{writer})")
+}
+
+/// `rights` in Windows' own short form.
+pub struct Described(PSECURITY_DESCRIPTOR);
+
+impl Described {
+    pub fn new(rights: &str) -> io::Result<Self> {
+        let mut all = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: Windows makes the description; it is given back when dropped.
+        unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(&HSTRING::from(rights), SDDL_REVISION_1, &mut all, None) }?;
+        Ok(Self(all))
+    }
+
+    pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: self.0.0, bInheritHandle: false.into() }
+    }
+}
+
+impl Drop for Described {
+    fn drop(&mut self) {
+        // SAFETY: made by Windows for us, and given back only here.
+        unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
+    }
+}
+
+fn make(folder: &Path, rights: &str) -> io::Result<()> {
+    let described = Described::new(rights)?;
+    // SAFETY: the description stays until after the call.
+    unsafe { CreateDirectoryW(&HSTRING::from(folder), Some(&described.attributes())) }?;
+    Ok(())
+}
+
+/// The folder for all of it. Only the installing part makes it, as an administrator.
+pub fn root() -> Option<PathBuf> {
+    // SAFETY: Windows makes the text, and it is given back below.
+    unsafe {
+        let text = SHGetKnownFolderPath(&FOLDERID_ProgramData, KF_FLAG_DEFAULT, None).ok()?;
+        let path = text.to_string().ok();
+        CoTaskMemFree(Some(text.0.cast::<c_void>()));
+        path.map(|path| Path::new(&path).join(DATA_FOLDER))
+    }
+}
+
+/// Everybody may add folders to ProgramData, so one with our name could be somebody else's. It
+/// is then moved aside, and never used.
+pub fn make_root(root: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(root).is_ok() {
+        if is_ours(root) {
+            return make_people(root, SERVICE_SID);
+        }
+        let aside = (1..100).map(|n| root.with_extension(format!("not-ours-{n}"))).find(|path| fs::symlink_metadata(path).is_err());
+        fs::rename(root, aside.ok_or(io::ErrorKind::AlreadyExists)?)?;
+    }
+    make(root, &format!("O:BAG:BA{}", rules(SERVICE_SID)))?;
+    make_people(root, SERVICE_SID)
+}
+
+/// Made by an administrator, so it belongs to one, and not to the account that our service
+/// shares with others.
+fn make_people(root: &Path, writer: &str) -> io::Result<()> {
+    let people = root.join("people");
+    if people.is_dir() { Ok(()) } else { make(&people, &rules(writer)) }
+}
+
+/// Whether nobody but administrators and our service could have put something there.
+pub fn is_ours(root: &Path) -> bool {
+    [root.to_path_buf(), root.join("people")].iter().all(|folder| only_these_change(folder, &[SERVICE_SID]))
+}
+
+/// One person's folder, which that person may read and `writer` may write.
+pub fn fence_for(folder: &Path, sid: &str, writer: &str) -> io::Result<()> {
+    // The service runs in an account that other services use too, and what it makes belongs to
+    // that account. "OW" takes from an owner the right to change who may read.
+    if folder.is_dir() { Ok(()) } else { make(folder, &format!("{}(A;OICI;FR;;;{sid})(A;OICI;RC;;;OW)", rules(writer))) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_persons_folder_is_closed_to_others() {
+        let me = crate::people::signed_in().into_values().next().unwrap();
+        let root = std::env::temp_dir().join(format!("alefwall-fence-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let folder = root.join("people").join(&me);
+        make_people(&root, &me).unwrap();
+        (0..2).for_each(|_| fence_for(&folder, &me, &me).unwrap());
+        // Written, replaced and deleted, as a history is.
+        let (file, new) = (folder.join("history.txt"), folder.join("history.new"));
+        for text in ["one", "two"] {
+            fs::write(&new, text).unwrap();
+            fs::rename(&new, &file).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        }
+        fs::remove_file(file).unwrap();
+        // In this test the folder belongs to a person, so it is not one the service would use.
+        assert!(!is_ours(&root));
+        fs::remove_dir_all(root).unwrap();
+    }
+}
