@@ -12,7 +12,8 @@ use std::{
 
 use alefwall_watch::{
     kept::local_minute,
-    net::{self, News, Paths},
+    flows::State,
+    net::{self, Link, News, Paths},
 };
 
 use crate::{
@@ -53,6 +54,7 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
     let mut before = HashMap::new();
     let mut sessions: HashMap<u32, u32> = HashMap::new();
     let mut tunnel = net::tunnel_is_up();
+    let mut mine = windows::mine();
     locked(books).signed_in(people::signed_in());
     loop {
         match orders.recv_timeout(Duration::from_secs(1)) {
@@ -79,14 +81,17 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
         let mut seen = Seen { minute: local_minute(), time, seconds: (time - last) as u32, counting: events.is_some(), tunnel, ..Seen::default() };
         last = time;
         if let Some(events) = &mut events {
-            let (amounts, opened, dropped) = events.take();
-            (seen.amounts, seen.opened, seen.missed) = (amounts, opened, dropped || missed);
+            let (amounts, opened, flows, dropped) = events.take(&mine);
+            (seen.amounts, seen.opened, seen.flows, seen.missed) = (amounts, opened, flows, dropped || missed);
         }
         let each = if events.is_some() { LIST } else { LIST_ALONE };
         if listed.is_none_or(|then| time >= then + each) {
             listed = Some(time);
             tunnel = net::tunnel_is_up();
-            seen.links = windows::links();
+            mine = windows::mine();
+            seen.listed = windows::listed();
+            let open = seen.listed.iter().flat_map(|listed| &listed.links).filter(|(_, state)| *state == State::Open);
+            seen.links = open.map(|(ends, _)| Link { pid: ends.pid, local: ends.local, local_port: ends.local_port, remote: ends.remote, port: ends.port }).collect();
             let new = news.since(&seen.links);
             if events.is_none() {
                 // Without events, what is new in the list has to do.
@@ -94,7 +99,8 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
                 seen.opened = new.iter().flat_map(|(&pid, &count)| std::iter::repeat_n(place(pid), count)).flatten().collect();
             }
         }
-        let pids: HashSet<u32> = seen.amounts.keys().copied().chain(seen.opened.iter().map(|(pid, _)| *pid)).chain(seen.links.iter().map(|link| link.pid)).collect();
+        let pids: HashSet<u32> = seen.amounts.keys().copied().chain(seen.opened.iter().map(|(pid, _)| *pid)).chain(seen.links.iter().map(|link| link.pid)).chain(locked(books).nameless()).collect();
+        let pids: HashSet<u32> = pids.into_iter().chain(seen.flows.keys().map(|ends| ends.pid)).chain(seen.listed.iter().flat_map(|listed| &listed.links).map(|(ends, _)| ends.pid)).collect();
         // Asked anew each time, because Windows uses process numbers again. One that has just
         // ended is still known from the look before.
         seen.paths = pids.iter().filter_map(|&pid| Some((pid, paths.of(pid).or_else(|| before.remove(&pid))?))).collect();

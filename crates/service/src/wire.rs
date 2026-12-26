@@ -1,6 +1,9 @@
 //! The messages. One question, one answer. Anything that is not exactly right is refused.
 
+use std::net::{IpAddr, Ipv6Addr};
+
 use alefwall_core::{counting::Amount, diary::KEEP};
+use alefwall_watch::flows::{Ends, State};
 
 const ASK: &[u8; 4] = b"ALQ1";
 const ANSWER: &[u8; 4] = b"ALA1";
@@ -9,6 +12,9 @@ pub const LONGEST_QUESTION: usize = 64 * 1024;
 pub const LONGEST_ANSWER: usize = 128 * 1024;
 /// Programs in one answer.
 pub const MOST: usize = 500;
+/// Connections in one answer, and the room that one takes.
+pub const MOST_LINKS: usize = 1_500;
+pub const LINK_ROOM: usize = 75;
 const LONGEST_KEY: usize = 4 * 1024;
 const LONGEST_PATH: usize = 4 * 1024;
 /// Pieces of a history that is brought over, and the most of all of them together.
@@ -32,6 +38,8 @@ pub enum Question {
     Bring { packed: bool, from: u32, all: u32, bytes: Vec<u8> },
     /// All pieces are there. Take them in.
     Brought,
+    /// Which connections changed after this point? Asked only while the list is on screen.
+    Links((u64, u32)),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,10 +73,40 @@ pub struct News {
     pub programs: Vec<Program>,
 }
 
+/// One connection, as in `flows::Flow`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub id: u32,
+    pub ends: Ends,
+    pub inward: Option<bool>,
+    pub began: u64,
+    pub seen_begin: bool,
+    pub state: State,
+    pub amount: Amount,
+    /// Which of the paths in the same answer.
+    pub path: Option<u16>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Links {
+    /// The service's clock, in seconds, for `began`.
+    pub now: u64,
+    pub counting: bool,
+    pub missed: bool,
+    /// Rows for which there was no room at all.
+    pub lost: u64,
+    /// Ask from here the next time. There is more now if `more` is set.
+    pub upto: (u64, u32),
+    pub more: bool,
+    pub paths: Vec<String>,
+    pub rows: Vec<Row>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
     Status(Status),
     News(News),
+    Links(Links),
     Done(bool),
 }
 
@@ -97,11 +135,57 @@ impl<'a> Rest<'a> {
     fn long(&mut self) -> Option<u64> {
         Some(u64::from_le_bytes(self.some(8)?.try_into().ok()?))
     }
+    fn short(&mut self) -> Option<u16> {
+        Some(u16::from_le_bytes(self.some(2)?.try_into().ok()?))
+    }
+    /// Old-style addresses travel in new-style clothes.
+    fn address(&mut self) -> Option<IpAddr> {
+        Some(Ipv6Addr::from(<[u8; 16]>::try_from(self.some(16)?).ok()?).to_canonical())
+    }
+    fn row(&mut self, paths: usize) -> Option<Row> {
+        let (id, pid) = (self.number()?, self.number()?);
+        let udp = self.yes()?;
+        let inward = match self.byte()? {
+            0 => Some(false),
+            1 => Some(true),
+            2 => None,
+            _ => return None,
+        };
+        let seen_begin = self.yes()?;
+        let state = *State::ALL.get(usize::from(self.byte()?))?;
+        let ends = Ends { pid, udp, local: self.address()?, local_port: self.short()?, remote: self.address()?, port: self.short()? };
+        let (began, amount) = (self.long()?, Amount { down: self.long()?, up: self.long()? });
+        let path = match self.short()? {
+            u16::MAX => None,
+            at if usize::from(at) < paths => Some(at),
+            _ => return None,
+        };
+        Some(Row { id, ends, inward, began, seen_begin, state, amount, path })
+    }
     fn text(&mut self, longest: usize) -> Option<String> {
         let length = self.number()? as usize;
         let text = std::str::from_utf8(self.some((length <= longest).then_some(length)?)?).ok()?;
         (!text.contains(['\t', '\n', '\r', '\0'])).then(|| text.into())
     }
+}
+
+fn put_row(row: &Row, out: &mut Vec<u8>) {
+    let ends = &row.ends;
+    out.extend(row.id.to_le_bytes());
+    out.extend(ends.pid.to_le_bytes());
+    out.extend([ends.udp.into(), row.inward.map_or(2, u8::from), row.seen_begin.into(), row.state as u8]);
+    for (address, port) in [(ends.local, ends.local_port), (ends.remote, ends.port)] {
+        let address = match address {
+            IpAddr::V4(address) => address.to_ipv6_mapped(),
+            IpAddr::V6(address) => address,
+        };
+        out.extend(address.octets());
+        out.extend(port.to_le_bytes());
+    }
+    for number in [row.began, row.amount.down, row.amount.up] {
+        out.extend(number.to_le_bytes());
+    }
+    out.extend(row.path.unwrap_or(u16::MAX).to_le_bytes());
 }
 
 fn put_text(text: &str, out: &mut Vec<u8>) {
@@ -132,6 +216,11 @@ impl Question {
                 out.extend(bytes);
             }
             Self::Brought => out.push(7),
+            Self::Links((changed, id)) => {
+                out.push(8);
+                out.extend(changed.to_le_bytes());
+                out.extend(id.to_le_bytes());
+            }
         }
         out
     }
@@ -153,6 +242,7 @@ impl Question {
                 Self::Bring { packed, from, all, bytes }
             }
             7 => Self::Brought,
+            8 => Self::Links((rest.long()?, rest.number()?)),
             _ => return None,
         };
         rest.0.is_empty().then_some(question)
@@ -182,6 +272,18 @@ impl Answer {
                 }
             }
             Self::Done(well) => out.extend([2, u8::from(*well)]),
+            Self::Links(links) => {
+                out.push(3);
+                out.extend([links.counting, links.missed, links.more].map(u8::from));
+                for number in [links.now, links.lost, links.upto.0] {
+                    out.extend(number.to_le_bytes());
+                }
+                out.extend(links.upto.1.to_le_bytes());
+                out.extend((links.paths.len() as u16).to_le_bytes());
+                out.extend((links.rows.len() as u16).to_le_bytes());
+                links.paths.iter().for_each(|path| put_text(path, &mut out));
+                links.rows.iter().for_each(|row| put_row(row, &mut out));
+            }
         }
         out
     }
@@ -201,6 +303,15 @@ impl Answer {
                 Self::News(news)
             }
             2 => Self::Done(rest.yes()?),
+            3 => {
+                let (counting, missed, more) = (rest.yes()?, rest.yes()?, rest.yes()?);
+                let (now, lost, upto) = (rest.long()?, rest.long()?, (rest.long()?, rest.number()?));
+                let (paths, rows) = (usize::from(rest.short()?), usize::from(rest.short()?));
+                (paths <= MOST_LINKS && rows <= MOST_LINKS).then_some(())?;
+                let paths: Vec<_> = (0..paths).map(|_| rest.text(LONGEST_PATH)).collect::<Option<_>>()?;
+                let rows = (0..rows).map(|_| rest.row(paths.len())).collect::<Option<_>>()?;
+                Self::Links(Links { now, counting, missed, lost, upto, more, paths, rows })
+            }
             _ => return None,
         };
         rest.0.is_empty().then_some(answer)
@@ -223,13 +334,33 @@ mod tests {
 
     fn questions() -> Vec<Question> {
         let bring = Question::Bring { packed: true, from: 5, all: 9, bytes: vec![1, 2, 3, 4] };
-        vec![Question::Status, Question::News, Question::Save, Question::Keep(92), Question::Accept("c:\\a\\é.exe".into()), Question::Delete, bring, Question::Brought]
+        vec![Question::Status, Question::News, Question::Save, Question::Keep(92), Question::Accept("c:\\a\\é.exe".into()), Question::Delete, bring, Question::Brought, Question::Links((1 << 40, 7))]
     }
 
     fn answers() -> Vec<Answer> {
         let one = Program { pid: 7, amount: Amount { down: 1 << 40, up: 3 }, opened: 2, path: "C:\\a.exe".into() };
         let news = News { seconds: 3, counting: true, missed: true, programs: vec![one, Program::default()] };
-        vec![Answer::Status(Status { events: true, missed: false, saves: true, brought: false, seconds: 1 << 40 }), Answer::News(news), Answer::Done(true)]
+        vec![Answer::Status(Status { events: true, missed: false, saves: true, brought: false, seconds: 1 << 40 }), Answer::News(news), Answer::Done(true), Answer::Links(links())]
+    }
+
+    fn links() -> Links {
+        let ends = Ends { pid: 7, udp: true, local: [192, 0, 2, 1].into(), local_port: 5000, remote: [0x2001, 0xdb8, 0, 0, 0, 0, 0, 1].into(), port: 443 };
+        let row = Row { id: 1, ends, inward: None, began: 9, seen_begin: true, state: State::Closing, amount: Amount { down: 1 << 40, up: 2 }, path: Some(0) };
+        let rows = vec![row, Row { id: 2, inward: Some(true), path: None, ..row }];
+        Links { now: 77, counting: true, missed: false, lost: 3, upto: (1 << 33, 2), more: true, paths: vec!["C:\\a.exe".into()], rows }
+    }
+
+    #[test]
+    fn a_row_takes_no_more_room_than_reckoned_and_wrong_ones_are_refused() {
+        let mut out = Vec::new();
+        put_row(&links().rows[0], &mut out);
+        assert!(out.len() <= LINK_ROOM, "{}", out.len());
+        for (at, wrong) in [(8, 2), (9, 3), (10, 2), (11, 4), (out.len() - 2, 1)] {
+            let mut bad = out.clone();
+            bad[at] = wrong;
+            assert_eq!(Rest(&bad).row(1), None, "{at}");
+        }
+        assert!(Rest(&out).row(1).is_some());
     }
 
     #[test]
@@ -261,7 +392,7 @@ mod tests {
     #[test]
     fn wrong_values_are_refused() {
         let ask = |rest: &[u8]| Question::read(&[ASK, rest].concat());
-        assert_eq!(ask(&[8]), None, "no such question");
+        assert_eq!(ask(&[9]), None, "no such question");
         assert_eq!(ask(&[3, 1, 0, 0, 0]), None, "keep for one day");
         assert_eq!(ask(&[4, 255, 255, 255, 255, b'a']), None, "a length far past the end");
         assert_eq!(ask(&[4, 3, 0, 0, 0, b'a', b'\n', b'b']), None, "two lines");

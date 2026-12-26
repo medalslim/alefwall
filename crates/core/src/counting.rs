@@ -17,7 +17,10 @@ pub struct Piece {
     pub pid: u32,
     pub bytes: u32,
     pub down: bool,
+    pub udp: bool,
+    /// As the event has them: the other end first, then ours. See `ours_last`.
     pub ends: [IpAddr; 2],
+    pub ports: [u16; 2],
 }
 
 impl Piece {
@@ -30,6 +33,7 @@ impl Piece {
 /// Reads an event, or `None` for any other kind and for one that is too short. Resent
 /// data (14 and 30) and copies (18 and 34) are left out: they were counted already.
 pub fn read(id: u16, data: &[u8]) -> Option<Piece> {
+    let udp = matches!(id, 42 | 43 | 58 | 59);
     let (down, six) = match id {
         10 | 42 => (false, false),
         11 | 43 => (true, false),
@@ -38,7 +42,13 @@ pub fn read(id: u16, data: &[u8]) -> Option<Piece> {
         _ => return None,
     };
     let (pid, bytes, ends) = body(data, six)?;
-    Some(Piece { pid, bytes, down, ends })
+    Some(Piece { pid, bytes, down, udp, ends, ports: ports(data, six) })
+}
+
+/// The two ports behind the addresses, in the same order. 0 if the event ends before them.
+fn ports(data: &[u8], six: bool) -> [u16; 2] {
+    let begin = if six { 40 } else { 16 };
+    [begin, begin + 2].map(|at| data.get(at..at + 2).map_or(0, |two| u16::from_be_bytes([two[0], two[1]])))
 }
 
 /// All these events begin alike: program, size, the address at the other end, and ours.
@@ -61,7 +71,20 @@ fn body(data: &[u8], six: bool) -> Option<(u32, u32, [IpAddr; 2])> {
 pub struct Opened {
     pub pid: u32,
     pub remote: IpAddr,
+    pub local: IpAddr,
+    pub ports: [u16; 2],
     pub inward: bool,
+}
+
+/// Reads the event that a connection has ended: the program, both ends and their ports.
+pub fn read_closed(id: u16, data: &[u8]) -> Option<(u32, [IpAddr; 2], [u16; 2])> {
+    let six = match id {
+        13 => false,
+        29 => true,
+        _ => return None,
+    };
+    let (pid, _, ends) = body(data, six)?;
+    Some((pid, ends, ports(data, six)))
 }
 
 /// Reads such an event. `None` for other kinds and for connections within this PC.
@@ -75,7 +98,7 @@ pub fn read_opened(id: u16, data: &[u8]) -> Option<Opened> {
     };
     let (pid, _, [remote, local]) = body(data, six)?;
     let leaves = !remote.is_loopback() && !remote.is_unspecified() && remote != local;
-    leaves.then_some(Opened { pid, remote, inward })
+    leaves.then_some(Opened { pid, remote, local, ports: ports(data, six), inward })
 }
 
 /// The same, straight from what Windows hands over.
@@ -109,9 +132,9 @@ pub struct Amount {
 }
 
 impl Amount {
-    fn add(&mut self, piece: &Piece) {
-        let side = if piece.down { &mut self.down } else { &mut self.up };
-        *side = side.saturating_add(piece.bytes.into());
+    pub fn add(&mut self, bytes: u64, down: bool) {
+        let side = if down { &mut self.down } else { &mut self.up };
+        *side = side.saturating_add(bytes);
     }
 }
 
@@ -124,7 +147,7 @@ pub struct Counter {
 impl Counter {
     pub fn add(&mut self, piece: &Piece) {
         if !piece.stays_here() {
-            self.by_program.entry(piece.pid).or_default().add(piece);
+            self.by_program.entry(piece.pid).or_default().add(piece.bytes.into(), piece.down);
         }
     }
 
@@ -169,7 +192,8 @@ mod tests {
             [(10, &four, 7, false), (11, &four, 7, true), (42, &four, 7, false), (43, &four, 7, true), (26, &six, 8, false), (27, &six, 8, true), (58, &six, 8, false), (59, &six, 8, true)]
         {
             let piece = read(id, data).unwrap();
-            assert_eq!((piece.pid, piece.down), (pid, down), "{id}");
+            assert_eq!((piece.pid, piece.down, piece.udp), (pid, down, id > 40), "{id}");
+            assert_eq!(piece.ports, [443, 49152], "{id}");
             assert!(!piece.stays_here());
         }
         for id in [12, 13, 14, 15, 18, 30, 34, 49, 0] {
@@ -218,9 +242,13 @@ mod tests {
     fn connections_are_told_in_both_directions_and_kinds() {
         let four = [&7u32.to_le_bytes()[..], &0u32.to_le_bytes(), &[203, 0, 113, 9, 192, 0, 2, 1, 1, 0xbb, 0xc0, 0]].concat();
         let six = [&8u32.to_le_bytes()[..], &0u32.to_le_bytes(), &[0x20; 16], &[0x21; 16], &[0; 4]].concat();
-        let remote: IpAddr = "203.0.113.9".parse().unwrap();
-        assert_eq!(read_opened(12, &four), Some(Opened { pid: 7, remote, inward: false }));
-        assert_eq!(read_opened(15, &four), Some(Opened { pid: 7, remote, inward: true }));
+        let [remote, local]: [IpAddr; 2] = ["203.0.113.9", "192.0.2.1"].map(|end| end.parse().unwrap());
+        let ports = [443, 49152];
+        assert_eq!(read_opened(12, &four), Some(Opened { pid: 7, remote, local, ports, inward: false }));
+        assert_eq!(read_opened(15, &four), Some(Opened { pid: 7, remote, local, ports, inward: true }));
+        assert_eq!(read_closed(13, &four), Some((7, [remote, local], ports)));
+        assert_eq!(read_closed(29, &six).map(|(pid, ..)| pid), Some(8));
+        assert!(read_closed(12, &four).is_none() && read_closed(13, &four[..15]).is_none());
         assert_eq!(read_opened(28, &six).map(|o| (o.pid, o.inward)), Some((8, false)));
         assert_eq!(read_opened(31, &six).map(|o| (o.pid, o.inward)), Some((8, true)));
         for id in [10, 11, 13, 14, 29] {

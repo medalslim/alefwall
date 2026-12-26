@@ -19,6 +19,8 @@ use windows::{
     core::{HSTRING, PWSTR},
 };
 
+use crate::flows::{Ends, Listed, State};
+
 /// An open connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Link {
@@ -27,6 +29,12 @@ pub struct Link {
     pub local_port: u16,
     pub remote: IpAddr,
     pub port: u16,
+}
+
+impl Link {
+    fn leaves(&self) -> bool {
+        !self.remote.is_loopback() && !self.remote.is_unspecified() && self.remote != self.local
+    }
 }
 
 /// One of the four lists, as whole numbers of four bytes.
@@ -70,8 +78,61 @@ const ESTABLISHED: u32 = 5;
 
 /// All open TCP connections that leave this PC.
 pub fn links() -> Option<Vec<Link>> {
-    let leaves = |l: &Link| !l.remote.is_loopback() && !l.remote.is_unspecified() && l.remote != l.local;
-    Some(open()?.into_iter().filter(leaves).collect())
+    Some(open()?.into_iter().filter(Link::leaves).collect())
+}
+
+/// The addresses of this PC itself.
+pub fn mine() -> std::collections::HashSet<IpAddr> {
+    let mut all = std::collections::HashSet::new();
+    let mut table = std::ptr::null_mut();
+    // SAFETY: Windows makes the table, and it is read before it is freed.
+    unsafe {
+        if GetUnicastIpAddressTable(AF_UNSPEC, &mut table).is_ok() {
+            let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+            all.extend(rows.iter().map(|row| address(row)));
+            FreeMibTable(table.cast());
+        }
+    }
+    all
+}
+
+/// Everything in Windows' lists of TCP, also what is only beginning or ending, and which
+/// programs wait at which ports. Pairs that stay on this PC are left out.
+pub fn listed() -> Option<Listed> {
+    const LISTENING: u32 = 2;
+    let ask = |family: u32| {
+        // SAFETY: the buffer is as long as stated.
+        list(|to, size| unsafe { GetExtendedTcpTable(to, size, false, family, TCP_TABLE_OWNER_PID_ALL, 0) })
+    };
+    let (old, new) = (ask(AF_INET.0.into())?, ask(AF_INET6.0.into())?);
+    let old = rows::<6>(&old).map(|r| (r[0], old_link(r)));
+    let new = rows::<14>(&new).map(|r| (r[12], new_link(r)));
+    let mut listed = Listed::default();
+    for (state, link) in old.chain(new) {
+        let state = match state {
+            LISTENING => {
+                listed.waiting.insert((link.pid, link.local_port));
+                continue;
+            }
+            3 | 4 => State::Connecting,
+            ESTABLISHED => State::Open,
+            6..=10 => State::Closing,
+            // Over, and kept by Windows for a while with no program.
+            _ => continue,
+        };
+        if link.leaves() {
+            let Link { pid, local, local_port, remote, port } = link;
+            listed.links.push((Ends { pid, udp: false, local, local_port, remote, port }, state));
+        }
+    }
+    Some(listed)
+}
+
+fn old_link(r: &[u32; 6]) -> Link {
+    Link { local: four(r[1]), local_port: port(r[2]), remote: four(r[3]), port: port(r[4]), pid: r[5] }
+}
+fn new_link(r: &[u32; 14]) -> Link {
+    Link { local: six(&r[0..4]), local_port: port(r[5]), remote: six(&r[6..10]), port: port(r[11]), pid: r[13] }
 }
 
 fn open() -> Option<Vec<Link>> {
@@ -80,20 +141,8 @@ fn open() -> Option<Vec<Link>> {
         list(|to, size| unsafe { GetExtendedTcpTable(to, size, false, family, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) })
     };
     let (old, new) = (ask(AF_INET.0.into())?, ask(AF_INET6.0.into())?);
-    let old = rows::<6>(&old).filter(|r| r[0] == ESTABLISHED).map(|r| Link {
-        local: four(r[1]),
-        local_port: port(r[2]),
-        remote: four(r[3]),
-        port: port(r[4]),
-        pid: r[5],
-    });
-    let new = rows::<14>(&new).filter(|r| r[12] == ESTABLISHED).map(|r| Link {
-        local: six(&r[0..4]),
-        local_port: port(r[5]),
-        remote: six(&r[6..10]),
-        port: port(r[11]),
-        pid: r[13],
-    });
+    let old = rows::<6>(&old).filter(|r| r[0] == ESTABLISHED).map(old_link);
+    let new = rows::<14>(&new).filter(|r| r[12] == ESTABLISHED).map(new_link);
     Some(old.chain(new).collect())
 }
 
@@ -176,6 +225,18 @@ impl Paths {
     }
 }
 
+/// # Safety
+/// The row must come from Windows, so that its kind of address is right.
+unsafe fn address(row: &MIB_UNICASTIPADDRESS_ROW) -> IpAddr {
+    // SAFETY: as promised by the caller.
+    unsafe {
+        match row.Address.si_family {
+            AF_INET => Ipv4Addr::from(row.Address.Ipv4.sin_addr.S_un.S_addr.to_le_bytes()).into(),
+            _ => Ipv6Addr::from(row.Address.Ipv6.sin6_addr.u.Byte).into(),
+        }
+    }
+}
+
 /// What the network cards have carried since they started, and the tunnel's addresses.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cards {
@@ -217,10 +278,7 @@ pub fn cards(tunnel: &str) -> Option<Cards> {
         if index.is_some() && GetUnicastIpAddressTable(AF_UNSPEC, &mut table).is_ok() {
             let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
             for row in rows.iter().filter(|row| Some(row.InterfaceIndex) == index) {
-                cards.tunnel.push(match row.Address.si_family {
-                    AF_INET => Ipv4Addr::from(row.Address.Ipv4.sin_addr.S_un.S_addr.to_le_bytes()).into(),
-                    _ => Ipv6Addr::from(row.Address.Ipv6.sin6_addr.u.Byte).into(),
-                });
+                cards.tunnel.push(address(row));
             }
             FreeMibTable(table.cast());
         }
@@ -310,6 +368,20 @@ mod tests {
         let here = TcpListener::bind("127.0.0.1:0").unwrap();
         let _there = std::net::TcpStream::connect(here.local_addr().unwrap()).unwrap();
         assert!(links().unwrap().iter().all(|l| l.pid != std::process::id()));
+    }
+
+    /// The list with everything holds whatever the list of open ones has. Connections come and
+    /// go between two questions, so it may take a few tries.
+    #[test]
+    fn nothing_that_is_open_is_missing_from_the_whole_list() {
+        let same = (0..20).any(|_| {
+            let all: std::collections::HashSet<_> = listed().unwrap().links.into_iter().map(|(ends, _)| (ends.pid, ends.local, ends.local_port, ends.remote, ends.port)).collect();
+            links().unwrap().iter().all(|l| all.contains(&(l.pid, l.local, l.local_port, l.remote, l.port)))
+        });
+        assert!(same);
+        let here = TcpListener::bind("127.0.0.1:0").unwrap();
+        assert!(listed().unwrap().waiting.contains(&(std::process::id(), here.local_addr().unwrap().port())));
+        assert!(mine().iter().any(|address| address.is_loopback()));
     }
 
     #[test]

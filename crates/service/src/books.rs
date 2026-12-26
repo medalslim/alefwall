@@ -14,9 +14,10 @@ use alefwall_core::{
     diary::Diary,
 };
 use alefwall_service::home;
-use alefwall_service::wire::{LONGEST_ANSWER, MOST, MOST_BROUGHT, News, Program, Question, Status, room, sendable};
+use alefwall_service::wire::{LINK_ROOM, LONGEST_ANSWER, Links, MOST, MOST_BROUGHT, MOST_LINKS, News, Program, Question, Row, Status, room, sendable};
 use alefwall_watch::{
     apps::{LOST, SERVICES, WINDOWS_ITSELF, is_mullvad, key},
+    flows::{Ends, Flows, Heard, Listed},
     kept::{Kept, local_minute},
     net::{Link, is_nearby},
 };
@@ -45,6 +46,9 @@ pub struct Seen {
     pub opened: Vec<(u32, IpAddr)>,
     /// All open connections, every now and then.
     pub links: Vec<Link>,
+    /// The same list with everything in it, and what each connection did since the last time.
+    pub listed: Option<Listed>,
+    pub flows: HashMap<Ends, Heard>,
     pub paths: HashMap<u32, PathBuf>,
     /// In whose session each program runs. 0 is Windows' own.
     pub sessions: HashMap<u32, u32>,
@@ -87,6 +91,8 @@ pub struct Books {
     time: u64,
     counting: bool,
     missed_at: Option<u64>,
+    /// Every connection, for the list in the window. Never written down.
+    flows: Flows,
 }
 
 /// Real people have such numbers. Services and Windows itself do not.
@@ -161,7 +167,12 @@ struct Did {
 
 impl Books {
     pub fn new(root: PathBuf, fence: Fence) -> Self {
-        Self { root, fence, people: BTreeMap::new(), signed_in: HashMap::new(), clients: HashMap::new(), next: 0, time: 0, counting: false, missed_at: None }
+        Self { root, fence, people: BTreeMap::new(), signed_in: HashMap::new(), clients: HashMap::new(), next: 0, time: 0, counting: false, missed_at: None, flows: Flows::default() }
+    }
+
+    /// Programs that have a connection and still no name.
+    pub fn nameless(&self) -> Vec<u32> {
+        self.flows.nameless().collect()
     }
 
     fn folder(&self, sid: &str) -> PathBuf {
@@ -231,6 +242,8 @@ impl Books {
     /// Puts what was seen into everybody's history.
     pub fn write(&mut self, seen: &Seen) {
         (self.time, self.counting) = (seen.time, seen.counting);
+        self.flows.write(seen.time, &seen.flows, seen.listed.as_ref());
+        self.flows.name(&seen.paths, &seen.sessions);
         if seen.missed {
             self.missed_at = Some(seen.time);
         }
@@ -288,6 +301,15 @@ impl Books {
         let time = self.time;
         let missed = self.missed_at.is_some_and(|then| time - then < LATELY);
         let client = self.clients.get_mut(&client)?;
+        if let Question::Links(since) = question {
+            let alone = self.people.len() == 1 && self.signed_in.values().all(|sid| self.people.contains_key(sid));
+            let theirs = |session: Option<u32>| match session {
+                Some(0) => true,
+                Some(session) => self.signed_in.get(&session) == Some(&client.sid),
+                None => alone,
+            };
+            return Some(Answer::Links(links(&self.flows, *since, time, self.counting, missed, theirs)));
+        }
         let person = self.people.get_mut(&client.sid)?;
         Some(match question {
             Question::Status => Answer::Status(Status { events: self.counting, missed, saves: person.saves, brought: person.brought, seconds: time }),
@@ -309,8 +331,48 @@ impl Books {
             Question::Delete => Answer::Done(person.delete()),
             Question::Bring { packed, from, all, bytes } => Answer::Done(person.bring(*packed, *from, *all, bytes)),
             Question::Brought => Answer::Done(person.take_in(time)),
+            Question::Links(_) => unreachable!("answered above"),
         })
     }
+}
+
+/// The rows that changed since `since`, the oldest change first, as many as fit.
+fn links(flows: &Flows, since: (u64, u32), now: u64, counting: bool, missed: bool, theirs: impl Fn(Option<u32>) -> bool) -> Links {
+    let mut rows: Vec<_> = flows.rows().filter(|row| (row.changed, row.id) > since && theirs(row.session)).collect();
+    rows.sort_unstable_by_key(|row| (row.changed, row.id));
+    let mut links = Links { now, counting, missed, lost: flows.lost, upto: since, ..Links::default() };
+    let mut known: HashMap<*const u16, u16> = HashMap::new();
+    let mut left = LONGEST_ANSWER - 64;
+    let mut end = rows.len();
+    for (at, row) in rows.iter().enumerate() {
+        let path = row.path.as_ref().map(|path| (std::sync::Arc::as_ptr(path) as *const u16, path.to_string_lossy()));
+        let new = path.as_ref().filter(|(here, text)| !known.contains_key(here) && sendable(text));
+        let needs = LINK_ROOM + new.map_or(0, |(_, text)| 4 + text.len());
+        if needs > left || at == MOST_LINKS {
+            end = at;
+            break;
+        }
+        left -= needs;
+        if let Some((here, text)) = new {
+            known.insert(*here, links.paths.len() as u16);
+            links.paths.push(text.to_string());
+        }
+        links.rows.push(Row {
+            id: row.id,
+            ends: row.ends,
+            inward: row.inward,
+            began: row.began,
+            seen_begin: row.seen_begin,
+            state: row.state,
+            amount: row.amount,
+            path: path.and_then(|(here, _)| known.get(&here).copied()),
+        });
+    }
+    links.more = end < rows.len();
+    if let Some(last) = rows[..end].last() {
+        links.upto = (last.changed, last.id);
+    }
+    links
 }
 
 impl Client {
@@ -460,6 +522,60 @@ mod tests {
 
     fn keys(books: &Books, sid: &str) -> Vec<String> {
         books.people[sid].kept.diary.apps().map(|(key, _)| key.into()).collect()
+    }
+
+    fn links(books: &mut Books, client: u64, since: (u64, u32)) -> Links {
+        match books.answer(client, &Question::Links(since)) {
+            Some(Answer::Links(links)) => links,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn ends(pid: u32, local_port: u16) -> Ends {
+        Ends { pid, udp: false, local: [192, 0, 2, 1].into(), local_port, remote: [203, 0, 113, 9].into(), port: 443 }
+    }
+
+    #[test]
+    fn nobody_sees_the_connections_of_others() {
+        let (mut books, root) = books("links");
+        let (ann, ben) = (books.welcome(ANN, 1).unwrap(), books.welcome(BEN, 2).unwrap());
+        let heard = Heard { opened: Some(false), ..Heard::default() };
+        books.write(&Seen { flows: [10, 20, 30, 40].map(|pid| (ends(pid, 1), heard)).into(), ..seen(1) });
+        let mut pids = |client| {
+            let mut pids: Vec<_> = links(&mut books, client, (0, 0)).rows.iter().map(|row| row.ends.pid).collect();
+            pids.sort();
+            pids
+        };
+        assert_eq!((pids(ann), pids(ben)), (vec![10, 30], vec![20, 30]), "nor those that can't be told apart");
+        // The history on disk still has no addresses in it.
+        books.save_all();
+        let text = fs::read_to_string(home::history(&root, ANN)).unwrap();
+        assert!(text.contains("ann.exe") && !text.contains("203.0.113") && !text.contains("192.0.2"), "{text}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn thousands_of_connections_all_arrive_and_then_only_changes() {
+        let (mut books, root) = books("many-links");
+        let ann = books.welcome(ANN, 1).unwrap();
+        let open = |ports: std::ops::Range<u16>| Some(Listed { links: ports.map(|port| (ends(10, port), Default::default())).collect(), ..Listed::default() });
+        books.write(&Seen { listed: open(0..6_000), ..seen(1) });
+        let (mut since, mut ports, mut asked) = ((0, 0), HashSet::new(), 0);
+        loop {
+            let some = links(&mut books, ann, since);
+            assert!(alefwall_service::wire::Answer::Links(some.clone()).write().len() <= LONGEST_ANSWER);
+            assert!(some.rows.iter().all(|row| some.paths[row.path.unwrap() as usize] == ANNS));
+            ports.extend(some.rows.iter().map(|row| row.ends.local_port));
+            (since, asked) = (some.upto, asked + 1);
+            if !some.more { break; }
+        }
+        assert_eq!((ports.len(), asked), (6_000, 4));
+        assert!(links(&mut books, ann, since).rows.is_empty(), "nothing changed");
+        books.write(&Seen { listed: open(5..6_000), ..seen(2) });
+        let some = links(&mut books, ann, since);
+        assert_eq!((some.rows.len(), some.more, some.lost), (5, false, 0));
+        assert!(some.rows.iter().all(|row| row.state == alefwall_watch::flows::State::Ended));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

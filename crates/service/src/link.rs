@@ -25,7 +25,7 @@ use crate::{
     SERVICE_FILE,
     end::{End, owned},
     who::Team,
-    wire::{Answer, LONGEST_ANSWER, MOST_BROUGHT, News, PIECE, Question, Status},
+    wire::{Answer, LONGEST_ANSWER, Links, MOST_BROUGHT, News, PIECE, Question, Status},
 };
 
 const PATIENCE: Duration = Duration::from_secs(4);
@@ -101,6 +101,13 @@ impl Link {
     pub fn news(&mut self) -> Result<News, Trouble> {
         match self.ask(&Question::News)? {
             Answer::News(news) => Ok(news),
+            _ => Err(Trouble::Nonsense),
+        }
+    }
+
+    pub fn links(&mut self, since: (u64, u32)) -> Result<Links, Trouble> {
+        match self.ask(&Question::Links(since))? {
+            Answer::Links(links) => Ok(links),
             _ => Err(Trouble::Nonsense),
         }
     }

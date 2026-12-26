@@ -64,5 +64,5 @@ fn nobody_can_ask_it_to_block() {
     let wire = include_str!("../src/wire.rs").replace("\r\n", "\n");
     let questions = wire.split("pub enum Question {").nth(1).unwrap().split("\n}\n").next().unwrap();
     let names: Vec<_> = questions.lines().map(str::trim).filter(|line| line.starts_with(char::is_uppercase)).map(|line| line.split(|c: char| !c.is_alphabetic()).next().unwrap()).collect();
-    assert_eq!(names, ["Status", "News", "Save", "Keep", "Accept", "Delete", "Bring", "Brought"]);
+    assert_eq!(names, ["Status", "News", "Save", "Keep", "Accept", "Delete", "Bring", "Brought", "Links"]);
 }

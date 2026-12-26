@@ -55,6 +55,8 @@ impl Points {
         // Those that write to the disk cost more. A whole history has at most 70 pieces.
         let price = match question {
             Question::Status | Question::News => 1.0,
+            // A long list takes several, one after another.
+            Question::Links(_) => 0.5,
             Question::Bring { .. } => 0.5,
             _ => 8.0,
         };
