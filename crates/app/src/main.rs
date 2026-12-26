@@ -11,6 +11,7 @@ mod live;
 mod mark;
 mod motion;
 mod place;
+mod report;
 mod safety;
 mod sample;
 mod tips;
@@ -505,6 +506,8 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     let chosen = choices.clone();
     let group = move |world: &World, app| world.group(app, &chosen.borrow().now).name();
     connections::answer(&window, &connections, &traffic, group, refresh.clone());
+    let chosen = choices.clone();
+    connections::answer_save(&window, &connections, &traffic, move || chosen.borrow().now.clone());
 
     let remember = {
         let (choices, folded) = (choices.clone(), folded.clone());

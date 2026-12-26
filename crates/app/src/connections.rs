@@ -1,15 +1,16 @@
 //! Connects the List view with what `list.rs` arranges.
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
 use alefwall_watch::kept::local_minute;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use crate::{
     LinkFact, LinkRow, MainWindow, Shared, Theme,
-    book::{App, Route, World},
+    book::{App, Route, State, World},
     list::{self, Column, List, ROW},
     live::lines::{self, Line},
+    report, visible,
 };
 
 pub struct Connections {
@@ -130,8 +131,13 @@ impl Connections {
         // The real clipboard belongs to the person, also during tests.
         #[cfg(feature = "trial")]
         crate::trial::copied(text);
+        self.say(window, "Details copied");
+    }
+
+    /// A message that goes away by itself.
+    pub fn say(&self, window: &MainWindow, words: &str) {
         window.set_toast_undo(false);
-        window.set_toast("Details copied".into());
+        window.set_toast(words.into());
         let weak = window.as_weak();
         self.fade.start(TimerMode::SingleShot, Duration::from_secs(3), move || {
             if let Some(window) = weak.upgrade().filter(|window| !window.get_toast_undo()) {
@@ -188,6 +194,58 @@ fn app_text(app: &App, group: &str) -> String {
         text += &list::text([("Connects to", format!("{}. {}. {address}", place.what, place.port).as_str())]);
     }
     text
+}
+
+/// "Save report": asks for a folder, and then writes the two files.
+pub fn answer_save(window: &MainWindow, mine: &Mine, traffic: &Shared, state: impl Fn() -> State + 'static) {
+    let (weak, seen) = (window.as_weak(), traffic.clone());
+    window.on_save_report(move || {
+        let Some(window) = weak.upgrade() else { return };
+        // The connections are only listed when someone wants them.
+        lines::listing(true);
+        seen.borrow().hurry();
+        let (weak, owner) = (window.as_weak(), visible::handle(window.window()).map_or(0, |window| window.0 as usize));
+        let ask = move || {
+            #[cfg(not(feature = "trial"))]
+            let folder = report::ask_folder(owner, None);
+            #[cfg(feature = "trial")]
+            let folder = crate::trial::ask_folder(owner);
+            let path = folder.map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
+            let _ = weak.upgrade_in_event_loop(move |window| window.invoke_folder_chosen(path.into()));
+        };
+        if std::thread::Builder::new().name("folder".into()).spawn(ask).is_err() {
+            lines::listing(window.get_listing());
+        }
+    });
+    let state = Rc::new(state);
+    let (weak, mine, seen) = (window.as_weak(), mine.clone(), traffic.clone());
+    window.on_folder_chosen(move |path| {
+        let Some(window) = weak.upgrade() else { return };
+        if path.is_empty() {
+            return lines::listing(window.get_listing());
+        }
+        write_soon(weak.clone(), mine.clone(), seen.clone(), state.clone(), path.as_str().into(), 30);
+    });
+}
+
+/// Writes as soon as the connections are there, or without them after a few seconds.
+fn write_soon(weak: slint::Weak<MainWindow>, mine: Mine, seen: Shared, state: Rc<dyn Fn() -> State>, folder: PathBuf, turns: u32) {
+    let Some(window) = weak.upgrade() else { return };
+    seen.borrow_mut().listen();
+    let world = seen.borrow().world();
+    if world.lines.is_none() && turns > 0 {
+        return Timer::single_shot(Duration::from_millis(100), move || write_soon(weak, mine, seen, state, folder, turns - 1));
+    }
+    lines::listing(window.get_listing());
+    let when = report::Moment::now();
+    let page = report::page(&world, &state(), [&window.get_vpn_name(), &window.get_vpn_note()], &when);
+    let sheet = world.lines.as_ref().map(|lines| report::sheet(lines, local_minute()));
+    let place = folder.file_name().map_or_else(|| folder.display().to_string(), |name| name.to_string_lossy().into_owned());
+    let words = match report::save(&folder, &when, &page, sheet.as_deref()) {
+        Ok(_) => format!("Report saved in {place}"),
+        Err(_) => "The report couldn't be saved there".into(),
+    };
+    mine.borrow().say(&window, &words);
 }
 
 /// Answers the clicks. `refresh` brings the whole window up to date.

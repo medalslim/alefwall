@@ -19,7 +19,7 @@ function Open-Window {
     Start-Sleep -Milliseconds 300; $id
 }
 function Close-Window([int]$Id) { if ([TestDesktop]::PressX($Id) -lt 0) { 'WRONG it did not close'; $script:bad++ } }
-[TestDesktop]::Begin("$root\target\STOP-TESTS", 16, 80)
+[TestDesktop]::Begin("$root\target\STOP-TESTS", 17, 110)
 try {
     $id = Start-Window ''
     $middle = [TestDesktop]::Where($id); "first start: $middle"
@@ -56,6 +56,14 @@ try {
     "after a move to 150 %: $([TestDesktop]::Where($id)), colours $([TestDesktop]::ColoursNow($id, "$folder\150.png"))"
     [TestDesktop]::Rescale($id, 96, 200, 150, $size[2], $size[3]); Start-Sleep -Milliseconds 700
     Check 'and back at 100 %' ([TestDesktop]::Where($id)) $there
+
+    # "Save report", with Windows' own question for a folder.
+    $reports = "$folder\reports"; if (Test-Path $reports) { Remove-Item "$reports\*" } else { [void](New-Item -ItemType Directory $reports) }
+    $env:ALEFWALL_TRIAL = 'report'; $env:ALEFWALL_TRIAL_DIR = $reports; $env:ALEFWALL_TRIAL_LIVE = 'counting'
+    $saver = Get-Process -Id ([TestDesktop]::Launch($exe)); [void]$saver.Handle
+    [void]$saver.WaitForExit(25000)
+    Check 'a report is saved where it was asked for, and never over another' ([IO.File]::ReadAllText("$reports\report.txt")) "Cancel: asked true, message '', files 0`nOK: asked true, message 'Report saved in reports', files 2`nOK again: asked true, message 'Report saved in reports', files 4`n"
+    $env:ALEFWALL_TRIAL = 'idle'; $env:ALEFWALL_TRIAL_DIR = $folder; $env:ALEFWALL_TRIAL_LIVE = $null
 
     [TestDesktop]::Freeze($id)
     $time = [Diagnostics.Stopwatch]::StartNew(); $other = Open-Window

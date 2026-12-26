@@ -42,6 +42,8 @@ pub struct App {
     /// Now, today, this week, this month, this year.
     pub amount: [String; 5],
     pub shown_in: [bool; 5],
+    /// Bytes today, or minutes if they are not counted. Only to compare apps.
+    pub today: u64,
     /// How full the tube is, from 0 to 1.
     pub power: f32,
     /// The light in the tube moves.

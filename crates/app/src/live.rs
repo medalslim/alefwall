@@ -457,6 +457,7 @@ fn describe(
             month,
             year,
         ],
+        today: if long.data[0] { days[MONTH.0 - 1].bytes() } else { today.into() },
         shown_in: [recent || udp, today > 0, week > 0, active(&days), active(&weeks)],
         power: if let Some((down, up)) = rate { crate::sample::power((down + up) / 1000.0) } else if links.is_empty() { 0.0 } else { (links.len() as f32 / 40.0).powf(0.3).clamp(0.2, 0.9) },
         stirs: look.time - known.opened_at < STIR,

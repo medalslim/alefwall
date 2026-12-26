@@ -167,7 +167,7 @@ export component LinkList inherits Rectangle {
                     height: parent.height;
                     horizontal-scrollbar-policy: always-off;
                     content-width: self.visible-width;
-                    content-height: root.count * 28px;
+                    content-height: max(root.count * 28px, self.visible-height);
                     content-y <=> root.scrolled;
                     accessible-role: AccessibleRole.list;
                     accessible-label: "Connections";
@@ -199,7 +199,7 @@ export component LinkList inherits Rectangle {
                             border-color: #FFFFFF;
                         }
                         for row in root.rows: Rectangle {
-                            y: max(0, row.index) * 28px;
+                            y: row.index * 28px;
                             height: 28px;
                             visible: row.index >= 0;
                             border-radius: 8px;

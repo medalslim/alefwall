@@ -161,6 +161,7 @@ fn world(kb: &[f64]) -> World {
             doing: app.doing.into(),
             to: app.to.into(),
             land: app.land.into(),
+            today: (app.use_kb[1] * 1000.0) as u64,
             amount: [amount(kb, 0), amount(app.use_kb[1], 1), amount(app.use_kb[2], 2), amount(app.use_kb[2] * 4.1, 3), amount(app.use_kb[2] * 37.0, 4)],
             shown_in: [true; 5],
             power: power(kb),

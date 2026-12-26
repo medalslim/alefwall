@@ -56,6 +56,7 @@ pub fn run() -> Result<(), PlatformError> {
     }
     BackendSelector::new().select()?;
     match check.as_str() {
+        "report" => report(),
         "cycles" => cycles(),
         "stay" => {
             let (window, traffic, _) = crate::prepare(&folder(), false, from())?;
@@ -162,6 +163,53 @@ thread_local! {
 /// Takes what would have gone to the clipboard.
 pub fn copied(text: String) {
     COPIED.set(text);
+}
+
+/// The real question for a folder only on the test desktop. Elsewhere it is answered at once.
+pub fn ask_folder(owner: usize) -> Option<PathBuf> {
+    if desktop_name().starts_with("AlefwallTest") { crate::report::ask_folder(owner, Some(&folder())) } else { Some(folder()) }
+}
+
+/// "Save report" with Windows' own question for a folder: once cancelled, then twice answered.
+fn report() -> Result<(), PlatformError> {
+    use windows::{
+        Win32::{Foundation::{LPARAM, WPARAM}, UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_COMMAND}},
+        core::w,
+    };
+    let (window, traffic, _) = crate::prepare(&folder(), false, from())?;
+    let _beat = crate::motion::start(&window, traffic);
+    // OK is 1 and Cancel is 2 in every such window.
+    let press = |button: usize| {
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(100));
+            // SAFETY: plain calls about our own question, on a desktop that nobody sees.
+            if let Ok(question) = unsafe { FindWindowW(None, w!("Where should the report go?")) } {
+                std::thread::sleep(Duration::from_millis(700));
+                let _ = unsafe { PostMessageW(Some(question), WM_COMMAND, WPARAM(button), LPARAM(0)) };
+                return true;
+            }
+        }
+        false
+    };
+    let weak = window.as_weak();
+    std::thread::spawn(move || {
+        let mut log = String::new();
+        for (button, name) in [(2, "Cancel"), (1, "OK"), (1, "OK again")] {
+            let (say, said) = std::sync::mpsc::channel();
+            let _ = weak.upgrade_in_event_loop(|window| {
+                window.set_toast("".into());
+                window.invoke_save_report();
+            });
+            let asked = press(button);
+            std::thread::sleep(Duration::from_millis(2500));
+            let _ = weak.upgrade_in_event_loop(move |window| _ = say.send(window.get_toast()));
+            let files = fs::read_dir(folder()).unwrap().flatten().filter(|file| file.file_name().to_string_lossy().starts_with("Alefwall ")).count();
+            log += &format!("{name}: asked {asked}, message '{}', files {files}\n", said.recv_timeout(Duration::from_secs(5)).unwrap_or_default());
+        }
+        fs::write(folder().join("report.txt"), log).unwrap();
+        let _ = slint::invoke_from_event_loop(|| slint::quit_event_loop().unwrap());
+    });
+    window.run()
 }
 
 /// A number from the environment.
@@ -295,7 +343,7 @@ fn folder() -> PathBuf {
 #[cfg(feature = "software")]
 type Screen = (&'static str, fn(&MainWindow));
 #[cfg(feature = "software")]
-const SCREENS: [Screen; 27] = [
+const SCREENS: [Screen; 28] = [
     ("activity", |w| {
         w.set_tech(false);
         w.set_range(0);
@@ -402,6 +450,11 @@ const SCREENS: [Screen; 27] = [
         w.set_unknown_only(true);
     }),
     ("list-details", |w| w.invoke_choose_link(0)),
+    ("save-report", |w| {
+        w.set_link_open(-1);
+        w.set_saving(true);
+        w.global::<crate::Theme>().set_asking(true);
+    }),
 ];
 
 /// Every screen at every width in ALEFWALL_TRIAL_WIDTHS, at one scaling.
@@ -458,6 +511,8 @@ fn shoot(
     };
     if name == SCREENS[0].0 {
         window.set_open(-1);
+        window.set_saving(false);
+        window.global::<crate::Theme>().set_asking(false);
         window.set_unknown_only(false);
         window.invoke_show_list(false);
         fake(Default::default());
@@ -694,6 +749,17 @@ fn rows() -> Result<(), PlatformError> {
         log += &format!("Enter: details open {}\n", window.get_link_open() >= 0);
         press(Key::Return.into());
         log += &format!("Enter again: details closed {}\n", window.get_link_open() < 0);
+        window.set_unknown_only(true);
+        window.invoke_refresh();
+        draw();
+        // A single row is less than the view, and must be drawn all the same.
+        let shot = window.window().take_snapshot().expect("drawing");
+        let bright = shot.as_slice().chunks(shot.width() as usize).skip(190).take(24).flatten().filter(|pixel| pixel.r > 200).count();
+        log += &format!("its row is drawn: {}\n", bright > 50);
+        log += &format!("not identified: {:?} of {}, scrolled {}\n", in_view(), window.get_link_count(), window.get_link_scrolled());
+        window.set_unknown_only(false);
+        window.invoke_refresh();
+        draw();
         window.invoke_copy_link(0);
         let text = COPIED.take();
         log += &format!("copied {} facts, message '{}'\n", text.lines().count(), window.get_toast());
