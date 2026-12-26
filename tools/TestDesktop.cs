@@ -73,12 +73,12 @@ public static class TestDesktop {
     LooksAtUsersDesktop++; return n;
   }
 
-  public static int Launch(string exe) {
+  public static int Launch(string exe, string words = "") {
     if (File.Exists(stopFile)) throw new Exception("stop file present");
     if (++launches > limit) throw new Exception("launch limit reached");
     var si = new SI(); si.cb = Marshal.SizeOf(typeof(SI)); si.desktop = "WinSta0\\" + Name; PI pi;
     // Suspended until it is inside the job, so it can never run outside it.
-    if (!CreateProcessW(exe, new StringBuilder("\"" + exe + "\""), IntPtr.Zero, IntPtr.Zero, false, 0x4 | 0x08000000, IntPtr.Zero, null, ref si, out pi)) throw new Exception("start failed: " + Marshal.GetLastWin32Error());
+    if (!CreateProcessW(exe, new StringBuilder("\"" + exe + "\" " + words), IntPtr.Zero, IntPtr.Zero, false, 0x4 | 0x08000000, IntPtr.Zero, null, ref si, out pi)) throw new Exception("start failed: " + Marshal.GetLastWin32Error());
     if (!AssignProcessToJobObject(job, pi.process)) { TerminateProcess(pi.process, 5); throw new Exception("job"); }
     ResumeThread(pi.thread); CloseHandle(pi.thread); CloseHandle(pi.process); return pi.pid;
   }

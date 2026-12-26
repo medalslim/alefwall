@@ -50,6 +50,10 @@ fn main() -> Result<(), PlatformError> {
         live::read_for_window();
         return Ok(());
     }
+    if std::env::args().nth(1).as_deref() == Some("--close") {
+        place::close_other();
+        return Ok(());
+    }
     #[cfg(feature = "trial")]
     return trial::run();
     #[cfg(not(feature = "trial"))]

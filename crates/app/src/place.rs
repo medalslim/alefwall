@@ -186,6 +186,18 @@ pub fn only() -> Option<Only> {
     }
 }
 
+/// Asks the open window of the program in this very folder to close, as its X does. For the
+/// scripts that add and remove Alefwall.
+pub fn close_other() {
+    let here = std::env::current_exe().ok();
+    if let Some(window) = other()
+        && path_of(window).is_some_and(|path| here.is_some_and(|here| here.as_os_str().eq_ignore_ascii_case(path.as_os_str())))
+    {
+        // SAFETY: a plain message to a window.
+        let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
 /// The open window of another copy of this program.
 fn other() -> Option<HWND> {
     unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
@@ -209,11 +221,15 @@ fn other() -> Option<HWND> {
 
 /// Only a program with our file name counts, not any window with our title. Windows gives
 /// the name from its own list, so the other program is never opened.
-unsafe fn ours(window: HWND) -> bool {
+fn ours(window: HWND) -> bool {
+    path_of(window).and_then(|path| path.file_name().map(|name| name.eq_ignore_ascii_case(alefwall_core::PROGRAM_FILE))) == Some(true)
+}
+
+fn path_of(window: HWND) -> Option<std::path::PathBuf> {
     let mut pid = 0;
+    // SAFETY: Windows fills in the number.
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
-    let path = crate::live::program(pid).filter(|_| pid != std::process::id());
-    path.and_then(|path| path.file_name().map(|name| name.eq_ignore_ascii_case(alefwall_core::PROGRAM_FILE))) == Some(true)
+    crate::live::program(pid).filter(|_| pid != std::process::id()).map(|path| path.to_path_buf())
 }
 
 /// Whether it answered. The person has just started this program, so Windows lets it pass

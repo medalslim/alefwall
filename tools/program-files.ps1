@@ -5,7 +5,7 @@ lie where ordinary programs can swap it. See docs/program-files.md.
   Add-Alefwall.cmd, Remove-Alefwall.cmd   what a person starts
   -Target <folder>                        practice on an ordinary folder: Windows asks nothing
 
-It ends no program but our own service and tray icon, and removes only our own files, by
+It ends no program but our own service and tray icon, asks our own window to close, and removes only our own files, by
 name, from a real folder. #>
 param(
     [ValidateSet('Add', 'Remove', '')][string]$Action = '',
@@ -23,11 +23,11 @@ $env:PSModulePath = Join-Path $System 'WindowsPowerShell\v1.0\Modules'
 $Files = 'alefwall.exe', 'alefwall-counter.exe', 'alefwall-recovery.exe', 'alefwall-service.exe', 'alefwall-tray.exe', 'Reset-Alefwall.cmd', 'sha256.txt'
 $Service = 'alefwall-service.exe'; $Tray = 'alefwall-tray.exe'; $ServiceName = 'Alefwall'
 $Sessions = 'Alefwall data counter', 'Alefwall watcher'
-$DataFiles = 'history.txt', 'history.recent', 'history.days', 'groups.txt', 'settings.txt', 'settings.new', 'settings-damaged.txt', 'window.txt', 'window.new', 'log.txt', 'log-older.txt', 'opening'
+$DataFiles = 'history.txt', 'history.recent', 'history.days', 'history.new', 'history.recent-new', 'history.days-new', 'history.damaged', 'history.days-damaged', 'groups.txt', 'groups.new', 'settings.txt', 'settings.new', 'settings-damaged.txt', 'window.txt', 'window.new', 'log.txt', 'log-older.txt', 'opening'
 # Why it stopped, as exit codes, because the administrator part has no window.
 $Why = @{
     0 = 'Done.'
-    2 = 'Alefwall is still open in that folder. Close it and try again.'
+    2 = 'Alefwall is still open and did not close. Nothing was changed. Close its window and try again.'
     3 = 'The folder is a link to another place, so it was left alone.'
     4 = 'There are other files in the folder, so it was left alone.'
     5 = 'The programs are not the ones that were tested. Nothing was copied.'
@@ -64,9 +64,16 @@ function Assert-Closed([string]$Path, [string[]]$Names = $Files) {
     foreach ($name in $Names) {
         $file = Join-Path $Path $name
         if (-not (Test-There $file) -or (Test-Link $file) -or (Test-Folder $file)) { continue }
-        try { [IO.File]::Open($file, 'Open', 'ReadWrite', 'None').Dispose() }
-        catch [UnauthorizedAccessException] { if (([IO.File]::GetAttributes($file) -band 1) -eq 0) { Stop-With 2 } }
-        catch [IO.IOException] { Stop-With 2 }
+        # A program that just ended keeps its file for a moment longer.
+        for ($i = 0; ; $i++) {
+            $free = $true
+            try { [IO.File]::Open($file, 'Open', 'ReadWrite', 'None').Dispose() }
+            catch [UnauthorizedAccessException] { $free = ([IO.File]::GetAttributes($file) -band 1) -ne 0 }
+            catch [IO.IOException] { $free = $false }
+            if ($free) { break }
+            if ($i -ge 15) { Stop-With 2 }
+            Start-Sleep -Milliseconds 100
+        }
     }
 }
 function Get-Hash([string]$File) {
@@ -268,11 +275,48 @@ function Close-Tray([string]$Path) {
     Start-Process (Join-Path $Path $Tray) -ArgumentList '--quit' -Wait
     for ($i = 0; $i -lt 30 -and (Test-Tray $Path); $i++) { Start-Sleep -Milliseconds 100 }
 }
+# Alefwall's own window closes as if its X was pressed, so it saves everything first. Returns
+# whether nothing of ours is open there, so that Windows doesn't ask for something that can't work.
+function Close-Window([string]$Path) {
+    $open = {
+        foreach ($name in $Files | Where-Object { $_ -like '*.exe' -and $_ -notin $Service, $Tray }) {
+            Get-Process ([IO.Path]::GetFileNameWithoutExtension($name)) -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $Path $name) }
+        }
+    }
+    if (& $open | Where-Object { $_.Name -eq 'alefwall' }) { [void](Start-Process (Join-Path $Path 'alefwall.exe') -ArgumentList '--close' -PassThru -WindowStyle Hidden).WaitForExit(5000) }
+    for ($i = 0; $i -lt 50 -and @(& $open).Count; $i++) { Start-Sleep -Milliseconds 100 }
+    -not @(& $open).Count
+}
 # It no longer starts with Windows, if that was the one from this folder.
-function Remove-Start([string]$Path) {
-    $run = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run', $true)
+function Remove-Start([string]$Path, [string]$Under = 'Software\Microsoft\Windows\CurrentVersion') {
+    $run = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("$Under\Run", $true)
     if (-not $run) { return }
-    try { if ("$($run.GetValue('Alefwall'))".Trim('"') -eq (Join-Path $Path $Tray)) { $run.DeleteValue('Alefwall', $false) } } finally { $run.Dispose() }
+    try {
+        $runs = "$($run.GetValue('Alefwall'))".Trim('"')
+        if ($runs -and $runs -ne (Join-Path $Path $Tray)) { return }
+        $run.DeleteValue('Alefwall', $false)
+    } finally { $run.Dispose() }
+    # Windows notes here that it was turned off in its own settings, and would keep that.
+    $note = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("$Under\Explorer\StartupApproved\Run", $true)
+    if ($note) { try { $note.DeleteValue('Alefwall', $false) } finally { $note.Dispose() } }
+}
+
+# Everything of ours that Windows or this person can have, by name. Only looks.
+function Get-Traces([hashtable]$Look) {
+    if (Get-Service $Look.Service -ErrorAction SilentlyContinue) { 'service' }
+    if (Test-There $Look.Folder) { 'program folder' }
+    if ((Test-There "$($Look.Folder).new") -or (Test-There "$($Look.Folder).old")) { 'half-made program folder' }
+    if (Test-There $Look.Histories) { 'histories in ProgramData' }
+    if (Test-There $Look.Settings) { 'settings in LocalAppData' }
+    foreach ($place in 'Run', 'Explorer\StartupApproved\Run') {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("$($Look.Start)\$place")
+        if ($key) { try { if ($null -ne $key.GetValue('Alefwall')) { "start entry in $place" } } finally { $key.Dispose() } }
+    }
+    foreach ($session in $Look.Sessions) { & (Join-Path $System 'logman.exe') query $session -ets *> $null; if (-not $LASTEXITCODE) { "event session $session" } }
+    if (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\$($Look.Service)") { 'event log source' }
+    foreach ($menu in $Look.Shortcuts) { if (Test-There $menu) { "shortcuts in $menu" } }
+    foreach ($program in $Look.Programs) { if (Get-Process -Name $program -ErrorAction SilentlyContinue | Where-Object { "$($_.Path)" -like "$($Look.Folder)\*" }) { "$program is running" } }
+    if ([IO.Directory]::GetFiles('\\.\pipe\') -contains "\\.\pipe\$($Look.Pipe)") { 'pipe' }
 }
 
 function Start-Work([string]$What, [string]$Path, [string]$Source, [string]$Script, [bool]$Everything = $false) {
@@ -285,6 +329,7 @@ function Start-Work([string]$What, [string]$Path, [string]$Source, [string]$Scri
         if (Test-Installed $Path) { Stop-With 10 }
         if ($What -eq 'Add') { $expected = @(Read-Expected $Source); if (@(Get-Others $Path).Count) { Stop-With 4 } }
         elseif (-not (@($Path, "$Path.old", "$Path.new") | Where-Object { Test-There $_ })) { Write-Host 'There is no copy to remove.'; return 0 }
+        if (-not (Close-Window $Path)) { Stop-With 2 }
     } catch { $code = Get-Code $_; if (-not $code) { $code = 5 } }
     if (-not $code) {
         if ($real) {
