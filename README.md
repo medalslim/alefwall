@@ -3,7 +3,7 @@
 Alefwall is a personal firewall app for Windows 11, written in Rust. It shows which apps use the
 internet, how much they send and receive, and what they are probably doing, in plain words.
 
-**Version 0.9.1 watches and doesn't block, so keep Windows Firewall on.**
+**Version 0.9.2 watches and doesn't block, so keep Windows Firewall on.**
 
 ## What it does
 
@@ -17,7 +17,8 @@ internet, how much they send and receive, and what they are probably doing, in p
 - Says when an app sends much more than it usually does.
 - Keeps a history: 8 days in detail, and daily totals for up to a year. It takes 3 MB at most for each
   person, and Settings has a button to delete it.
-- Works beside a VPN without counting its traffic twice. Mullvad is the VPN it knows and was tested with.
+- Shows whether a VPN is on and which apps go around it, and leaves out the VPN's own copy of the traffic.
+  It was tested with Mullvad.
 
 Alefwall makes no internet connections of its own, and your history stays on your PC. Addresses are
 kept in memory only. They are written down only if you save a report yourself.
@@ -48,7 +49,8 @@ once. It takes away the service, the icon and the programs. [More about both](do
 - It doesn't show the names of the sites that apps connect to, or what they send.
 - Amounts can be too low when traffic is very heavy. The window says so when Windows reports that some
   was missed.
-- With a VPN other than Mullvad, the same data may be counted twice.
+- Not every VPN can be told for certain. Then the window says that amounts may be counted twice.
+- A VPN in a browser extension or in your router can't be seen from here.
 - A valid signature says who made a program, not that it is safe.
 
 [Security limits](docs/security.md) has the details.

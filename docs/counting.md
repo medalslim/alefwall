@@ -43,9 +43,9 @@ other folder it can't be started from the window at all.
 ## With a VPN
 
 What the VPN's own program sends holds what the other apps sent through it. It is left out, as
-is what Windows itself sends while the VPN is on, so nothing is counted twice. That held
-in the real test, with Mullvad. Mullvad is the only VPN it knows, so with others it may count
-the same data twice.
+is what Windows itself sends while the VPN is on, so nothing is counted twice. Which program carries
+the VPN is worked out from Windows' own lists. If that isn't certain, the window says that amounts
+may be counted twice. Tested in real use with Mullvad only.
 
 ## Tests
 

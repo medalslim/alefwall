@@ -28,5 +28,13 @@ cargo build --release --locked -p alefwall-service -p alefwall-tray --features a
 | `tools\practice-service.ps1` | The window's code and the service together, in a practice folder. |
 | `tools\shots.py` | Pictures of every view, from sample data. Needs Python and Pillow. |
 
-Limits to stay within, at 100 % scaling: under 15 MB of private memory, 99 % of frames on time in
-normal use, and 95 % of clicks shown within 50 ms.
+Limits to stay within, at 100 % scaling under normal traffic:
+
+| Part | Private memory | One processor core |
+| --- | --- | --- |
+| Open window | 20 MB | 3 % |
+| Service | 10 MB | 0.5 % |
+| Tray icon | 3 MB | 0.1 % |
+
+All programs together stay under 40 MB on disk. 99 % of frames are on time in normal use, and 95 % of
+clicks show within 50 ms.

@@ -16,7 +16,12 @@ itself, and everything if there is no service, in `crates/app/src/live.rs`, `cra
 - **Names, icons and signatures** (`files.rs`): from the files on disk, with no lookups online.
   A second copy of the program without a window (`--read-files`) reads them and ends, so its
   memory is given back. Files of games and anti-cheat are never read.
-- **Mullvad** (`mullvad.rs`): two read-only questions to its own command line tool.
+- **VPN** (`vpn.rs` in `crates/watch`): from Windows' own list of network cards and routes, so it
+  works the same for every VPN. Windows says when a card or route changes. "VPN is off" shows only
+  if a VPN was on before. If it isn't clear, it says "Can't tell". Mullvad's own tool gets two
+  read-only questions (`mullvad.rs`), for a more exact answer. Tested in real use with Mullvad only;
+  the others with made-up lists of cards. A VPN in a browser extension or in the router can't be
+  seen from here, and another VPN's kill switch can't be recognised.
 - **Companies** (`companies.rs` in `crates/core`): who runs the network at the other end, from a
   table inside the program. That is not always the service itself.
 - **Groups and explanations** (`groups.rs`, `explain.rs` and `usual.rs` in `crates/core`): simple
@@ -25,7 +30,8 @@ itself, and everything if there is no service, in `crates/app/src/live.rs`, `cra
   window says so.
 - **History** (`diary.rs` and `years.rs` in `crates/core`): which app was online in which minute,
   8 days and 1 MB at most, in `history.txt`, and one total a day for up to a year, 2 MB at most,
-  in `history.days`. The daily totals hold no addresses and no companies. Days when nothing
+  in `history.days`. At most 200 new apps a day get their own row; the rest share one, "Many other
+  programs", and still count. The daily totals hold no addresses and no companies. Days when nothing
   watched are "not recorded", not zero. What is new is saved about once a minute in
   `history.recent`, 64 KB at most, so a crash costs a minute at most. Settings has "Delete history".
 
@@ -38,18 +44,15 @@ helper for [counting data](counting.md), and only when a person turns that on.
 Start the app with `--sample` for made-up data, or `--sample-conflicts` to also see the
 conflict card. Only sample data has switches to block with.
 
-- **Tubes** (`crates/app/src/glass.rs`, `crates/app/src/traffic.rs`). On Now, light runs left for
-  downloads and right for sending; more data is longer, brighter and faster. A blocked tube
-  is split with a red rim, and a try lights the rim. Only the pixels that change are drawn.
-- **Movement** (`crates/app/src/motion.rs`). In front, busy lights follow the screen the window is
-  on, in whole refreshes near 60 a second (50 on a 100 Hz screen, 72 on 144 Hz), because even
-  steps look smoother than more but uneven ones. Quiet lights move every second time. Behind
-  another window it is about 14 a second. Minimised, covered or in another view, nothing is
-  redrawn; one short check a second remains (`crates/app/src/visible.rs`).
-  Movement follows real time, so a late frame shows the light where it should be. If frames
-  keep coming late it halves the rate, then stops; it tries again after 5 seconds of calm, and
-  waits longer each time that does not last. Stopped tubes, also with Windows' "Animation
-  effects" off, still show amount and blocked state.
+- **Tubes** (`crates/app/src/glass.rs`, `crates/app/src/traffic.rs`). Each app has two lanes. The
+  top one is download and runs left, to your PC. The bottom one is upload and runs right, to the
+  internet. More data is longer and brighter, never faster. A blocked tube is split with a red rim,
+  and a try lights the rim.
+- **Movement** (`crates/app/src/motion.rs`, `crates/app/src/lanes.rs`). All lanes share one clock,
+  one speed and one spacing, whether the window is in front or not. The lights are copied straight to
+  the window, so moving them doesn't draw the rest again. Minimised, covered or in another view,
+  nothing moves; one short check a second remains (`crates/app/src/visible.rs`). If the PC can't keep
+  up, or Windows' "Animation effects" is off, all lanes become still bars that show the amount.
 - **Data** (`crates/app/src/feed.rs`) comes in on its own thread. The window picks up what is ready
   and never waits for it.
 - **Long lists.** Only the rows in view exist and are drawn, and only their icons are read.
@@ -62,9 +65,9 @@ conflict card. Only sample data has switches to block with.
   Now has VPN colours, because the history doesn't record the way. Switches and main buttons are
   white. Small blue words are a little lighter than the blue in the tubes, to be readable. A test keeps text at 4.5 to 1 or more against the brightest glass under it.
 - **Switches** block or allow an app in the sample data, with Undo for 8 seconds. Blocking
-  Mullvad asks first.
+  the VPN asks first.
 - **Did you know?** (`crates/app/src/tips.rs`). The next tip at each start, never while running.
-  Tips about blocking wait until blocking is real; the Mullvad one needs Mullvad installed.
+  Tips about blocking wait until blocking is real; the VPN one needs a VPN.
 - **Hide verified** (`verified`, `signature` and `publishers.txt` in `crates/core`). An app is
   verified when Windows finds its signature valid **and** the exact publisher name is on our
   short list. The check stays on this PC: nothing is looked up online, and revocation uses
