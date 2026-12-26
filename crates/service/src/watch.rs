@@ -38,6 +38,11 @@ pub fn locked(books: &Mutex<Books>) -> MutexGuard<'_, Books> {
     books.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn look_again(books: &Mutex<Books>) {
+    let (now, running) = (people::signed_in(), people::sessions().into_values().collect());
+    locked(books).look_again(now, &running);
+}
+
 /// Runs until it is told to stop, then saves everything.
 pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
     let begin = Instant::now();
@@ -53,7 +58,7 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
         match orders.recv_timeout(Duration::from_secs(1)) {
             Err(RecvTimeoutError::Timeout) => {}
             Ok(Order::People) => {
-                locked(books).signed_in(people::signed_in());
+                look_again(books);
                 looked = begin.elapsed().as_secs();
                 continue;
             }
@@ -108,10 +113,7 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
         let stranger = seen.sessions.values().any(|&session| !locked(books).knows_session(session));
         if stranger && time >= looked + 30 {
             looked = time;
-            let mut now = people::signed_in();
-            let mut books = locked(books);
-            books.add_known(&mut now);
-            books.signed_in(now);
+            look_again(books);
         }
         locked(books).write(&seen);
     }

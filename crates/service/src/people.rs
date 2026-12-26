@@ -8,18 +8,15 @@ use windows::{
     Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation},
     Win32::{
         Foundation::{HANDLE, STATUS_INFO_LENGTH_MISMATCH},
-        Security::{GetTokenInformation, LookupAccountNameW, PSID, RevertToSelf, SID_NAME_USE, SidTypeUser, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, TokenIsAppContainer, TokenSessionId, TokenUser},
+        Security::{GetTokenInformation, LookupAccountNameW, PSID, RevertToSelf, SID_NAME_USE, SidTypeUser, TOKEN_INFORMATION_CLASS, TOKEN_USER, TokenIsAppContainer, TokenSessionId, TokenUser},
         System::{
             Pipes::ImpersonateNamedPipeClient,
             RemoteDesktop::{WTS_CONNECTSTATE_CLASS, WTS_INFO_CLASS, WTS_SESSION_INFOW, WTSActive, WTSDisconnected, WTSDomainName, WTSEnumerateSessionsW, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName},
-            Threading::{GetCurrentThread, OpenThreadToken},
             WindowsProgramming::SYSTEM_PROCESS_INFORMATION,
         },
     },
     core::{HSTRING, PWSTR},
 };
-
-use alefwall_service::end::{handle, owned};
 
 /// The session of every running program.
 pub fn sessions() -> HashMap<u32, u32> {
@@ -101,21 +98,29 @@ fn person(session: u32) -> Option<String> {
 /// The person at the other end of a pipe that has already sent something, and their session.
 /// Programs that Windows keeps in a box of their own are nobody.
 pub fn at_the_other_end(pipe: HANDLE) -> Option<(String, u32)> {
-    // SAFETY: plain calls about this thread; the token is closed when dropped.
+    // SAFETY: plain calls about this thread.
     unsafe {
         ImpersonateNamedPipeClient(pipe).ok()?;
-        let mut token = HANDLE::default();
-        let opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token);
+        let answer = asked_as_them();
         if RevertToSelf().is_err() {
             // This thread must not go on as somebody else.
             std::process::exit(71);
         }
-        opened.ok()?;
-        let token = owned(token)?;
-        let mut buffer = [0u64; 32];
+        answer
+    }
+}
+
+/// How Windows names what a thread borrowed (GetCurrentThreadToken). It may always be asked
+/// about, and there is no answer if nothing was borrowed.
+const BORROWED: HANDLE = HANDLE(-5isize as *mut c_void);
+
+fn asked_as_them() -> Option<(String, u32)> {
+    let mut buffer = [0u64; 32];
+    // SAFETY: the buffer is as long as stated, and each answer is read before the next question.
+    unsafe {
         let mut ask = |what: TOKEN_INFORMATION_CLASS| {
             let to = buffer.as_mut_ptr().cast::<c_void>();
-            GetTokenInformation(handle(&token), what, Some(to), size_of_val(&buffer) as u32, &mut 0).ok().map(|()| to)
+            GetTokenInformation(BORROWED, what, Some(to), size_of_val(&buffer) as u32, &mut 0).ok().map(|()| to)
         };
         if *ask(TokenIsAppContainer)?.cast::<u32>() != 0 {
             return None;
@@ -132,6 +137,7 @@ mod tests {
 
     #[test]
     fn this_test_runs_in_the_session_of_its_person() {
+        assert_eq!(asked_as_them(), None, "this thread is only itself");
         let me = sessions()[&std::process::id()];
         assert_eq!(sessions().get(&4), Some(&0), "Windows itself");
         let sid = signed_in().get(&me).cloned();

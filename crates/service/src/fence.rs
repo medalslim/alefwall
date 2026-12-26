@@ -24,6 +24,9 @@ fn rules(writer: &str) -> String {
     format!("D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;{writer})")
 }
 
+/// As the owner and the group.
+const ADMINISTRATORS: &str = "O:BAG:BA";
+
 /// `rights` in Windows' own short form.
 pub struct Described(PSECURITY_DESCRIPTOR);
 
@@ -59,20 +62,20 @@ fn make(folder: &Path, rights: &str) -> io::Result<()> {
 pub fn make_root(root: &Path) -> io::Result<()> {
     if fs::symlink_metadata(root).is_ok() {
         if is_ours(root) {
-            return make_people(root, SERVICE_SID);
+            return make_people(root, ADMINISTRATORS, SERVICE_SID);
         }
         let aside = (1..100).map(|n| root.with_extension(format!("not-ours-{n}"))).find(|path| fs::symlink_metadata(path).is_err());
         fs::rename(root, aside.ok_or(io::ErrorKind::AlreadyExists)?)?;
     }
-    make(root, &format!("O:BAG:BA{}", rules(SERVICE_SID)))?;
-    make_people(root, SERVICE_SID)
+    make(root, &format!("{ADMINISTRATORS}{}", rules(SERVICE_SID)))?;
+    make_people(root, ADMINISTRATORS, SERVICE_SID)
 }
 
 /// Made by an administrator, so it belongs to one, and not to the account that our service
 /// shares with others.
-fn make_people(root: &Path, writer: &str) -> io::Result<()> {
+fn make_people(root: &Path, owner: &str, writer: &str) -> io::Result<()> {
     let people = root.join("people");
-    if people.is_dir() { Ok(()) } else { make(&people, &rules(writer)) }
+    if people.is_dir() { Ok(()) } else { make(&people, &format!("{owner}{}", rules(writer))) }
 }
 
 /// Whether nobody but administrators and our service could have put something there.
@@ -104,7 +107,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("alefwall-fence-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let folder = root.join("people").join(&me);
-        make_people(&root, &me).unwrap();
+        make_people(&root, "", &me).unwrap();
         (0..2).for_each(|_| fence_for(&folder, &me, &me).unwrap());
         // Written, replaced and deleted, as a history is.
         let (file, new) = (folder.join("history.txt"), folder.join("history.new"));

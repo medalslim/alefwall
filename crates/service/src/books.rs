@@ -196,13 +196,15 @@ impl Books {
         self.signed_in.len() > 1
     }
 
-    /// Those who came to us by themselves, where Windows' list says nothing.
-    pub fn add_known(&self, now: &mut HashMap<u32, String>) {
+    /// Asks Windows' list anew. Where it says nothing about a session that still has programs,
+    /// whoever opened Alefwall there is still the one.
+    pub fn look_again(&mut self, mut now: HashMap<u32, String>, running: &HashSet<u32>) {
         for (session, sid) in &self.signed_in {
-            if self.clients.values().any(|client| client.sid == *sid) {
+            if running.contains(session) {
                 now.entry(*session).or_insert_with(|| sid.clone());
             }
         }
+        self.signed_in(now);
     }
 
     /// A window or tray icon of this person has come. Gives it a number.
@@ -542,6 +544,20 @@ mod tests {
         }
         assert_eq!(told, MOST_WAITING);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn someone_windows_says_nothing_about_stays_known() {
+        let (mut books, root) = books("known");
+        let ann = books.welcome(ANN, 1).unwrap();
+        books.goodbye(ann);
+        books.look_again(HashMap::new(), &[0, 1].into());
+        assert!(books.knows_session(1) && books.people.contains_key(ANN));
+        books.look_again([(1, BEN.to_string())].into(), &[0, 1].into());
+        assert_eq!(books.signed_in[&1], BEN, "Windows knows better");
+        books.look_again(HashMap::new(), &[0].into());
+        assert!(!books.knows_session(1) && books.people.is_empty(), "signed out");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
