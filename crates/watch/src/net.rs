@@ -161,6 +161,30 @@ pub fn udp() -> Option<Vec<u32>> {
     Some(pids)
 }
 
+/// A port that waits for others: a TCP port that listens, or an open UDP port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Door {
+    pub pid: u32,
+    pub udp: bool,
+    pub address: IpAddr,
+    pub port: u16,
+}
+
+/// All of them. Windows does not say whether an open UDP port is being used.
+pub fn doors() -> Option<Vec<Door>> {
+    // SAFETY: in both, the buffer is as long as stated.
+    let tcp = |family: u32| list(|to, size| unsafe { GetExtendedTcpTable(to, size, false, family, TCP_TABLE_OWNER_PID_LISTENER, 0) });
+    let udp = |family: u32| list(|to, size| unsafe { GetExtendedUdpTable(to, size, false, family, UDP_TABLE_OWNER_PID, 0) });
+    let (old, new) = (AF_INET.0.into(), AF_INET6.0.into());
+    let (tcp_old, tcp_new, udp_old, udp_new) = (tcp(old)?, tcp(new)?, udp(old)?, udp(new)?);
+    let listens = |link: Link| Door { pid: link.pid, udp: false, address: link.local, port: link.local_port };
+    let mut all: Vec<_> = rows::<6>(&tcp_old).map(|r| listens(old_link(r))).collect();
+    all.extend(rows::<14>(&tcp_new).map(|r| listens(new_link(r))));
+    all.extend(rows::<3>(&udp_old).map(|r| Door { pid: r[2], udp: true, address: four(r[0]), port: port(r[1]) }));
+    all.extend(rows::<7>(&udp_new).map(|r| Door { pid: r[6], udp: true, address: six(&r[0..4]), port: port(r[5]) }));
+    Some(all)
+}
+
 /// In a home or office network, or this very link.
 pub fn is_nearby(address: IpAddr) -> bool {
     match address {

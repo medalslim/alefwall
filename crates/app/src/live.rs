@@ -3,6 +3,7 @@
 
 mod data;
 mod files;
+pub mod doors;
 pub mod lines;
 mod names;
 mod service;
@@ -54,7 +55,7 @@ use alefwall_watch::{
 #[cfg(any(test, feature = "trial"))]
 use {
     alefwall_service::wire::{Links, Row},
-    alefwall_watch::flows::{Ends, Flows, Heard, Listed, State},
+    alefwall_watch::{flows::{Ends, Flows, Heard, Listed, State}, net::Door},
 };
 
 use crate::safety::locked;
@@ -593,7 +594,7 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
     let (mut saved, mut saved_recent) = (0.0, 0.0);
     let mut before = HashMap::new();
     let mut unfinished = false;
-    let mut table: Option<Table> = None;
+    let (mut table, mut reader): (Option<Table>, _) = (None, doors::Reader::default());
     move || {
         let mut look = Look { time: start.elapsed().as_secs_f64(), minute: local_minute(), ..Look::default() };
         look.status = mullvad.newest();
@@ -622,9 +623,10 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
             table = None;
             HashSet::new()
         };
+        let open = doors::is_reading().then(|| net::doors().unwrap_or_default());
         // The look before failed, and the bytes it had were lost with it.
         look.counted.missed |= std::mem::replace(&mut unfinished, true);
-        let pids: HashSet<_> = look.links.iter().map(|l| l.pid).chain(look.udp.iter().copied()).chain(look.counted.amounts.keys().copied()).chain(listed).collect();
+        let pids: HashSet<_> = look.links.iter().map(|l| l.pid).chain(look.udp.iter().copied()).chain(look.counted.amounts.keys().copied()).chain(listed).chain(open.iter().flatten().map(|door| door.pid)).collect();
         // Asked anew each time, because Windows uses process numbers again.
         // One that has just ended is still known from the look before.
         look.paths = pids.into_iter().filter_map(|pid| Some((pid, paths.of(pid).or_else(|| before.remove(&pid)).or_else(|| ended.remove(&pid))?))).collect();
@@ -643,6 +645,9 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
         let mut world = book.write(&look, &mut kept, |path| files.about(path));
         if let Some(table) = &mut table {
             world.lines = Some(Arc::new(table.write(&look, &world, |path| files.about(path))));
+        }
+        if let Some(open) = &open {
+            world.ports = Some(Arc::new(reader.read(open, &look, &world, |path| files.about(path))));
         }
         if look.time - saved > SAVE {
             (saved, saved_recent) = (look.time, look.time);
@@ -762,6 +767,13 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
     let (mut flows, mut table) = (Flows::default(), Table::default());
     heard(&mut flows, &mut table, &look, counting);
     world.lines = Some(Arc::new(table.write(&look, &world, about)));
+    let door = |pid, udp, address: [u8; 4], port| Door { pid, udp, address: address.into(), port };
+    let mut open = vec![
+        door(4, false, [0; 4], 445), door(4, false, [10, 64, 0, 2], 139), door(3, true, [0; 4], 5353), door(5, false, [0; 4], 4444),
+        door(5, false, [127, 0, 0, 1], 9222), door(2, false, [127, 0, 0, 1], 27_060), door(2, true, [0; 4], 27_036), door(12, false, [0; 4], 57_621),
+    ];
+    open.extend((0..40).map(|n| door(1, true, [0; 4], 50_000 + n)));
+    world.ports = Some(Arc::new(doors::put_together(&open, &look, &world, &HashMap::from([(3, vec!["DNS Client".into()])]), about)));
     world
 }
 

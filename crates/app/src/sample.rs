@@ -23,7 +23,10 @@ use alefwall_watch::{
 
 use crate::{
     book::{self, Route, State, World},
-    live::lines::{self, Line, Lines, Who},
+    live::{
+        doors::{self, Opener, Port, Ports, Used},
+        lines::{self, Line, Lines, Who},
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -184,8 +187,34 @@ fn world(kb: &[f64]) -> World {
         }
     };
     let apps: Vec<_> = apps().iter().zip(kb).map(app).collect();
+    let ports = doors::is_reading().then(ports);
     let lines = lines::is_listing().then(lines);
-    World { order: (0..apps.len()).collect(), apps, lines, ..World::default() }
+    World { order: (0..apps.len()).collect(), apps, lines, ports, ..World::default() }
+}
+
+/// Made-up open ports of the same apps.
+fn ports() -> Arc<Ports> {
+    let all = lines();
+    let who = |name: &str| all.all.iter().find(|line| line.who.name == name).map(|line| Who::clone(&line.who)).unwrap_or_default();
+    let port = |number: u16, udp: bool, here: bool| Port {
+        number,
+        tcp: !udp,
+        udp,
+        addresses: [if here { [127, 0, 0, 1] } else { [0; 4] }.into()].into(),
+        pids: [4000 + u32::from(number) % 900 * 4].into(),
+        ..Port::default()
+    };
+    let opener = |name: &str, ports: Vec<Port>| Opener { who: who(name), look: ports[0].look, ports };
+    Arc::new(Ports {
+        network: vec![
+            opener("setup_helper", vec![Port { look: true, ..port(4444, false, false) }]),
+            opener("Chrome", (0..6).map(|n| port(51_200 + n * 7, true, false)).collect()),
+            opener("Steam", vec![port(27_036, true, false)]),
+            opener("Windows Update", vec![port(445, false, false), port(5353, true, false), port(7680, false, false)]),
+        ],
+        here: vec![opener("Discord", vec![port(6463, false, true)]), opener("Steam", vec![port(27_060, false, true)])],
+        used: [(443, 6), (27_020, 1), (50_004, 1), (51_820, 1)].map(|(number, apps)| Used { number, apps }).into(),
+    })
 }
 
 /// Made-up connections of the same apps, always the same ones.

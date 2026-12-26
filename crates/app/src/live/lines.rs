@@ -252,7 +252,7 @@ impl Table {
     }
 }
 
-fn who(key: String, path: Option<&Path>, app: Option<&str>, services: Vec<String>, about: &impl Fn(&Path) -> Option<About>) -> Who {
+pub(super) fn who(key: String, path: Option<&Path>, app: Option<&str>, services: Vec<String>, about: &impl Fn(&Path) -> Option<About>) -> Who {
     let text = path.map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
     let about = path.map(about);
     let checking = matches!(about, Some(None));

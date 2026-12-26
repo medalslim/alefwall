@@ -11,6 +11,7 @@ mod live;
 mod mark;
 mod motion;
 mod place;
+mod ports;
 mod report;
 mod safety;
 mod sample;
@@ -461,10 +462,10 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     });
     window.on_look_at_tray(look);
 
-    let connections = Connections::new(&window);
+    let (connections, page) = (Connections::new(&window), ports::Page::new(&window));
     let weak = window.as_weak();
     let refresh = {
-        let connections = connections.clone();
+        let (connections, page) = (connections.clone(), page.clone());
         let (words, counting) = (words.clone(), counting.clone());
         let (choices, conflicts) = (choices.clone(), conflicts.clone());
         let (traffic, folded) = (traffic.clone(), folded.clone());
@@ -494,7 +495,9 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
                 }
             }
             show_vpn(&window, &conflicts.borrow(), &state, &world);
-            if window.get_listing() {
+            if window.get_view() == 1 {
+                page.borrow_mut().show(&window, &world);
+            } else if window.get_listing() {
                 connections.borrow_mut().show(&window, &world);
             } else {
                 fill(&window, &rows, &state, &folded.borrow(), &traffic, &world);
@@ -506,6 +509,7 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     let chosen = choices.clone();
     let group = move |world: &World, app| world.group(app, &chosen.borrow().now).name();
     connections::answer(&window, &connections, &traffic, group, refresh.clone());
+    ports::answer(&window, &page, &connections, &traffic, refresh.clone());
     let chosen = choices.clone();
     connections::answer_save(&window, &connections, &traffic, move || chosen.borrow().now.clone());
 

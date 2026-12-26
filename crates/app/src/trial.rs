@@ -30,7 +30,7 @@ use crate::{From, MainWindow, open, safety};
 pub fn run() -> Result<(), PlatformError> {
     let check = env::var("ALEFWALL_TRIAL").unwrap_or_default();
     #[cfg(feature = "software")]
-    if ["shots", "keys", "safe", "stuck", "bench", "long", "look", "rows"].contains(&check.as_str()) {
+    if ["shots", "keys", "safe", "stuck", "bench", "long", "look", "rows", "doors"].contains(&check.as_str()) {
         headless::start();
         return match check.as_str() {
             "shots" => shots(),
@@ -39,6 +39,7 @@ pub fn run() -> Result<(), PlatformError> {
             "long" => long(),
             "look" => look(),
             "rows" => rows(),
+            "doors" => doors(),
             "safe" => safe(),
             _ => stuck(),
         };
@@ -343,7 +344,7 @@ fn folder() -> PathBuf {
 #[cfg(feature = "software")]
 type Screen = (&'static str, fn(&MainWindow));
 #[cfg(feature = "software")]
-const SCREENS: [Screen; 28] = [
+const SCREENS: [Screen; 30] = [
     ("activity", |w| {
         w.set_tech(false);
         w.set_range(0);
@@ -378,7 +379,7 @@ const SCREENS: [Screen; 28] = [
     ("settings", |w| {
         w.set_query("".into());
         w.set_hide_verified(false);
-        w.set_view(1);
+        w.set_view(2);
     }),
     ("settings-asking", |w| {
         w.set_can_count(true);
@@ -450,8 +451,14 @@ const SCREENS: [Screen; 28] = [
         w.set_unknown_only(true);
     }),
     ("list-details", |w| w.invoke_choose_link(0)),
-    ("save-report", |w| {
+    ("ports", |w| {
         w.set_link_open(-1);
+        w.set_view(1);
+    }),
+    ("ports-details", |w| w.invoke_choose_port(1)),
+    ("save-report", |w| {
+        w.invoke_close_port();
+        w.set_view(0);
         w.set_saving(true);
         w.global::<crate::Theme>().set_asking(true);
     }),
@@ -633,16 +640,16 @@ fn keys() -> Result<(), PlatformError> {
         let tab = || press(Key::Tab.into());
         let enter = || press(Key::Return.into());
         let mut log = String::new();
-        // Order: Activity, Settings, Apps, List, search, All, Blocked, Hidden, Hide verified,
+        // Order: Activity, Ports, Settings, Save report, Apps, List, search, All, Blocked, Hidden, Hide verified,
         // Now, Today, This week, first heading, first app, its switch, and so on.
         tab();
         tab();
         enter();
-        log += &format!("Tab, Tab, Enter: view {} (want 1)\n", window.get_view());
+        log += &format!("Tab, Tab, Enter: view {} (want 1, Ports)\n", window.get_view());
         press(Key::Backtab.into());
         enter();
         log += &format!("Shift+Tab, Enter: view {} (want 0)\n", window.get_view());
-        (0..4).for_each(|_| tab());
+        (0..6).for_each(|_| tab());
         press("st".into());
         log += &format!("typed in search: '{}' (want 'st')\n", window.get_query());
         press(Key::Escape.into());
@@ -780,6 +787,66 @@ fn rows() -> Result<(), PlatformError> {
     slint::run_event_loop()
 }
 
+/// The Ports page: folding, scrolling, the keyboard and the details.
+#[cfg(feature = "software")]
+fn doors() -> Result<(), PlatformError> {
+    use slint::{SharedString, platform::{Key, WindowEvent}};
+    let (window, _) = open(false, 10, from(), Some(&folder()))?;
+    window.show()?;
+    window.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    window.set_view(1);
+    Timer::single_shot(Duration::from_millis(1500), move || {
+        let draw = || {
+            window.window().take_snapshot().expect("drawing");
+            slint::platform::update_timers_and_animations();
+            window.window().take_snapshot().expect("drawing");
+        };
+        let press = |key: Key| {
+            let text: SharedString = key.into();
+            window.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window.window().dispatch_event(WindowEvent::KeyReleased { text });
+            draw();
+        };
+        draw();
+        let folded = window.get_ports_count();
+        let many = window.get_port_rows().iter().find(|row| row.many).expect("an app with many ports").index;
+        let start = std::time::Instant::now();
+        window.invoke_choose_port(many);
+        let took = start.elapsed();
+        draw();
+        let count = window.get_ports_count();
+        let mut log = format!("{folded} rows, {count} unfolded\n");
+        let mut seen = std::collections::BTreeSet::new();
+        let mut top = 0.0;
+        while top <= window.get_ports_height() {
+            window.set_ports_scrolled(-top.min(window.get_ports_height() - window.get_ports_seen()).max(0.0));
+            draw();
+            seen.extend(window.get_port_rows().iter().map(|row| row.index).filter(|index| *index >= 0));
+            top += 200.0;
+        }
+        log += &format!("rows seen while scrolling: {} of {count}\n", seen.len());
+        window.invoke_choose_port(many);
+        window.set_ports_scrolled(0.0);
+        draw();
+        log += &format!("folded again: {}\n", window.get_ports_count() == folded);
+        // Tab: three pages, Save report, and the first app.
+        (0..5).for_each(|_| press(Key::Tab));
+        press(Key::Return);
+        log += &format!("Enter: details {}, {} facts\n", window.get_port_open(), window.get_port_facts().row_count());
+        window.invoke_copy_port();
+        log += &format!("copied {} facts\n", COPIED.take().lines().count());
+        window.invoke_show_app_of_port();
+        draw();
+        log += &format!("show the app: view {}, app {}\n", window.get_view(), window.get_open() >= 0);
+        if took > Duration::from_millis(50) {
+            log += &format!("SLOW: unfolding took {took:?}\n");
+        }
+        fs::write(folder().join("doors.txt"), log).unwrap();
+        slint::quit_event_loop().unwrap();
+    });
+    slint::run_event_loop()
+}
+
 /// Goes down a long list with the arrow keys and with Tab, and back up. Rows are made
 /// only when they come into view, and the keyboard must not get lost on the way.
 #[cfg(feature = "software")]
@@ -789,7 +856,7 @@ fn long() -> Result<(), PlatformError> {
     window.show()?;
     window.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
     let tabs = |n: usize| vec![Key::Tab; n];
-    let mut keys = tabs(16);
+    let mut keys = tabs(18);
     keys.extend(vec![Key::DownArrow; 40]);
     keys.push(Key::Return);
     // Each app has two stops: the row and its switch.
@@ -895,13 +962,14 @@ fn next(cycle: usize, count: usize, log: Rc<RefCell<String>>) {
     let (window, _) = open(true, 10, from(), None).expect("window");
     window.show().expect("show");
     type Step = fn(&MainWindow);
-    const STEPS: [Step; 8] = [
+    const STEPS: [Step; 9] = [
         |w| w.window().set_size(PhysicalSize::new(760, 560)),
         |w| w.set_open(1),
         |w| w.window().set_size(PhysicalSize::new(1600, 1000)),
         |w| w.set_range(2),
         |w| w.set_hide_verified(true),
         |w| w.set_view(1),
+        |w| w.set_view(2),
         |w| w.set_view(0),
         |w| w.set_open(-1),
     ];

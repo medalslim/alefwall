@@ -125,7 +125,7 @@ impl Connections {
     }
 
     /// Copies text and says so for a moment.
-    fn copy(&self, window: &MainWindow, text: String) {
+    pub fn copy(&self, window: &MainWindow, text: String) {
         #[cfg(not(feature = "trial"))]
         window.invoke_put_on_clipboard(text.into());
         // The real clipboard belongs to the person, also during tests.

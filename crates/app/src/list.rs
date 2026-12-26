@@ -190,8 +190,8 @@ fn country(code: Option<&'static str>) -> (Rc<str>, Rc<str>) {
 }
 
 /// "secure web", or nothing.
-pub fn usual(port: u16) -> String {
-    ports::describe(port).split_once(", ").map(|(_, usual)| usual.into()).unwrap_or_default()
+pub fn usual(port: u16) -> &'static str {
+    ports::usual(port).unwrap_or_default()
 }
 
 pub fn way(line: &Line) -> &'static str {

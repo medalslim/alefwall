@@ -149,6 +149,9 @@ pub fn run() -> Result<(), PlatformError> {
     if number::<u8>("ALEFWALL_TRIAL_LIST").is_some() {
         window.invoke_show_list(true);
     }
+    if number::<u8>("ALEFWALL_TRIAL_PORTS").is_some() {
+        window.set_view(1);
+    }
     LOG.with_borrow_mut(|log| log.window = window.as_weak());
     let weak = window.as_weak();
     // Another thread plays the person, so that it never waits for the window.

@@ -65,6 +65,13 @@ impl Storm {
             heard(&mut self.flows, &mut self.table, &look, true);
             world.lines = Some(Arc::new(self.table.write(&look, &world, about)));
         }
+        if doors::is_reading() {
+            // One port each, and hundreds for the first.
+            let door = |pid, port| Door { pid, udp: false, address: [0, 0, 0, 0].into(), port };
+            let mut open: Vec<_> = (0..self.apps).map(|n| door(100 + n * 4, 2000 + n as u16)).collect();
+            open.extend((0..900).map(|n| door(100, 10_000 + n)));
+            world.ports = Some(Arc::new(doors::put_together(&open, &look, &world, &HashMap::new(), about)));
+        }
         // Seldom, because hours pass here in seconds, and all of it goes to the disk.
         if self.turn % 120 == 0 {
             self.kept.save_at(look.minute);

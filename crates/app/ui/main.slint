@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Glass, Edge, Pane, Press, Label, Soft, AppIcon, Switch, Shield, ShieldMark, SettingRow, Pill, Button, Fact } from "parts.slint";
 import { LinkList, LinkDetails, LinkRow, LinkFact } from "list.slint";
+import { PortList, PortRow } from "ports.slint";
 export { Theme, Glass, Edge, Shield, LinkRow, LinkFact }
 
 export struct AppRow {
@@ -455,7 +456,7 @@ export component MainWindow inherits Window {
     callback start-tray(on: bool);
     // The icon can also be hidden from its own menu.
     callback look-at-tray();
-    changed view => { root.look-at-tray(); }
+    changed view => { root.look-at-tray(); root.read-ports(root.view == 1); }
     in property <bool> can-count;
     in property <bool> count-on;
     in property <bool> counting-now;
@@ -527,6 +528,25 @@ export component MainWindow inherits Window {
     callback copy-link(index: int);
     callback show-app-of-link();
     callback copy-app();
+    // The Ports page.
+    in property <[PortRow]> port-rows;
+    in property <int> ports-count;
+    in property <bool> ports-ready;
+    in property <length> ports-height;
+    in-out property <length> ports-scrolled;
+    out property <length> ports-seen;
+    in property <bool> port-open;
+    in property <LinkRow> port-link;
+    in property <string> port-maker;
+    in property <string> port-doubt;
+    in property <bool> port-has-app;
+    in property <[LinkFact]> port-facts;
+    callback read-ports(on: bool);
+    callback see-ports();
+    callback choose-port(index: int);
+    callback close-port();
+    callback copy-port();
+    callback show-app-of-port();
     // The question before a report is saved.
     in-out property <bool> saving;
     callback save-report();
@@ -562,7 +582,7 @@ export component MainWindow inherits Window {
     // Three sizes: everything, details in place of the list, and a narrow sidebar.
     property <bool> small: self.width < (root.details ? 1160px : 1040px);
     property <bool> tiny: self.width < 860px;
-    property <bool> details: root.view == 0 && (root.listing ? root.link-open >= 0 : root.open >= 0);
+    property <bool> details: root.view == 1 ? root.port-open : root.view == 0 && (root.listing ? root.link-open >= 0 : root.open >= 0);
     // The list has little room: a narrow window, or details open beside it.
     property <bool> tight: root.tiny || (root.details && root.width < 1240px);
     property <length> margin: root.tiny ? 8px : 12px;
@@ -640,14 +660,14 @@ export component MainWindow inherits Window {
                     Label { text: "Alefwall"; font-size: 16px; font-weight: 600; height: 20px; }
                 }
                 Rectangle {
-                    height: 88px;
+                    height: 132px;
                     Pane {
                         y: root.view * 44px;
                         width: parent.width;
                         height: 44px;
                         animate y { duration: Theme.motion ? 420ms : 0ms; easing: cubic-bezier(0.3, 1.35, 0.5, 1); }
                     }
-                    for name[i] in ["Activity", "Settings"]: Press {
+                    for name[i] in ["Activity", "Ports", "Settings"]: Press {
                         y: i * 44px;
                         height: 44px;
                         label: name;
@@ -1001,7 +1021,28 @@ export component MainWindow inherits Window {
             }
         }
 
-        if root.view > 0: ScrollView {
+        if root.view == 1 && !(root.small && root.details): VerticalLayout {
+            horizontal-stretch: 1;
+            padding: root.inset;
+            padding-top: 20px;
+            padding-bottom: 8px;
+            VerticalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                Label { text: "Ports"; font-size: 24px; font-weight: 600; height: 36px; }
+                Text { text: "An open port is a door an app keeps open, so something else can connect to it."; font-size: 14px; color: Theme.soft; wrap: word-wrap; accessible-role: text; }
+            }
+            PortList {
+                vertical-stretch: 1;
+                rows: root.ports-ready ? root.port-rows : [];
+                count: root.ports-count;
+                content: root.ports-height;
+                scrolled <=> root.ports-scrolled;
+                look => { root.ports-seen = self.seen; root.see-ports(); }
+                choose(index) => { root.choose-port(index); }
+            }
+        }
+        if root.view == 2: ScrollView {
             horizontal-stretch: 1;
             horizontal-scrollbar-policy: always-off;
             content-width: self.visible-width;
@@ -1084,7 +1125,21 @@ export component MainWindow inherits Window {
             }
         }
 
-        if root.details && root.listing: LinkDetails {
+        if root.details && root.view == 1: LinkDetails {
+            horizontal-stretch: root.small ? 1 : 0;
+            min-width: root.small ? 0px : 340px;
+            max-width: root.small ? 100000px : 340px;
+            icon: root.port-link.icon;
+            name: root.port-link.app;
+            maker: root.port-maker;
+            doubt: root.port-doubt;
+            facts: root.port-facts;
+            has-app: root.port-has-app;
+            close => { root.close-port(); }
+            copy => { root.copy-port(); }
+            show-app => { root.show-app-of-port(); }
+        }
+        if root.details && root.view == 0 && root.listing: LinkDetails {
             horizontal-stretch: root.small ? 1 : 0;
             min-width: root.small ? 0px : 340px;
             max-width: root.small ? 100000px : 340px;
@@ -1098,7 +1153,7 @@ export component MainWindow inherits Window {
             copy => { root.copy-link(-1); }
             show-app => { root.show-app-of-link(); }
         }
-        if root.details && !root.listing: Details {
+        if root.details && root.view == 0 && !root.listing: Details {
             horizontal-stretch: root.small ? 1 : 0;
             min-width: root.small ? 0px : 340px;
             max-width: root.small ? 100000px : 340px;

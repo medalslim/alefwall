@@ -10,7 +10,7 @@ use alefwall_core::{
     verified::{Facts, Signature, is_verified},
 };
 
-use crate::live::lines::Lines;
+use crate::live::{doors::Ports, lines::Lines};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
@@ -148,6 +148,8 @@ pub struct World {
     pub live: Option<Live>,
     /// Every connection, while the List view is open.
     pub lines: Option<Arc<Lines>>,
+    /// Open ports, while the Ports page is open.
+    pub ports: Option<Arc<Ports>>,
 }
 
 /// What the person has chosen. Kept before each change, so it can be undone.

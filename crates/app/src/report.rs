@@ -201,7 +201,7 @@ pub fn sheet(lines: &Lines, now: u64) -> String {
             cell(&list::to(line)),
             cell(&ends.remote.to_string()),
             ends.port.to_string(),
-            cell(&list::usual(ends.port)),
+            cell(list::usual(ends.port)),
             cell(list::kind(line)),
             cell(&ends.local.to_string()),
             ends.local_port.to_string(),

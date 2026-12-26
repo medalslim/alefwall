@@ -3,8 +3,8 @@
 /// What a port is normally used for, in our own words. Checked against the list of port
 /// numbers that IANA keeps (public domain, CC0). A program can use any port for anything, so
 /// this is a hint, not proof.
-pub fn describe(port: u16) -> String {
-    let usual = match port {
+pub fn usual(port: u16) -> Option<&'static str> {
+    Some(match port {
         443 => "secure web",
         80 | 8080 => "web, not encrypted",
         53 => "looking up site names",
@@ -37,9 +37,13 @@ pub fn describe(port: u16) -> String {
         51820 => "WireGuard VPN",
         27015..=27050 => "Steam",
         5222 | 5223 => "chat",
-        _ => return format!("Port {port}"),
-    };
-    format!("Port {port}, {usual}")
+        _ => return None,
+    })
+}
+
+/// The same with the number.
+pub fn describe(port: u16) -> String {
+    usual(port).map_or_else(|| format!("Port {port}"), |usual| format!("Port {port}, {usual}"))
 }
 
 #[cfg(test)]
