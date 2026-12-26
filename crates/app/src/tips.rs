@@ -1,20 +1,19 @@
 //! "Did you know?": what a firewall can't do for you, one short tip at a time. The texts
 //! are part of the app and never fetched.
 
-use std::{env, path::PathBuf};
-
 /// What has to be true for a tip to make sense. It is left out until then.
 #[derive(Clone, Copy, PartialEq)]
 enum Needs {
     Nothing,
     /// Alefwall really blocks apps. It doesn't yet.
     Blocking,
-    Mullvad,
+    /// This PC has had a VPN.
+    Vpn,
 }
 
 #[rustfmt::skip]
 const ALL: [(Needs, &str); 12] = [
-    (Needs::Mullvad, "Click a link in an app that skips Mullvad, and the browser it opens may skip Mullvad too."),
+    (Needs::Vpn, "Click a link in an app that skips your VPN, and the browser it opens may skip it too."),
     (Needs::Blocking, "A blocked app can still get data out by opening a web page in your browser."),
     (Needs::Nothing, "An app can ask Windows to download for it. Then the traffic looks like Windows, not the app."),
     (Needs::Nothing, "Windows looks up site names for your apps, so a firewall may not see which app asked."),
@@ -28,16 +27,12 @@ const ALL: [(Needs, &str); 12] = [
     (Needs::Nothing, "Press Cancel when Windows Firewall asks about an app, and Windows makes rules that block it."),
 ];
 
-pub fn mullvad_installed() -> bool {
-    env::var_os("ProgramFiles").is_some_and(|p| PathBuf::from(p).join("Mullvad VPN").is_dir())
-}
-
 /// The tip after this one, going round, so each is shown before any comes back.
-pub fn next(after: usize, mullvad: bool) -> usize {
+pub fn next(after: usize, vpn: bool) -> usize {
     let holds = |i: &usize| match ALL[*i].0 {
         Needs::Nothing => true,
         Needs::Blocking => false,
-        Needs::Mullvad => mullvad,
+        Needs::Vpn => vpn,
     };
     let round = (1..=ALL.len()).map(|step| (after % ALL.len() + step) % ALL.len());
     round.clone().find(holds).unwrap_or(0)
@@ -61,7 +56,7 @@ mod tests {
         }
         seen.sort();
         assert_eq!(seen, [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
-        assert_eq!(next(11, false), 2, "no Mullvad tip without Mullvad");
+        assert_eq!(next(11, false), 2, "no VPN tip without a VPN");
         assert!(next(usize::MAX, true) < ALL.len(), "a strange saved number is fine");
     }
 

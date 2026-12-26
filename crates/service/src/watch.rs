@@ -13,7 +13,9 @@ use std::{
 use alefwall_watch::{
     kept::local_minute,
     flows::State,
-    net::{self, Link, News, Paths},
+    apps::is_mullvad,
+    net::{Link, News, Paths},
+    vpn::{Looker, Search},
 };
 
 use crate::{
@@ -53,7 +55,7 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
     let mut last = 0;
     let mut before = HashMap::new();
     let mut sessions: HashMap<u32, u32> = HashMap::new();
-    let mut tunnel = net::tunnel_is_up();
+    let (mut looker, mut search) = (Looker::default(), Search::default());
     let mut mine = windows::mine();
     locked(books).signed_in(people::signed_in());
     loop {
@@ -78,16 +80,17 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
             // What happened in between was not counted.
             missed = events.is_some();
         }
-        let mut seen = Seen { minute: local_minute(), time, seconds: (time - last) as u32, counting: events.is_some(), tunnel, ..Seen::default() };
+        let mut seen = Seen { minute: local_minute(), time, seconds: (time - last) as u32, counting: events.is_some(), ..Seen::default() };
         last = time;
         if let Some(events) = &mut events {
             let (amounts, opened, flows, dropped) = events.take(&mine);
             (seen.amounts, seen.opened, seen.flows, seen.missed) = (amounts, opened, flows, dropped || missed);
         }
+        // As often as the amounts come, so that nothing is counted for the wrong one for long.
+        let vpn = looker.look();
         let each = if events.is_some() { LIST } else { LIST_ALONE };
         if listed.is_none_or(|then| time >= then + each) {
             listed = Some(time);
-            tunnel = net::tunnel_is_up();
             mine = windows::mine();
             seen.listed = windows::listed();
             let open = seen.listed.iter().flat_map(|listed| &listed.links).filter(|(_, state)| *state == State::Open);
@@ -114,6 +117,8 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
                 }
             }
         }
+        let known: Vec<u32> = seen.paths.iter().filter(|(_, path)| is_mullvad(&path.to_string_lossy())).map(|(pid, _)| *pid).collect();
+        seen.carriers = search.look(&vpn, seen.flows.keys().map(|ends| (ends.pid, ends.local, ends.remote)), &known);
         before.clone_from(&seen.paths);
         seen.sessions = pids.iter().filter_map(|pid| Some((*pid, *sessions.get(pid)?))).collect();
         let stranger = seen.sessions.values().any(|&session| !locked(books).knows_session(session));

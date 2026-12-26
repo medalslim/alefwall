@@ -4,9 +4,9 @@
 /// Most serious first: this order decides which card shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Conflict {
-    MullvadBlocking,
+    VpnBlocking,
     RulesChanged,
-    MullvadOff,
+    VpnOff,
     SecondFirewall,
 }
 
@@ -23,10 +23,10 @@ pub struct Card {
 impl Conflict {
     pub fn card(self) -> Card {
         let (title, sentence, main, later) = match self {
-            Self::MullvadBlocking => (
-                "Mullvad is blocking the internet",
+            Self::VpnBlocking => (
+                "Your VPN is blocking the internet",
                 "It lost its connection and is keeping you private.",
-                "Open Mullvad",
+                "Open VPN app",
                 "Wait",
             ),
             Self::RulesChanged => (
@@ -35,10 +35,10 @@ impl Conflict {
                 "Put them back",
                 "Not now",
             ),
-            Self::MullvadOff => (
-                "Mullvad is off",
+            Self::VpnOff => (
+                "VPN is off",
                 "Your apps are using your normal connection.",
-                "Open Mullvad",
+                "Open VPN app",
                 "Leave it off",
             ),
             Self::SecondFirewall => (
@@ -96,8 +96,8 @@ mod tests {
     fn one_at_a_time_most_serious_first() {
         let mut conflicts = Conflicts::default();
         assert_eq!(conflicts.showing(), None);
-        conflicts.update(&[SecondFirewall, MullvadOff, MullvadBlocking, RulesChanged]);
-        for expected in [MullvadBlocking, RulesChanged, MullvadOff, SecondFirewall] {
+        conflicts.update(&[SecondFirewall, VpnOff, VpnBlocking, RulesChanged]);
+        for expected in [VpnBlocking, RulesChanged, VpnOff, SecondFirewall] {
             assert_eq!(conflicts.showing(), Some(expected));
             conflicts.set_aside(expected);
         }
@@ -107,18 +107,18 @@ mod tests {
     #[test]
     fn set_aside_stays_quiet_until_it_happens_again() {
         let mut conflicts = Conflicts::default();
-        conflicts.update(&[MullvadOff]);
-        conflicts.set_aside(MullvadOff);
-        conflicts.update(&[MullvadOff]);
+        conflicts.update(&[VpnOff]);
+        conflicts.set_aside(VpnOff);
+        conflicts.update(&[VpnOff]);
         assert_eq!(conflicts.showing(), None);
         conflicts.update(&[]);
-        conflicts.update(&[MullvadOff]);
-        assert_eq!(conflicts.showing(), Some(MullvadOff));
+        conflicts.update(&[VpnOff]);
+        assert_eq!(conflicts.showing(), Some(VpnOff));
     }
 
     #[test]
     fn cards_stay_short() {
-        for conflict in [MullvadBlocking, RulesChanged, MullvadOff, SecondFirewall] {
+        for conflict in [VpnBlocking, RulesChanged, VpnOff, SecondFirewall] {
             let card = conflict.card();
             assert!(card.title.len() <= 42 && !card.title.contains('.'));
             assert!(card.sentence.len() <= 60 && card.sentence.matches('.').count() == 1);

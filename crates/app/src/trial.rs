@@ -124,7 +124,7 @@ fn look() -> Result<(), PlatformError> {
             let live = world.live.as_ref().expect("live");
             log += &format!(
                 "look {turn}: {} apps shown, {} online, {} with a valid signature, {} unsigned, {} not checked, \
-                 {} still being read, {} with an icon path, {} without a program; Mullvad {:?}, {} skip it, {} use it fully, \
+                 {} still being read, {} with an icon path, {} without a program; VPN {:?}, {} skip it, {} use it fully, \
                  {} partly, speed known {}, {} on the verified list\n",
                 shown.len(), live.online,
                 count(&|a| matches!(a.signature, Signature::Valid(_))), count(&|a| a.signature == Signature::None),
@@ -405,9 +405,9 @@ const SCREENS: [Screen; 30] = [
         fake(all);
         w.invoke_refresh();
     }),
-    ("mullvad-off", |w| {
+    ("vpn-off", |w| {
         let mut one = Conflicts::default();
-        one.update(&[alefwall_core::conflicts::Conflict::MullvadOff]);
+        one.update(&[alefwall_core::conflicts::Conflict::VpnOff]);
         fake(one);
         w.invoke_refresh();
     }),

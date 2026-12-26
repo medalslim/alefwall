@@ -4,3 +4,4 @@ pub mod apps;
 pub mod flows;
 pub mod kept;
 pub mod net;
+pub mod vpn;

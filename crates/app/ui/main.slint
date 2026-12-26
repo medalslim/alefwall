@@ -12,8 +12,10 @@ export struct AppRow {
     doing: string,
     to: string,
     land: string,
+    // One amount, or if both are known, what came and what went.
     amount: string,
-    incoming: bool,
+    down: string,
+    up: string,
     blocked: bool,
     // How its traffic goes now, in words and as a colour.
     route: string,
@@ -43,7 +45,39 @@ export struct Place { what: string, where: string, share: float, port: string, a
 export struct Problem { title: string, sentence: string, main: string, later: string }
 
 // Which columns fit. Shared by the rows and the small labels above them.
-struct Columns { name: length, place: length, switch: length }
+struct Columns { name: length, place: length, route: length, switch: length }
+
+// One lane of a tube. Downloads always run to the left, to your PC, and uploads to the right.
+component Lane inherits Rectangle {
+    in property <int> app;
+    in property <int> turn;
+    in property <bool> up;
+    in property <color> ink;
+    property <float> level: Glass.level(root.app, root.up, root.turn);
+    clip: true;
+    if root.level > 0 && !Glass.resting: Image {
+        property <int> period: Glass.period(1px / 1phx);
+        x: (root.up ? Glass.moved - self.period : -Glass.moved) * 1phx;
+        width: root.width + self.period * 1phx;
+        height: root.height;
+        source: Glass.lights(root.app, root.up, root.turn, root.width / 1px, 1px / 1phx);
+    }
+    if root.level > 0 && Glass.resting: Rectangle {
+        x: root.up ? 0px : root.width - self.width;
+        width: max(root.height, root.width * root.level);
+        border-radius: root.height / 2;
+        background: root.ink;
+    }
+}
+
+// One of the two amounts, with its arrow in a column of its own.
+component Amount inherits HorizontalLayout {
+    in property <string> arrow;
+    in property <string> text;
+    height: 16px;
+    Text { text: root.arrow; color: Theme.dim; font-size: 12px; width: 14px; vertical-alignment: center; }
+    Text { text: root.text; color: root.text == "–" ? Theme.dim : Theme.text; font-size: 13px; font-weight: 600; horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; }
+}
 
 // Everything in a row but the moving light, which lies on top of all rows.
 component Row inherits Press {
@@ -57,28 +91,30 @@ component Row inherits Press {
     in property <length> lane-x;
     in property <length> lane-width;
     callback flip();
+    property <string> amounts: app.down == "" ? root.measure + " " + app.amount : (root.range == 0 ? "Downloading " : "Downloaded ") + (app.down == "–" ? "nothing" : app.down) + (root.range == 0 ? ", uploading " : ", uploaded ") + (app.up == "–" ? "nothing" : app.up);
     height: 46px;
     radius: 12px;
     rest: root.chosen ? Theme.selected : transparent;
     over: root.chosen ? Theme.selected : Theme.hover;
     accessible-role: list-item;
-    label: app.name + ". " + app.doing + ". " + (root.columns.switch == 0px ? (root.measure + " " + app.amount + (root.range == 0 && app.to != "" ? ", to " + app.to : "")) : app.blocked ? "Blocked" : (app.incoming ? "Mostly downloading, " : "Mostly sending, ") + app.amount + ", to " + app.to + " " + app.land) + (app.unusual != "" ? ". Sending more than usual" : "") + (app.tool-title != "" ? ". " + app.tool-title : "") + (app.route != "" ? ". " + app.route : "");
+    label: app.name + ". " + app.doing + ". " + (root.columns.switch == 0px ? (root.amounts + (root.range == 0 && app.to != "" ? ", to " + app.to : "")) : app.blocked ? "Blocked" : root.amounts + ", to " + app.to + " " + app.land) + (app.unusual != "" ? ". Sending more than usual" : "") + (app.tool-title != "" ? ". " + app.tool-title : "") + (app.route != "" ? ". " + app.route : "");
 
     Image {
         x: root.lane-x;
         y: (parent.height - self.height) / 2;
         width: root.lane-width;
-        height: root.range == 0 ? 24px : 36px;
+        height: root.range == 0 ? 32px : 36px;
         source: Glass.still(root.app.id, root.still-turn[0], self.width / 1px, self.height / 1px, 1px / 1phx);
     }
-    // A picture of its own, so that a moving light redraws nothing else.
-    if root.range == 0: Image {
-        property <int> lines: Glass.light-rows(root.app.id, root.light-turn[0], 1px / 1phx);
+    // Beside the two amounts on the right: the upper lane and the upper amount are downloads.
+    if root.range == 0: Lane { x: root.lane-x + 12px; y: 12px; width: root.lane-width - 24px; height: 6px; app: root.app.id; turn: root.light-turn[0]; ink: root.app.route-ink; }
+    if root.range == 0: Lane { x: root.lane-x + 12px; y: 28px; width: root.lane-width - 24px; height: 6px; app: root.app.id; turn: root.light-turn[0]; ink: root.app.route-ink; up: true; }
+    if root.range == 0 && Glass.busy(root.app.id, root.light-turn[0]): Image {
         x: root.lane-x;
-        y: 11px + floor((round(24px / 1phx) - self.lines) / 2) * 1phx;
+        y: 7px;
         width: root.lane-width;
-        height: self.lines * 1phx;
-        source: Glass.light(root.app.id, root.light-turn[0], self.width / 1px, 1px / 1phx);
+        height: 32px;
+        source: Glass.attempt(root.app.id, root.light-turn[0], self.width / 1px, 1px / 1phx);
     }
     HorizontalLayout {
         padding-left: root.pad;
@@ -93,7 +129,8 @@ component Row inherits Press {
             alignment: center;
             Label { text: root.app.name; font-size: 14px; font-weight: 600; }
             // A warning takes the place of what it is doing, which the details still say.
-            if root.app.warning == "": Soft { text: root.app.doing; font-size: 12px; }
+            // Without room for a column of its own, the way it goes stands here too.
+            if root.app.warning == "": Soft { property <bool> way: root.columns.route == 0px && root.app.route != ""; text: self.way ? root.app.route : root.app.doing; font-size: 12px; color: self.way ? root.app.route-ink : Theme.soft; }
             if root.app.warning != "": HorizontalLayout {
                 spacing: 5px;
                 VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: @image-url("look.svg"); } }
@@ -107,16 +144,22 @@ component Row inherits Press {
             Label { text: root.app.to; }
             if root.app.land != "": Soft { text: root.app.land; font-size: 12px; }
         }
-        VerticalLayout {
-            width: 76px;
+        if root.columns.route > 0px: VerticalLayout {
+            width: root.columns.route;
             alignment: center;
-            Label {
+            Soft { text: root.app.route; font-size: 13px; color: root.app.route-ink; }
+        }
+        VerticalLayout {
+            width: 84px;
+            alignment: center;
+            if root.app.blocked || root.app.down == "": Label {
                 horizontal-alignment: right;
                 text: root.app.blocked ? "Blocked" : root.app.amount;
                 font-weight: 600;
                 color: root.app.blocked ? Theme.blocked : Theme.text;
             }
-            if root.app.route != "": Soft { text: root.app.route; font-size: 12px; color: root.app.route-ink; horizontal-alignment: right; }
+            if !root.app.blocked && root.app.down != "": Amount { arrow: "↓"; text: root.app.down; }
+            if !root.app.blocked && root.app.down != "": Amount { arrow: "↑"; text: root.app.up; }
         }
         if root.columns.switch > 0px: VerticalLayout {
             alignment: center;
@@ -178,16 +221,16 @@ component ProblemWords inherits VerticalLayout {
 
 component ProblemChoices inherits HorizontalLayout {
     in property <Problem> problem;
-    callback answered();
+    callback answered(main: bool);
     spacing: 8px;
     alignment: start;
-    if root.problem.main != "": Button { text: root.problem.main; solid: true; activated => { root.answered(); } }
-    Button { text: root.problem.later; activated => { root.answered(); } }
+    if root.problem.main != "": Button { text: root.problem.main; solid: true; activated => { root.answered(true); } }
+    Button { text: root.problem.later; activated => { root.answered(false); } }
 }
 
 component ProblemCard inherits Rectangle {
     in property <Problem> problem;
-    callback answered();
+    callback answered(main: bool);
     // Words above the buttons, when they do not fit side by side.
     in property <bool> stacked;
     vertical-stretch: 0;
@@ -202,7 +245,7 @@ component ProblemCard inherits Rectangle {
             spacing: 16px;
             VerticalLayout { alignment: center; ShieldMark { state: Shield.look; } }
             ProblemWords { problem: root.problem; horizontal-stretch: 1; }
-            ProblemChoices { problem: root.problem; answered => { root.answered(); } }
+            ProblemChoices { problem: root.problem; answered(main) => { root.answered(main); } }
         }
         if root.stacked: VerticalLayout {
             alignment: start;
@@ -213,7 +256,7 @@ component ProblemCard inherits Rectangle {
                 VerticalLayout { alignment: center; ShieldMark { state: Shield.look; } }
                 ProblemWords { problem: root.problem; horizontal-stretch: 1; }
             }
-            ProblemChoices { problem: root.problem; answered => { root.answered(); } }
+            ProblemChoices { problem: root.problem; answered(main) => { root.answered(main); } }
         }
     }
 }
@@ -321,9 +364,15 @@ component Details inherits Rectangle {
                 Soft { text: root.app.blocked ? "Now blocked" : "Now"; font-size: 12px; color: root.app.blocked ? Theme.blocked : Theme.soft; }
             }
             Rectangle { height: 20px; }
+            if root.app.down != "" && !root.app.blocked: VerticalLayout {
+                padding-bottom: 8px;
+                spacing: 8px;
+                Fact { name: "↓ Download"; value: root.app.down == "–" ? "Nothing" : root.app.down; }
+                Fact { name: "↑ Upload"; value: root.app.up == "–" ? "Nothing" : root.app.up; }
+            }
             Fact { name: "Signature"; value: root.app.signature; }
             Rectangle { height: 8px; }
-            Fact { name: "Mullvad VPN"; value: root.app.vpn; ink: root.app.route != "" ? root.app.route-ink : Theme.soft; }
+            Fact { name: "VPN"; value: root.app.vpn; ink: root.app.route != "" ? root.app.route-ink : Theme.soft; }
             Rectangle { height: 4px; }
             Press {
                 height: 36px;
@@ -563,7 +612,7 @@ export component MainWindow inherits Window {
     }
     clipboard := TextInput { visible: false; width: 0px; height: 0px; single-line: false; }
     callback hide-current();
-    callback problem-answered();
+    callback problem-answered(main: bool);
     // Called on the interface thread when the background thread has read an icon.
     callback icon-loaded(name: string, size: int, icon: image);
     property <int> focus-row: -1;
@@ -595,12 +644,13 @@ export component MainWindow inherits Window {
     property <length> pad: root.inset + root.cell;
     // Where the tubes are, on whole screen pixels so that they stay sharp.
     property <length> lane-x: round((root.cell + 34px + 14px + root.columns.name + 14px) / 1phx) * 1phx;
-    property <length> lane-width: floor((root.main - 2 * root.inset - root.cell - (root.live ? 0px : 48px + 14px) - 76px - 14px - (root.columns.place > 0px ? root.columns.place + 14px : 0px) - root.lane-x) / 1phx) * 1phx;
+    property <length> lane-width: floor((root.main - 2 * root.inset - root.cell - (root.live ? 0px : 48px + 14px) - 84px - 14px - (root.columns.place > 0px ? root.columns.place + 14px : 0px) - (root.columns.route > 0px ? root.columns.route + 14px : 0px) - root.lane-x) / 1phx) * 1phx;
     // The tip goes first when there is little height.
     property <bool> tip-fits: root.height > (root.message != "" ? 640px : 548px) + (root.tiny ? 36px : 0px);
     property <Columns> columns: {
         name: root.tight ? 132px : 164px,
         place: root.small || root.details || (root.live && root.range > 0) ? 0px : 112px,
+        route: root.range == 0 && !root.small && !root.details ? 92px : 0px,
         switch: root.live ? 0px : 48px,
     };
     // The moving lines are on screen, so there is a reason to redraw them.
@@ -815,7 +865,7 @@ export component MainWindow inherits Window {
                     ProblemCard {
                         problem: root.problem;
                         stacked: root.tight && !root.tiny;
-                        answered => { root.problem-answered(); }
+                        answered(main) => { root.problem-answered(main); }
                     }
                 }
                 Rectangle { height: 16px; }
@@ -919,10 +969,11 @@ export component MainWindow inherits Window {
                             Soft { text: ["Internet", "Now", "Today", "Today", "This week"][root.range]; font-size: 12px; color: Theme.dim; overflow: clip; }
                         }
                         if root.columns.place > 0px: Rectangle { width: root.columns.place; }
-                        if !root.live: Rectangle { width: 76px; }
+                        if root.columns.route > 0px: Rectangle { width: root.columns.route; }
+                        if !root.live: Rectangle { width: 84px; }
                         if !root.live: Rectangle { width: 48px; }
                         if root.live: Rectangle {
-                            width: 76px;
+                            width: 84px;
                             Soft { x: parent.width - self.width; width: self.preferred-width; text: root.measure; font-size: 12px; color: Theme.dim; overflow: clip; }
                         }
                     }

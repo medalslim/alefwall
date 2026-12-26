@@ -16,7 +16,8 @@ use alefwall_core::{
 use alefwall_service::home;
 use alefwall_service::wire::{LINK_ROOM, LONGEST_ANSWER, Links, MOST, MOST_BROUGHT, MOST_LINKS, News, Program, Question, Row, Status, room, sendable};
 use alefwall_watch::{
-    apps::{LOST, SERVICES, WINDOWS_ITSELF, is_mullvad, key},
+    vpn::Carriers,
+    apps::{LOST, SERVICES, WINDOWS_ITSELF, key},
     flows::{Ends, Flows, Heard, Listed},
     kept::{Kept, local_minute},
     net::{Link, is_nearby},
@@ -52,7 +53,8 @@ pub struct Seen {
     pub paths: HashMap<u32, PathBuf>,
     /// In whose session each program runs. 0 is Windows' own.
     pub sessions: HashMap<u32, u32>,
-    pub tunnel: bool,
+    /// The programs that carry a VPN.
+    pub carriers: Carriers,
 }
 
 struct Person {
@@ -91,6 +93,7 @@ pub struct Books {
     time: u64,
     counting: bool,
     missed_at: Option<u64>,
+    carriers: Carriers,
     /// Every connection, for the list in the window. Never written down.
     flows: Flows,
 }
@@ -167,7 +170,7 @@ struct Did {
 
 impl Books {
     pub fn new(root: PathBuf, fence: Fence) -> Self {
-        Self { root, fence, people: BTreeMap::new(), signed_in: HashMap::new(), clients: HashMap::new(), next: 0, time: 0, counting: false, missed_at: None, flows: Flows::default() }
+        Self { root, fence, people: BTreeMap::new(), signed_in: HashMap::new(), clients: HashMap::new(), next: 0, time: 0, counting: false, missed_at: None, carriers: Carriers::default(), flows: Flows::default() }
     }
 
     /// Programs that have a connection and still no name.
@@ -242,6 +245,7 @@ impl Books {
     /// Puts what was seen into everybody's history.
     pub fn write(&mut self, seen: &Seen) {
         (self.time, self.counting) = (seen.time, seen.counting);
+        self.carriers.clone_from(&seen.carriers);
         self.flows.write(seen.time, &seen.flows, seen.listed.as_ref());
         self.flows.name(&seen.paths, &seen.sessions);
         if seen.missed {
@@ -313,7 +317,10 @@ impl Books {
         let person = self.people.get_mut(&client.sid)?;
         Some(match question {
             Question::Status => Answer::Status(Status { events: self.counting, missed, saves: person.saves, brought: person.brought, seconds: time }),
-            Question::News => Answer::News(client.news(self.counting)),
+            Question::News => {
+                let news = client.news(self.counting);
+                Answer::News(News { carriers: self.carriers.pids.iter().copied().collect(), twice: self.carriers.unsure, ..news })
+            }
             Question::Save => {
                 person.save(time);
                 // From here on it reads what comes, not what is in the file already.
@@ -378,7 +385,7 @@ fn links(flows: &Flows, since: (u64, u32), now: u64, counting: bool, missed: boo
 impl Client {
     fn news(&mut self, counting: bool) -> News {
         let mut left = LONGEST_ANSWER - 64;
-        let mut news = News { seconds: std::mem::take(&mut self.seconds), counting, missed: std::mem::take(&mut self.missed), programs: Vec::new() };
+        let mut news = News { seconds: std::mem::take(&mut self.seconds), counting, missed: std::mem::take(&mut self.missed), ..News::default() };
         if self.told.len() > MOST_WAITING {
             self.told.clear();
         }
@@ -429,8 +436,7 @@ impl Person {
         }
         for (&pid, amount) in &seen.amounts {
             // What a VPN carries was counted already, for the apps it carries it for.
-            let carrier = pid == 4 && seen.tunnel || seen.paths.get(&pid).is_some_and(|path| is_mullvad(&path.to_string_lossy()));
-            if !carrier {
+            if !seen.carriers.pids.contains(&pid) {
                 add(pid, &mut |did| {
                     did.amount.down = did.amount.down.saturating_add(amount.down);
                     did.amount.up = did.amount.up.saturating_add(amount.up);
@@ -758,13 +764,13 @@ mod tests {
         look.amounts = HashMap::from([(4, Amount { down: 9, up: 9 }), (50, Amount { down: 9, up: 9 })]);
         look.opened.clear();
         look.sessions = HashMap::from([(4, 0), (50, 0)]);
-        look.paths = HashMap::from([(50, "C:\\Program Files\\Mullvad VPN\\resources\\mullvad-daemon.exe".into())]);
-        look.tunnel = true;
+        look.paths = HashMap::from([(50, "C:\\Program Files\\Some VPN\\some-vpn.exe".into())]);
+        look.carriers.pids = [4, 50].into();
         books.write(&look);
         assert!(keys(&books, ANN).is_empty());
-        look.tunnel = false;
+        look.carriers.pids.clear();
         books.write(&look);
-        assert_eq!(keys(&books, ANN), [WINDOWS_ITSELF]);
+        assert!(keys(&books, ANN).contains(&WINDOWS_ITSELF.into()) && keys(&books, ANN).len() == 2);
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -99,8 +99,7 @@ mod tests {
             slowest = slowest.max(start.elapsed());
             assert_eq!(world.apps.len(), 500);
             assert_eq!(world.shown("", Filter::All, false, &State::default(), 0).len(), 500);
-            let stirring = world.apps.iter().filter(|app| app.stirs).count();
-            assert!(turn == 0 || stirring >= OPENING as usize, "{stirring}");
+            assert!(turn == 0 || world.apps.iter().any(|app| app.power[0] > 0.0));
         }
         assert!(slowest < Duration::from_millis(500), "{slowest:?}");
         // A hidden app stays hidden when others come first.

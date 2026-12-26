@@ -297,12 +297,12 @@ fn route(ends: &Ends, path: &str, look: &Look) -> Route {
     let near = is_nearby(ends.remote);
     let inside = |address: &IpAddr| look.tunnel.contains(address);
     match look.status.vpn {
-        Vpn::On if inside(&ends.local) => Route::Through,
+        Vpn::On | Vpn::Part if inside(&ends.local) => Route::Through,
         _ if near => Route::Near,
         Vpn::Missing | Vpn::Off => Route::Open,
-        // Mullvad's own packets are sent by Windows itself or by Mullvad's program.
-        Vpn::On if is_mullvad(path) || ends.pid == 4 && ends.udp => Route::Itself,
-        Vpn::On if !look.tunnel.is_empty() => Route::Around,
+        // The VPN's own packets are sent by Windows itself or by the VPN's program.
+        Vpn::On | Vpn::Part if is_mullvad(path) || look.carriers.pids.contains(&ends.pid) && (ends.pid != 4 || ends.udp) => Route::Itself,
+        Vpn::On | Vpn::Part if !look.tunnel.is_empty() => Route::Around,
         _ => Route::Unknown,
     }
 }

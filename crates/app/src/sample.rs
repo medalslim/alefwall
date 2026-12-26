@@ -45,7 +45,7 @@ struct App {
     incoming: bool,
     /// The certificate name the made-up signature carries, if it has one.
     signed_by: Option<&'static str>,
-    /// Set to skip the VPN in Mullvad.
+    /// Set to skip the VPN.
     skips_vpn: bool,
 }
 
@@ -167,9 +167,11 @@ fn world(kb: &[f64]) -> World {
             today: (app.use_kb[1] * 1000.0) as u64,
             amount: [amount(kb, 0), amount(app.use_kb[1], 1), amount(app.use_kb[2], 2), amount(app.use_kb[2] * 4.1, 3), amount(app.use_kb[2] * 37.0, 4)],
             shown_in: [true; 5],
-            power: power(kb),
-            stirs: true,
-            incoming: app.incoming,
+            both: [(kb, 0), (app.use_kb[1], 1), (app.use_kb[2], 2), (app.use_kb[2] * 4.1, 3), (app.use_kb[2] * 37.0, 4)].map(|(all, range)| {
+                let down = all * if app.incoming { 0.95 } else { 0.5 };
+                Some([down, all - down].map(|kb| some(kb, range)))
+            }),
+            power: [down, up].map(|bytes| power(bytes / 1000.0)),
             levels: [levels(app, 1), levels(app, 2), levels(app, 3), levels(app, 4)],
             hour: hour(app),
             file: app.file.into(),
@@ -285,7 +287,7 @@ pub fn vpn_text(world: &World, state: &State, app: usize) -> &'static str {
     match () {
         _ if vpn_blocked && app.key == MULLVAD => "Blocked",
         _ if state.blocks(app) => "App is blocked",
-        _ if vpn_blocked => "Mullvad is blocked",
+        _ if vpn_blocked => "VPN is blocked",
         _ if app.key == MULLVAD => "On",
         _ if app.skips_vpn => "Not used",
         _ => "Used",
@@ -295,9 +297,9 @@ pub fn vpn_text(world: &World, state: &State, app: usize) -> &'static str {
 /// Problems for the sample window, in the order they were noticed.
 pub const CONFLICTS: [Conflict; 4] = [
     Conflict::SecondFirewall,
-    Conflict::MullvadOff,
+    Conflict::VpnOff,
     Conflict::RulesChanged,
-    Conflict::MullvadBlocking,
+    Conflict::VpnBlocking,
 ];
 
 /// Made-up history from 0 to 1, oldest first: 24 hours, 7 days, 30 days or 53 weeks.
@@ -312,8 +314,19 @@ fn levels(app: &App, range: usize) -> Vec<f32> {
     (0..[24, 24, 7, 30, 53][range]).map(level).collect()
 }
 
+/// Below this many KB a second, or in all, there is as good as nothing.
+const LEAST: f64 = 0.5;
+
+/// An amount, or a dash for as good as nothing.
+pub fn some(kb: f64, range: usize) -> String {
+    if kb < LEAST { "–".into() } else { amount(kb, range) }
+}
+
 /// How much is going on right now, from 0 to 1. The power keeps small apps visible.
 pub fn power(kb: f64) -> f32 {
+    if kb < LEAST {
+        return 0.0;
+    }
     (kb / BUSIEST[0]).min(1.0).powf(0.2) as f32
 }
 
@@ -422,6 +435,7 @@ mod tests {
     fn levels_stay_in_range() {
         for app in apps() {
             assert!((0.0..=1.0).contains(&power(app.use_kb[0])));
+            assert_eq!((power(0.4), some(0.4, 0), some(0.6, 0)), (0.0, "–".into(), "1 KB/s".into()));
             for range in 1..3 {
                 let levels = levels(app, range);
                 assert_eq!(levels.len(), [0, 24, 7][range]);
@@ -438,6 +452,6 @@ mod tests {
         assert_eq!((text(&state, at(HELPER)), world.skipping_vpn(&state)), ("App is blocked", 1));
         state.blocked.extend([MULLVAD, "League of Legends"].map(String::from));
         assert_eq!(text(&state, at(MULLVAD)), "Blocked");
-        assert_eq!((text(&state, 0), world.skipping_vpn(&state)), ("Mullvad is blocked", 0));
+        assert_eq!((text(&state, 0), world.skipping_vpn(&state)), ("VPN is blocked", 0));
     }
 }

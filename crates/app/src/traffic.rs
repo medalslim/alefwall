@@ -1,7 +1,8 @@
 //! What each app's traffic looks like right now, and which pictures have to be drawn
-//! again. Only the light inside the tubes moves; it stops when nobody can see it.
+//! again. Each has a lane for downloads and one for uploads, and only the light in them
+//! moves; it stops when nobody can see it.
 
-use std::{ops::Range, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 
 use slint::{Image, Model, ModelRc, VecModel};
 
@@ -11,13 +12,10 @@ use crate::{
     glass::{self, SPLIT, TRY, Tone, Tube},
 };
 
-/// Above this much traffic, a light moves in every frame; below it, in every second or
-/// third. Quiet lights are slow, so nobody sees the difference.
-const BUSY: f32 = 0.4;
 /// The height of a row.
 const ROW: f32 = 46.0;
-/// Seconds in which a tube gets most of the way to a new amount.
-const EASE: f64 = 0.4;
+/// A lane reaches a new amount in three times this many seconds, so in about 0.8.
+const EASE: f64 = 0.8 / 3.0;
 
 /// A number that asks for a new picture when it changes. Each app has its own, so that
 /// one app never makes another be drawn again.
@@ -34,15 +32,9 @@ impl Turn {
 
 /// One app's tube.
 struct Flow {
-    /// How much the tube shows, on its way to the newest amount, and what the still part
-    /// was last drawn with.
-    power: f32,
-    target: f32,
-    drawn: f32,
-    /// From 0, lying still, to 1, moving.
-    pace: f32,
-    /// How many lights have gone by. Counted on, so a new speed never makes one jump.
-    lights: f64,
+    /// How much is downloaded and uploaded, on its way to the newest amounts.
+    power: [f32; 2],
+    target: [f32; 2],
     /// Seconds since it was last blocked or allowed. None when that is long over.
     since: Option<f64>,
     /// The last picture showed something that has to be cleared up.
@@ -52,14 +44,16 @@ struct Flow {
     light: Turn,
 }
 
+/// A picture of lights: its colour, which lane, how much, and for what size.
+type Which = (u8, bool, usize, u32, u32);
+/// More than one window full of them.
+const MOST: usize = 60;
+
 impl Flow {
     fn new(app: &App) -> Self {
         Self {
             power: app.power,
             target: app.power,
-            drawn: app.power,
-            pace: f32::from(app.stirs),
-            lights: 1000.0,
             since: None,
             unsettled: false,
             tone: Tone::default(),
@@ -73,7 +67,6 @@ pub struct Traffic {
     world: Arc<World>,
     /// Seconds, for the tries of blocked apps.
     time: f64,
-    frames: usize,
     range: usize,
     /// The apps in the list, from the top.
     shown: Vec<usize>,
@@ -86,6 +79,8 @@ pub struct Traffic {
     fresh: bool,
     /// Nothing moves.
     calm: bool,
+    /// Rows with the same colour and amount share a picture.
+    lights: RefCell<HashMap<Which, Image>>,
 }
 
 impl Traffic {
@@ -94,7 +89,6 @@ impl Traffic {
             flows: world.apps.iter().map(Flow::new).collect(),
             world,
             time: 0.0,
-            frames: 0,
             range: 0,
             shown: Vec::new(),
             tops: Vec::new(),
@@ -102,6 +96,7 @@ impl Traffic {
             feed,
             fresh: false,
             calm: false,
+            lights: RefCell::default(),
         }
     }
 
@@ -165,17 +160,10 @@ impl Traffic {
     }
 
     fn tube(&self, app: usize) -> Tube {
-        let flow = &self.flows[app];
         Tube {
-            app,
-            power: flow.power,
-            incoming: self.world.apps[app].incoming,
             blocked: self.blocked(app),
-            tone: flow.tone,
             time: (self.time % f64::from(TRY.0)) as f32,
-            since: flow.since.map_or(f32::MAX, |s| s as f32),
-            gone: flow.lights.floor() as i64,
-            part: flow.lights.fract() as f32,
+            since: self.flows[app].since.map_or(f32::MAX, |s| s as f32),
             calm: self.calm,
         }
     }
@@ -189,18 +177,35 @@ impl Traffic {
         glass::line(&of.levels[self.range - 1], self.blocked(app), w, h, s)
     }
 
-    /// Nothing is known to go through it, or it is not known at all, so there is no light
-    /// in it. The window may ask about an app before the first look at the PC is done.
-    fn empty(&self, app: usize) -> bool {
-        self.flows.get(app).is_none_or(|flow| self.world.live.is_some() && flow.power == 0.0)
+    /// How much is in a lane, in steps. The window may ask about an app before the first
+    /// look at the PC is done.
+    pub fn level(&self, app: usize, up: bool) -> usize {
+        match self.flows.get(app) {
+            Some(flow) if self.range == 0 && !self.blocked(app) => glass::level(flow.power[usize::from(up)]),
+            _ => 0,
+        }
     }
 
-    pub fn light(&self, app: usize, w: f32, s: f32) -> Image {
-        if self.empty(app) { Image::default() } else { self.tube(app).light(w, s) }
+    pub fn lights(&self, app: usize, up: bool, w: f32, s: f32) -> Image {
+        let level = self.level(app, up);
+        if level == 0 {
+            return Image::default();
+        }
+        let tone = self.flows[app].tone;
+        let mut all = self.lights.borrow_mut();
+        if all.len() >= MOST {
+            all.clear();
+        }
+        all.entry((tone as u8, up, level, w.to_bits(), s.to_bits())).or_insert_with(|| glass::lights(tone, up, level, w, s)).clone()
     }
 
-    pub fn light_rows(&self, app: usize, s: f32) -> i32 {
-        if self.empty(app) { 0 } else { self.tube(app).light_rows(s) as i32 }
+    /// Whether something else than its lanes moves in a tube: it splits, or a blocked app tries.
+    pub fn busy(&self, app: usize) -> bool {
+        app < self.flows.len() && self.range == 0 && (self.flows[app].unsettled || self.tube(app).changing() || self.tube(app).trying())
+    }
+
+    pub fn attempt(&self, app: usize, w: f32, s: f32) -> Image {
+        if self.busy(app) { self.tube(app).attempt(w, s) } else { Image::default() }
     }
 
     pub fn hour(&self, app: usize, w: f32, h: f32, s: f32) -> Image {
@@ -234,8 +239,7 @@ impl Traffic {
         let seen = &self.shown[rows];
         for (app, flow) in self.flows.iter_mut().enumerate() {
             if flow.power != flow.target && (calm || !seen.contains(&app)) {
-                (flow.power, flow.drawn) = (flow.target, flow.target);
-                flow.still.again();
+                flow.power = flow.target;
                 flow.light.again();
             }
         }
@@ -255,69 +259,42 @@ impl Traffic {
         }
     }
 
-    /// Moves time on and asks for new pictures of the rows in `view` that look different
-    /// now. Quiet apps move in one of `turns` frames.
+    /// Moves time on and asks for new pictures of the rows in `view` whose amounts look
+    /// different now. The lights themselves are moved by the window, all together.
     /// Returns whether anything is moving.
-    pub fn pass(&mut self, seconds: f64, turns: usize, view: Range<usize>) -> bool {
+    pub fn pass(&mut self, seconds: f64, view: Range<usize>) -> bool {
         self.listen();
         self.time += seconds;
-        self.frames += 1;
-        let mut moving = false;
         if self.range != 0 {
-            return moving;
+            return false;
         }
-        let rows = view.start.min(self.shown.len())..view.end.min(self.shown.len());
-        // Quiet apps take turns, neighbours together: few and small areas to redraw.
-        let quiet = |app: &usize| !self.blocked(*app) && self.flows[*app].power <= BUSY;
-        let quiet_apps = self.shown[rows.clone()].iter().filter(|app| quiet(app)).count();
-        let mut place = 0;
-        for row in rows {
+        let mut moving = false;
+        let ease = 1.0 - (-seconds / EASE).exp() as f32;
+        for row in view.start.min(self.shown.len())..view.end.min(self.shown.len()) {
             let app = self.shown[row];
-            let blocked = self.blocked(app);
-            let mut my_turn = true;
-            if !blocked && self.flows[app].power <= BUSY {
-                my_turn = place * turns / quiet_apps == self.frames % turns;
-                place += 1;
-            }
-            let stirs = f32::from(self.world.apps[app].stirs);
+            let before = [false, true].map(|up| self.level(app, up));
             let flow = &mut self.flows[app];
-            if flow.pace != stirs {
-                flow.pace += (stirs - flow.pace) * (1.0 - (-seconds / EASE).exp()) as f32;
-                if (stirs - flow.pace).abs() < 0.01 {
-                    flow.pace = stirs;
+            for (power, target) in flow.power.iter_mut().zip(flow.target) {
+                *power += (target - *power) * ease;
+                if (target - *power).abs() < 0.003 {
+                    *power = target;
                 }
             }
-            if flow.power != flow.target {
-                let ease = 1.0 - (-seconds / EASE).exp();
-                flow.power += (flow.target - flow.power) * ease as f32;
-                if (flow.target - flow.power).abs() < 0.003 {
-                    flow.power = flow.target;
-                }
-                flow.light.again();
-                // The still part is a faint glow: small steps cannot be seen.
-                if (flow.power - flow.drawn).abs() > 0.03 || flow.power == flow.target {
-                    flow.drawn = flow.power;
-                    flow.still.again();
-                }
-            }
-            let before = flow.since;
-            flow.since = before.map(|s| s + seconds).filter(|&s| s < f64::from(SPLIT));
+            let since = flow.since;
+            flow.since = since.map(|s| s + seconds).filter(|&s| s < f64::from(SPLIT));
             let tube = self.tube(app);
-            let speed = f64::from(tube.speed());
             let busy = tube.changing() || tube.trying();
+            let now = [false, true].map(|up| self.level(app, up));
             let flow = &mut self.flows[app];
-            let pace = if busy { 1.0 } else { flow.pace };
-            flow.lights += speed * seconds * f64::from(pace);
             // Once more after it has split or joined, for the last picture.
-            if before.is_some() {
+            if since.is_some() {
                 flow.still.again();
             }
-            if busy || flow.unsettled || before.is_some() || (!blocked && flow.power > 0.0 && pace > 0.0 && my_turn) {
+            if busy || flow.unsettled || since.is_some() || before != now {
                 flow.light.again();
             }
             flow.unsettled = busy;
-            let flows = !blocked && flow.power > 0.0 && (pace > 0.0 || stirs > 0.0);
-            moving |= busy || before.is_some() || flows || flow.power != flow.target;
+            moving |= busy || since.is_some() || now != [0; 2] || flow.power != flow.target;
         }
         moving
     }
@@ -350,18 +327,47 @@ mod tests {
         let all: Vec<_> = (0..t.world.apps.len()).collect();
         t.show(&all, &sample::state(), 0, true);
         // Between two tries of the blocked app nothing in its tube moves.
-        t.pass(3.5, 3, ALL);
-        t.pass(0.05, 3, ALL);
+        t.pass(3.5, ALL);
+        t.pass(0.05, ALL);
         t
     }
 
     #[test]
-    fn only_what_moves_is_drawn_again() {
+    fn the_same_amount_needs_no_new_picture() {
         let mut t = all_apps();
         let (still, light) = (stills(&t), lights(&t));
-        (0..12).for_each(|_| _ = t.pass(0.05, 3, ALL));
-        assert_eq!(stills(&t), still, "empty tubes stay as they are");
-        assert_eq!(more(lights(&t), &light), [12, 12, 4, 4, 0, 4, 4, 4]);
+        assert!((0..20).all(|_| t.pass(0.05, ALL)), "the window still moves the lights");
+        assert_eq!((stills(&t), lights(&t)), (still, light));
+        assert_eq!(t.lights(0, false, 300.0, 1.0), t.lights(0, false, 300.0, 1.0));
+    }
+
+    #[test]
+    fn download_and_upload_never_change_places() {
+        let mut t = all_apps();
+        t.state.blocked.clear();
+        // Nearly equal, and jumping every second.
+        for turn in 0..40 {
+            t.flows[1].target = if turn % 2 == 0 { [0.50, 0.51] } else { [0.51, 0.50] };
+            (0..60).for_each(|_| _ = t.pass(1.0 / 60.0, ALL));
+            assert!((12..=13).contains(&t.level(1, false)) && (12..=13).contains(&t.level(1, true)));
+        }
+        t.flows[1].target = [0.8, 0.0];
+        (0..120).for_each(|_| _ = t.pass(1.0 / 60.0, ALL));
+        assert_eq!((t.level(1, false), t.level(1, true)), (19, 0), "a lane without traffic is empty");
+    }
+
+    #[test]
+    fn a_new_amount_comes_softly() {
+        let mut t = all_apps();
+        for target in [1.0, 0.1, 0.9, 0.0, 0.6] {
+            t.flows[1].target = [target; 2];
+            for _ in 0..60 {
+                let before = t.flows[1].power[0];
+                t.pass(1.0 / 60.0, ALL);
+                assert!((t.flows[1].power[0] - before).abs() < 0.065);
+            }
+            assert!((t.flows[1].power[0] - target).abs() < 0.05, "there after a second");
+        }
     }
 
     #[test]
@@ -372,7 +378,7 @@ mod tests {
         t.dye([Tone::Through; 8].into_iter());
         assert_eq!((stills(&t), lights(&t)), (still.clone(), light.clone()));
         t.dye([Tone::Through, Tone::Around].into_iter());
-        assert_eq!(more(stills(&t), &still)[..3], [0, 1, 0]);
+        assert_eq!(stills(&t), still, "the glass has no colour");
         assert_eq!(more(lights(&t), &light)[..3], [0, 1, 0]);
     }
 
@@ -387,17 +393,9 @@ mod tests {
         assert_eq!(t.in_view(81.0, 83.0), 0..2);
         assert_eq!(t.in_view(82.0, 83.0), 1..3);
         assert_eq!(t.in_view(900.0, 100.0), 4..4);
-    }
-
-    #[test]
-    fn only_rows_in_view_are_drawn_again() {
-        let mut t = all_apps();
-        let light = lights(&t);
-        (0..12).for_each(|_| _ = t.pass(0.05, 3, 1..4));
-        assert_eq!(more(lights(&t), &light), [0, 12, 4, 4, 0, 0, 0, 0]);
         // A view past the end, as just after a search, is harmless.
         t.show(&[0], &sample::state(), 0, true);
-        t.pass(0.05, 3, 5..9);
+        t.pass(0.05, 5..9);
     }
 
     #[test]
@@ -409,19 +407,19 @@ mod tests {
         t.show(&[0], &state, 0, true);
         assert!(t.tube(0).changing());
         let before = stills(&t);
-        (0..16).for_each(|_| _ = t.pass(0.05, 3, ALL));
+        (0..16).for_each(|_| _ = t.pass(0.05, ALL));
         assert!(more(stills(&t), &before)[0] >= 14);
         assert!(!t.tube(0).changing());
         let rest = stills(&t);
-        (0..200).for_each(|_| _ = t.pass(0.05, 3, ALL));
+        (0..200).for_each(|_| _ = t.pass(0.05, ALL));
         assert_eq!(stills(&t), rest);
+        assert_eq!((t.level(0, false), t.level(0, true)), (0, 0), "nothing goes through it");
         // With animations off it is simply blocked.
         t.show(&[0], &sample::state(), 0, true);
         t.show(&[0], &state, 0, false);
         assert!(!t.tube(0).changing());
     }
 
-    /// A real app's light moves only while it opens connections.
     #[test]
     fn an_app_that_is_not_there_yet_draws_nothing() {
         let world = Arc::new(World::default());
@@ -429,25 +427,21 @@ mod tests {
         for range in 0..3 {
             t.range = range;
             let empty = Image::default().size();
-            assert_eq!([t.still(1, 90.0, 20.0, 1.0), t.light(1, 90.0, 1.0), t.hour(1, 90.0, 20.0, 1.0)].map(|i| i.size()), [empty; 3]);
-            assert_eq!(t.light_rows(1, 1.0), 0);
+            assert_eq!([t.still(1, 90.0, 20.0, 1.0), t.lights(1, true, 90.0, 1.0), t.attempt(1, 90.0, 1.0), t.hour(1, 90.0, 20.0, 1.0)].map(|i| i.size()), [empty; 4]);
+            assert!(t.level(1, false) == 0 && !t.busy(1));
             t.turns(1);
         }
     }
 
     #[test]
-    fn a_light_comes_to_rest_and_costs_nothing() {
+    fn without_traffic_nothing_moves() {
         let mut t = all_apps();
-        let mut world = World::clone(&t.world);
-        world.apps.iter_mut().for_each(|app| app.stirs = false);
         t.state.blocked.clear();
-        t.world = Arc::new(world);
-        (0..300).for_each(|_| _ = t.pass(0.02, 2, ALL));
-        let (light, lights) = (lights(&t), t.flows[0].lights);
-        (0..50).for_each(|_| _ = t.pass(0.02, 2, ALL));
-        assert_eq!(more(self::lights(&t), &light), [0; 8]);
-        assert!(!t.pass(0.02, 2, ALL));
-        assert_eq!(t.flows[0].lights, lights);
+        t.flows.iter_mut().for_each(|flow| flow.target = [0.0; 2]);
+        (0..300).for_each(|_| _ = t.pass(0.02, ALL));
+        let light = lights(&t);
+        assert!(!t.pass(0.02, ALL));
+        assert_eq!(lights(&t), light);
     }
 
     #[test]
@@ -455,46 +449,8 @@ mod tests {
         let mut t = new();
         t.show(&[0, 1], &sample::state(), 1, true);
         let before = (stills(&t), lights(&t));
-        t.pass(1.0, 3, ALL);
+        assert!(!t.pass(1.0, ALL));
         assert_eq!((stills(&t), lights(&t)), before);
-    }
-
-    /// The same moment looks the same, however many frames it took to get there.
-    #[test]
-    fn late_frames_end_up_in_the_same_place() {
-        let (mut even, mut late) = (all_apps(), all_apps());
-        (0..60).for_each(|_| _ = even.pass(0.02, 2, ALL));
-        (0..10).for_each(|_| _ = late.pass(0.12, 2, ALL));
-        for (a, b) in even.flows.iter().zip(&late.flows) {
-            assert!((a.lights - b.lights).abs() < 1e-4);
-        }
-    }
-
-    #[test]
-    fn a_new_amount_never_makes_the_light_jump() {
-        let mut t = all_apps();
-        (0..200).for_each(|_| _ = t.pass(0.02, 2, ALL));
-        for target in [1.0, 0.1, 0.9, 0.0, 0.6] {
-            t.flows[1].target = target;
-            for _ in 0..50 {
-                let (lights, power) = (t.flows[1].lights, t.flows[1].power);
-                t.pass(0.02, 2, ALL);
-                let moved = (t.flows[1].lights - lights) * 230.0;
-                assert!((0.0..3.0).contains(&moved), "{moved} units in one frame");
-                assert!((t.flows[1].power - power).abs() < 0.06);
-            }
-        }
-    }
-
-    #[test]
-    fn after_days_it_still_moves_evenly() {
-        let mut t = all_apps();
-        t.flows[0].lights = 30.0 * 86_400.0;
-        let before = t.tube(0);
-        t.pass(0.02, 2, ALL);
-        let after = t.tube(0);
-        let moved = (after.gone - before.gone) as f32 + after.part - before.part;
-        assert!((moved - 0.02 * after.speed()).abs() < 1e-5);
     }
 
     #[test]
@@ -504,11 +460,9 @@ mod tests {
         assert!(t.tube(4).trying());
         t.calm(true);
         assert!(t.tube(4).blocked && !t.tube(4).trying());
-        assert!(t.tube(0).power > t.tube(7).power);
-        let still = stills(&t);
-        t.flows[0].target = 0.2;
+        assert!(t.level(0, false) > t.level(7, false));
+        t.flows[0].target = [0.2; 2];
         t.news(ALL);
-        assert_eq!(t.flows[0].power, 0.2);
-        assert_eq!(more(stills(&t), &still)[..2], [1, 0]);
+        assert_eq!(t.flows[0].power, [0.2; 2]);
     }
 }

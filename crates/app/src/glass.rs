@@ -35,7 +35,16 @@ impl Tone {
 }
 
 /// Heights in the window's own units.
-pub const TUBE: f32 = 24.0;
+pub const TUBE: f32 = 32.0;
+/// The upper lane is for downloads, the lower one for uploads: where each begins, how high
+/// the light in it is, and how far its ends are from the tube's.
+const LANES: [f32; 2] = [5.0, 21.0];
+const LANE: f32 = 6.0;
+const INSET: f32 = 12.0;
+/// From one light to the next. The same everywhere, so that nothing ever changes its pace.
+const SPAN: f32 = 120.0;
+/// Steps between no light and the longest and brightest one.
+pub const LEVELS: usize = 24;
 const LINE: f32 = 36.0;
 
 pub fn mix(a: f32, b: f32, p: f32) -> f32 {
@@ -389,17 +398,9 @@ fn glow(x: f32, y: f32, r: f32, strength: f32, flat: f32) -> impl Fn(f32, f32) -
 /// What one tube shows at one moment.
 #[derive(Clone, Copy, Debug)]
 pub struct Tube {
-    pub app: usize,
-    /// From 0 to 1. More data is longer, brighter and faster.
-    pub power: f32,
-    pub incoming: bool,
     pub blocked: bool,
-    pub tone: Tone,
     /// Seconds into the wait for a blocked app's next try.
     pub time: f32,
-    /// How many lights have gone by, and how much of the next one.
-    pub gone: i64,
-    pub part: f32,
     /// Nothing moves: no tries either.
     pub calm: bool,
     /// Seconds since it was last blocked or allowed.
@@ -434,22 +435,18 @@ impl Tube {
         let (cut, gap) = ((w * 0.66).round(), 22.0 * shut);
         [(0.0, cut - gap / 2.0), (cut + gap / 2.0, w)]
     }
-    fn thickness(&self) -> f32 {
-        mix(3.0, 18.0, self.power.powf(0.6))
-    }
 
     /// The tube itself, which stays the same until it is blocked or allowed.
     pub fn still(&self, w: f32, s: f32) -> Image {
         let mut c = Canvas::new(pixels(w, s), pixels(TUBE, s), s);
         let (shut, parts) = (self.shut(), self.parts(w));
-        let (colour, strength) = self.tone.light();
-        let lit = strength * (1.0 - shut.clamp(0.0, 1.0));
         for (a, b) in parts {
             c.capsule(a, 0.0, b - a, TUBE);
-            if lit > 0.0 && b - a > 6.0 {
-                let inner = Rounded { x: a + 3.0, y: 3.0, w: b - a - 6.0, h: 18.0, r: 9.0 };
-                let inside = |px: f32, py: f32| (0.5 - inner.edge(px, py) * s).clamp(0.0, 1.0);
-                c.blend_long([a, 3.0, b, 21.0], 13.0, colour, inside, |px| mix(0.34, 0.2, px / w) * self.power * lit);
+            let long = b - a - 2.0 * INSET;
+            for y in LANES.into_iter().filter(|_| long > LANE) {
+                // A faint groove shows where the lane is, also when nothing is in it.
+                let lane = Rounded { x: a + INSET, y, w: long, h: LANE, r: LANE / 2.0 };
+                c.blend_long([a + INSET, y, b - INSET, y + LANE], LANE, WHITE, |px, py| 0.055 * (0.5 - lane.edge(px, py) * s).clamp(0.0, 1.0), |_| 1.0);
             }
         }
         if self.blocked && shut > 0.02 {
@@ -458,33 +455,18 @@ impl Tube {
         c.image()
     }
 
-    /// Height of the moving part in screen pixels, centred in the tube.
-    pub fn light_rows(&self, s: f32) -> usize {
-        let all = pixels(TUBE, s);
-        if self.blocked || self.changing() {
-            return all;
-        }
-        let rows = (self.thickness() * s).ceil() as usize + 1;
-        (rows + (all - rows) % 2).min(all)
-    }
-
-    /// Only what moves: light on its way through the tube, left for downloads and
-    /// right for sending. In a blocked tube, a try that stops at the red rim.
-    pub fn light(&self, w: f32, s: f32) -> Image {
-        let rows = self.light_rows(s);
-        let mut c = Canvas::new(pixels(w, s), rows, s);
+    /// What moves in a blocked tube: a try to send something, which stops at the red rim.
+    pub fn attempt(&self, w: f32, s: f32) -> Image {
+        let mut c = Canvas::new(pixels(w, s), pixels(TUBE, s), s);
         let (shut, parts) = (self.shut(), self.parts(w));
-        let lit = 1.0 - shut.clamp(0.0, 1.0);
-        if lit > 0.0 {
-            self.lights(&mut c, w, lit, &parts);
-        }
         if self.trying() && shut > 0.02 {
             let (end, now) = (parts[0].1, self.time);
             if now < TRY.1 {
                 let x = smooth(now / TRY.1) * (end - 14.0);
-                c.blend([(x - 40.0).max(6.0), 9.0, x + 6.0, 15.0], WHITE, |px, py| {
+                let middle = LANES[1] + LANE / 2.0;
+                c.blend([(x - 40.0).max(INSET), LANES[1], x + 6.0, LANES[1] + LANE], WHITE, |px, py| {
                     let along = ((px - x + 40.0) / 46.0).clamp(0.0, 1.0);
-                    0.95 * along * (2.5 - (py - 12.0).abs()).clamp(0.0, 1.0)
+                    0.95 * along * (2.5 - (py - middle).abs()).clamp(0.0, 1.0)
                 });
             } else {
                 // Fades to exactly nothing, so the last picture is an empty one.
@@ -496,91 +478,67 @@ impl Tube {
         c.image()
     }
 
-    fn lights(&self, c: &mut Canvas, w: f32, lit: f32, parts: &[(f32, f32); 2]) {
-        let (s, width) = (c.s, c.w);
-        let (span, long) = (self.span(), mix(16.0, 210.0, self.power));
-        let to = if self.incoming { -1.0 } else { 1.0 };
-        let (colour, strength) = self.tone.light();
-        let bright = mix(0.55, 0.95, self.power) * lit * strength;
-        let round = self.thickness() / 2.0 * s;
-        // The strength and half the height of the light in every column.
-        let mut across = vec![(0.0f32, 0.0f32); width];
-        for i in -2..(w / span) as i32 + 3 {
-            let id = (i64::from(i) - self.gone * to as i64).rem_euclid(4096) as f32;
-            let shift = hash(id + self.app as f32 * 40.0) * span * 0.3;
-            let x = (i as f32 * span + self.part * span * to + shift) * s;
-            let z = long * mix(0.7, 1.1, hash(id * 3.0 + self.app as f32)) * s;
-            // It rises to the bright head, then falls: two straight slopes.
-            let head = if self.incoming { 0.12 } else { 0.88 };
-            let (up, down) = (bright / (head * z), bright / ((1.0 - head) * z));
-            let from = (x.max(0.0) as usize).min(width);
-            let end = ((x + z).ceil().max(0.0) as usize).min(width);
-            for (px, (a, half)) in across.iter_mut().enumerate().take(end).skip(from) {
-                let (before, after) = (px as f32 + 0.5 - x, x + z - px as f32 - 0.5);
-                let new = (before * up).min(after * down).max(0.0);
-                *a += (1.0 - *a) * new;
-                // Round ends.
-                let near = (round - before.min(after)).clamp(0.0, round);
-                *half = half.max((round * round - near * near).max(0.0).sqrt());
-            }
-        }
-        // Every strength of the colour, worked out once.
-        let shades: Vec<_> = (0..=255u8).map(|a| {
-            let [r, g, b] = colour.map(|c| (c * f32::from(a) / 255.0).round() as u8);
-            Rgba8Pixel::new(r, g, b, a)
-        }).collect();
-        let shade = |a: f32| shades[usize::from((a * 255.0) as u8)];
-        let full: Vec<_> = across.iter().map(|l| shade(l.0)).collect();
-        let middle = c.h as f32 / 2.0;
-        let lines = c.px.make_mut_slice().chunks_exact_mut(width);
-        for (py, line) in lines.enumerate() {
-            let off = (py as f32 + 0.5 - middle).abs();
-            if off > round + 0.5 || off > 9.0 * s {
-                continue;
-            }
-            // The inside of the tube ends in a half circle.
-            let inset = 9.0 - (81.0 - (off / s).powi(2)).max(0.0).sqrt();
-            for &(a, b) in parts {
-                let from = (((a + 3.0 + inset) * s).max(0.0) as usize).min(width);
-                let end = (((b - 3.0 - inset) * s).max(0.0) as usize).min(width);
-                if from >= end {
-                    continue;
-                }
-                if off < 1.0 {
-                    line[from..end].copy_from_slice(&full[from..end]);
-                } else {
-                    for x in from..end {
-                        let (a, half) = across[x];
-                        if a > 0.0 {
-                            line[x] = shade(a * (half - off + 0.5).clamp(0.0, 1.0));
-                        }
-                    }
-                }
-            }
-        }
-    }
+}
 
-    /// From one light to the next, in window units.
-    fn span(&self) -> f32 {
-        mix(150.0, 230.0, self.power)
+/// One step of light for an amount from 0 to 1. Only nothing at all is dark.
+pub fn level(power: f32) -> usize {
+    if power <= 0.0 { 0 } else { ((power * LEVELS as f32).round() as usize).clamp(1, LEVELS) }
+}
+
+/// Screen pixels from one light to the next.
+pub fn period(s: f32) -> i32 {
+    pixels(SPAN, s) as i32
+}
+
+/// Screen pixels the light moves in one frame, always whole ones: anything else would make
+/// it tremble. About 60 units a second on every screen.
+pub fn stride(s: f32, frame: f64) -> i32 {
+    ((60.0 * f64::from(s) * frame).round() as i32).max(1)
+}
+
+/// The lights of one lane in a row, as long as the lane and one more. The window only
+/// moves the picture. Downloads run to the left, uploads to the right.
+pub fn lights(tone: Tone, up: bool, level: usize, w: f32, s: f32) -> Image {
+    let (span, rows) = (pixels(SPAN, s), pixels(LANE, s));
+    let part = level as f32 / LEVELS as f32;
+    let (colour, strength) = tone.light();
+    // The weakest steps fade out, so that a lane never goes dark at once.
+    let bright = mix(0.5, 1.0, part) * strength * (level as f32 / 4.0).min(1.0);
+    let (long, round) = (mix(14.0, 100.0, part) * s, rows as f32 / 2.0);
+    let mut one = vec![Rgba8Pixel::new(0, 0, 0, 0); span * rows];
+    for (i, p) in one.iter_mut().enumerate() {
+        let (x, y) = ((i % span) as f32 + 0.5, (i / span) as f32 + 0.5 - round);
+        // How far behind the head.
+        let back = if up { long - x } else { x };
+        if back <= 0.0 || back >= long {
+            continue;
+        }
+        // Round in front, thin at the back.
+        let half = if back < round { (round * round - (round - back).powi(2)).sqrt() } else { round * mix(1.0, 0.45, back / long) };
+        let a = bright * (1.0 - back / long) * (half - y.abs() + 0.5).clamp(0.0, 1.0);
+        let on = |c: f32| (c * a).round() as u8;
+        *p = Rgba8Pixel::new(on(colour[0]), on(colour[1]), on(colour[2]), on(255.0));
     }
-    /// Lights a second.
-    pub fn speed(&self) -> f32 {
-        mix(16.0, 120.0, self.power) / self.span()
+    let wide = pixels(w, s) + span;
+    let mut out = SharedPixelBuffer::<Rgba8Pixel>::new(wide as u32, rows as u32);
+    for (line, one) in out.make_mut_slice().chunks_exact_mut(wide).zip(one.chunks_exact(span)) {
+        line.chunks_mut(span).for_each(|part| part.copy_from_slice(&one[..part.len()]));
     }
+    Image::from_rgba8_premultiplied(out)
 }
 
 /// The red end of a blocked tube, and the red light inside it.
 fn rim(c: &mut Canvas, end: f32, light: f32, line: f32) {
     let s = c.s;
-    let inner = Rounded { x: 3.0, y: 3.0, w: end - 6.0, h: 18.0, r: 9.0 };
-    let shine = glow(end - 4.0, 12.0, 74.0, light, 1.0);
-    c.blend([end - 80.0, 3.0, end - 3.0, 21.0], RED, |px, py| {
+    let middle = TUBE / 2.0;
+    let inner = Rounded { x: 3.0, y: 3.0, w: end - 6.0, h: TUBE - 6.0, r: middle - 3.0 };
+    let shine = glow(end - 4.0, middle, 74.0, light, 1.0);
+    c.blend([end - 80.0, 3.0, end - 3.0, TUBE - 3.0], RED, |px, py| {
         shine(px, py) * (0.5 - inner.edge(px, py) * s).clamp(0.0, 1.0)
     });
-    c.blend([end - 12.0, 0.0, end + 1.0, TUBE], RED, |px, py| {
-        let (dx, dy) = (px - end + 12.0, py - 12.0);
-        let ring = ((1.0 - (dx.hypot(dy) - 11.0).abs()) * s + 0.5).clamp(0.0, 1.0);
+    c.blend([end - middle, 0.0, end + 1.0, TUBE], RED, |px, py| {
+        let (dx, dy) = (px - end + middle, py - middle);
+        let ring = ((1.0 - (dx.hypot(dy) - middle + 1.0).abs()) * s + 0.5).clamp(0.0, 1.0);
         ring * ((1.2 - dy.atan2(dx).abs()) * 8.0).clamp(0.0, 1.0) * line
     });
 }
@@ -723,21 +681,49 @@ mod tests {
     fn pictures_have_the_asked_size_at_any_scaling() {
         for s in [1.0, 1.25, 1.5, 1.75, 2.0] {
             for blocked in [false, true] {
-                let t = Tube { app: 1, power: 0.3, incoming: true, blocked, tone: Tone::Through, time: 2.0, since: 99.0, gone: 5, part: 0.4, calm: false };
-                let still = t.still(402.0, s).size();
-                assert_eq!((still.width, still.height), (pixels(402.0, s) as u32, pixels(24.0, s) as u32));
-                let light = t.light(402.0, s).size();
-                assert_eq!(light.height as usize, t.light_rows(s));
-                assert_eq!((still.height - light.height) % 2, 0, "sits in the middle");
+                let t = Tube { blocked, time: 2.0, since: 99.0, calm: false };
+                let size = (pixels(402.0, s) as u32, pixels(TUBE, s) as u32);
+                assert_eq!([t.still(402.0, s), t.attempt(402.0, s)].map(|i| (i.size().width, i.size().height)), [size; 2]);
+            }
+            let lights = lights(Tone::Through, true, 9, 378.0, s).size();
+            assert_eq!((lights.width as i32, lights.height as usize), (pixels(378.0, s) as i32 + period(s), pixels(LANE, s)));
+        }
+    }
+
+    /// Moving on by one light brings back the same picture, so going round shows no jump.
+    #[test]
+    fn the_lights_repeat_and_more_is_longer_and_brighter() {
+        for (up, s) in [(false, 1.0), (true, 1.5)] {
+            let mut before = 0;
+            for level in 1..=LEVELS {
+                let picture = lights(Tone::Open, up, level, 300.0, s).to_rgba8_premultiplied().unwrap();
+                let (wide, span) = (picture.width() as usize, period(s) as usize);
+                for line in picture.as_slice().chunks(wide) {
+                    assert_eq!(line[..wide - span], line[span..]);
+                }
+                let sum = picture.as_slice().iter().map(|p| u64::from(p.a)).sum();
+                assert!(sum > before, "{level}");
+                before = sum;
+            }
+        }
+        assert_eq!([level(0.0), level(0.001), level(1.0)], [0, 1, LEVELS]);
+    }
+
+    #[test]
+    fn the_same_pace_on_every_screen() {
+        for s in [1.0f32, 1.25, 1.5, 2.0] {
+            for hz in [50.0f64, 60.0, 72.0, 75.0] {
+                let pace = f64::from(stride(s, 1.0 / hz)) * hz / f64::from(s);
+                assert!((40.0..=80.0).contains(&pace), "{pace} units a second at {hz} Hz and {s}");
             }
         }
     }
 
     #[test]
     fn a_resting_blocked_tube_has_nothing_moving() {
-        let t = Tube { app: 4, power: 0.0, incoming: false, blocked: true, tone: Tone::Look, time: 4.0, since: 99.0, gone: 0, part: 0.0, calm: false };
+        let t = Tube { blocked: true, time: 4.0, since: 99.0, calm: false };
         assert!(!t.trying());
-        let light = t.light(402.0, 1.0).to_rgba8_premultiplied().unwrap();
+        let light = t.attempt(402.0, 1.0).to_rgba8_premultiplied().unwrap();
         assert!(light.as_slice().iter().all(|p| p.a == 0));
     }
 

@@ -1,7 +1,7 @@
 //! What the service said last, in plain words. It never says more than the service did.
 
 use alefwall_service::{link::Trouble, wire::Status};
-use alefwall_tray::mullvad::Vpn;
+use alefwall_tray::vpn::Vpn;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Seen {
@@ -61,8 +61,10 @@ impl Seen {
 /// Nothing if it isn't known.
 pub fn vpn_words(vpn: Vpn) -> Option<&'static str> {
     match vpn {
-        Vpn::On => Some("VPN connected"),
-        Vpn::Off | Vpn::Blocking => Some("VPN not connected"),
+        Vpn::On => Some("VPN on"),
+        Vpn::Part => Some("VPN on for some traffic"),
+        Vpn::Off => Some("VPN off"),
+        Vpn::Blocking => Some("VPN not connected"),
         Vpn::Missing | Vpn::Unknown | Vpn::Connecting => None,
     }
 }
@@ -75,8 +77,8 @@ mod tests {
     fn it_says_what_the_service_said() {
         let well = Status { events: true, saves: true, brought: true, missed: false, seconds: 70 };
         let said = |status| Seen::from(Ok(status), true, None);
-        assert_eq!(said(well).tip(Vpn::On), "Alefwall is off\nNothing is blocked\nVPN connected");
-        assert_eq!(said(well).tip(Vpn::Off), "Alefwall is off\nNothing is blocked\nVPN not connected");
+        assert_eq!(said(well).tip(Vpn::On), "Alefwall is off\nNothing is blocked\nVPN on");
+        assert_eq!(said(well).tip(Vpn::Off), "Alefwall is off\nNothing is blocked\nVPN off");
         assert_eq!(said(well).tip(Vpn::Unknown), "Alefwall is off\nNothing is blocked");
         assert_eq!(said(well), said(Status { seconds: 80, ..well }), "nothing to show anew");
         assert!(said(Status { events: false, ..well }).problem().unwrap().contains("can't count"));

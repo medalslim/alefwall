@@ -41,14 +41,13 @@ pub struct App {
     pub land: String,
     /// Now, today, this week, this month, this year.
     pub amount: [String; 5],
+    /// The same, apart: what came and what went. Only where that was counted.
+    pub both: [Option<[String; 2]>; 5],
     pub shown_in: [bool; 5],
     /// Bytes today, or minutes if they are not counted. Only to compare apps.
     pub today: u64,
-    /// How full the tube is, from 0 to 1.
-    pub power: f32,
-    /// The light in the tube moves.
-    pub stirs: bool,
-    pub incoming: bool,
+    /// How much is in the two lanes of its tube, from 0 to 1: downloads, then uploads.
+    pub power: [f32; 2],
     /// Lines for each time but now, from 0 to 1, or -1 where nothing was recorded, and one
     /// for the last hour.
     pub levels: [Vec<f32>; 4],
@@ -117,12 +116,18 @@ impl Route {
     }
 }
 
-pub use alefwall_tray::mullvad::Vpn;
+pub use alefwall_tray::vpn::Vpn;
 
 /// What only the real window has.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Live {
     pub vpn: Vpn,
+    /// It carried everything, and then went off while Alefwall was open.
+    pub vpn_went_off: bool,
+    /// Alefwall knows which program it is, and can open it.
+    pub vpn_known: bool,
+    /// Amounts may be in here twice: for the app, and for the VPN that carries it.
+    pub twice: bool,
     /// Whether anything stops or goes, for the whole PC.
     pub total: String,
     pub online: usize,

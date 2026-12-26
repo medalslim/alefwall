@@ -261,71 +261,41 @@ unsafe fn address(row: &MIB_UNICASTIPADDRESS_ROW) -> IpAddr {
     }
 }
 
-/// What the network cards have carried since they started, and the tunnel's addresses.
+/// What the network cards have carried since they started.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cards {
     pub down: u64,
     pub up: u64,
     /// Goes up or down with each connection that comes or goes, a VPN's included.
     pub active: usize,
-    pub tunnel: Vec<IpAddr>,
 }
 
-/// Counts real network cards only. A VPN's own card carries the same data again.
-pub fn cards(tunnel: &str) -> Option<Cards> {
-    const HARDWARE: u8 = 1;
+/// Hands over each network card that is up, without the filters that lie on top of them.
+pub(crate) fn each_card(mut with: impl FnMut(&MIB_IF_ROW2)) -> Option<()> {
     const FILTER: u8 = 2;
-    let mut cards = Cards::default();
-    let mut index = None;
-    // SAFETY: Windows makes both tables, and they are read before they are freed.
-    unsafe {
-        let mut table = std::ptr::null_mut();
-        GetIfTable2(&mut table).ok().ok()?;
-        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
-        for row in rows.iter().filter(|row| row.OperStatus == IfOperStatusUp) {
-            let flags = row.InterfaceAndOperStatusFlags._bitfield;
-            if flags & FILTER != 0 {
-                continue;
-            }
-            cards.active += 1;
-            if flags & HARDWARE != 0 {
-                cards.down += row.InOctets;
-                cards.up += row.OutOctets;
-            }
-            let end = row.Alias.iter().position(|&c| c == 0).unwrap_or(0);
-            if !tunnel.is_empty() && String::from_utf16_lossy(&row.Alias[..end]) == tunnel {
-                index = Some(row.InterfaceIndex);
-            }
-        }
-        FreeMibTable(table.cast());
-        let mut table = std::ptr::null_mut();
-        if index.is_some() && GetUnicastIpAddressTable(AF_UNSPEC, &mut table).is_ok() {
-            let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
-            for row in rows.iter().filter(|row| Some(row.InterfaceIndex) == index) {
-                cards.tunnel.push(address(row));
-            }
-            FreeMibTable(table.cast());
-        }
-    }
-    Some(cards)
-}
-
-/// Whether a VPN's own network card is up. What it carries is also counted for the apps
-/// that sent it.
-pub fn tunnel_is_up() -> bool {
-    // Virtual cards as VPNs make them, and dial-up. Those of virtual PCs say they are Ethernet.
-    const KINDS: [u32; 2] = [53, 23];
     let mut table = std::ptr::null_mut();
     // SAFETY: Windows makes the table, and it is read before it is freed.
     unsafe {
-        if GetIfTable2(&mut table).ok().is_err() {
-            return false;
-        }
+        GetIfTable2(&mut table).ok().ok()?;
         let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
-        let up = rows.iter().any(|row| row.OperStatus == IfOperStatusUp && KINDS.contains(&row.Type));
+        rows.iter().filter(|row| row.OperStatus == IfOperStatusUp && row.InterfaceAndOperStatusFlags._bitfield & FILTER == 0).for_each(&mut with);
         FreeMibTable(table.cast());
-        up
     }
+    Some(())
+}
+
+/// Counts real network cards only. A VPN's own card carries the same data again.
+pub fn cards() -> Option<Cards> {
+    const HARDWARE: u8 = 1;
+    let mut cards = Cards::default();
+    each_card(|row| {
+        cards.active += 1;
+        if row.InterfaceAndOperStatusFlags._bitfield & HARDWARE != 0 {
+            cards.down += row.InOctets;
+            cards.up += row.OutOctets;
+        }
+    })?;
+    Some(cards)
 }
 
 /// Counts how many of these are new since the last look, for each program.
@@ -410,8 +380,8 @@ mod tests {
 
     #[test]
     fn cards_only_count_up() {
-        let (a, b) = (cards("").unwrap(), cards("no such card").unwrap());
-        assert!(b.down >= a.down && b.up >= a.up && b.tunnel.is_empty());
+        let (a, b) = (cards().unwrap(), cards().unwrap());
+        assert!(b.down >= a.down && b.up >= a.up);
     }
 
     #[test]

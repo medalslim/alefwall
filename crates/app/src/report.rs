@@ -308,9 +308,9 @@ mod tests {
         let mut world = live::pretend(Vpn::On, true);
         let helper = world.apps.iter().position(|app| app.name == "setup_helper").unwrap();
         world.apps[helper].name = "<script>alert(1)</script>".into();
-        let page = page(&world, &State::default(), ["Mullvad on", "1 app around it"], &moment());
+        let page = page(&world, &State::default(), ["VPN on", "1 app around it"], &moment());
         let place = |text: &str| page.find(text).unwrap_or_else(|| panic!("{text}\n{page}"));
-        let order = ["2026-01-02, 03:04", "Needs attention", "Sending more than usual", "&lt;script&gt;", "New this week", "Busiest apps today", "Mullvad on", "Not identified", "blocks nothing"];
+        let order = ["2026-01-02, 03:04", "Needs attention", "Sending more than usual", "&lt;script&gt;", "New this week", "Busiest apps today", "VPN on", "Not identified", "blocks nothing"];
         assert!(order.is_sorted_by_key(|text| place(text)));
         assert!(!page.contains("<script"));
         for line in &world.lines.as_ref().unwrap().all {

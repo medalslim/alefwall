@@ -1,6 +1,7 @@
-//! When the light in the tubes moves. In front it follows the screen, at about 60 a second;
-//! behind other windows it moves less often; out of sight it stops. If the computer cannot
-//! keep up it moves half as often, then not at all, and slowly tries again.
+//! When the light in the tubes moves. It follows the screen, at about 60 a second, as long
+//! as anyone can see it, and otherwise stops. If the computer can't keep up it stops too, as
+//! still bars, and slowly tries again. There is nothing in between: a changing pace is what
+//! looks broken.
 
 use std::{
     cell::RefCell,
@@ -10,17 +11,14 @@ use std::{
 
 use slint::{ComponentHandle, PhysicalSize, Timer, TimerMode, Weak};
 
-use crate::{MainWindow, Shared, Theme, visible};
+use crate::{Glass, MainWindow, Shared, Theme, glass, visible};
 
-/// Seconds between two moves while another window is in front.
-const BEHIND: f64 = 0.07;
 /// Seconds between two looks at whether there is time to move again.
 const RESTING: f64 = 0.1;
 
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub enum Rate {
     Still,
-    Half,
     Full,
 }
 
@@ -52,14 +50,14 @@ impl Pace {
         self.since_up += seconds;
         self.strain = if late { self.strain + 1.0 } else { (self.strain - 0.1).max(0.0) };
         self.calm = if self.strain > 2.0 { 0.0 } else { self.calm + seconds };
-        if self.strain >= 5.0 {
+        if self.strain >= 5.0 && self.rate == Rate::Full {
             // Going up did not last: wait longer before the next try.
             if self.since_up < 10.0 {
                 self.need = (self.need * 2.0).min(LONGEST_WAIT);
             }
-            self.go(if self.rate == Rate::Full { Rate::Half } else { Rate::Still });
+            self.go(Rate::Still);
         } else if self.rate != Rate::Full && self.calm >= self.need {
-            self.go(if self.rate == Rate::Still { Rate::Half } else { Rate::Full });
+            self.go(Rate::Full);
             self.since_up = 0.0;
         } else if self.rate == Rate::Full && self.calm >= LONGEST_WAIT {
             self.need = FIRST_WAIT;
@@ -93,6 +91,8 @@ struct Mover {
     size: PhysicalSize,
     /// Nothing moved at the last look.
     idle: bool,
+    /// Screen pixels that all lights have moved, up to one full round.
+    moved: i32,
 }
 
 impl Mover {
@@ -128,18 +128,17 @@ impl Mover {
         }
         self.size = size;
 
-        let front = visible::in_front(window.window());
         let refresh = self.screen.1;
         self.frame = match self.pace.rate {
             Rate::Still => RESTING,
-            _ if !front => BEHIND,
-            Rate::Half => 2.0 * refreshes(refresh) * refresh,
             Rate::Full => refreshes(refresh) * refresh,
         };
+        let glass = window.global::<Glass>();
         // A timer may be a moment early.
         let (shown, mut next) = self.beat(now + Duration::from_millis(1));
         let mut traffic = self.traffic.borrow_mut();
         traffic.calm(self.pace.rate == Rate::Still);
+        glass.set_resting(self.pace.rate == Rate::Still);
         #[cfg(feature = "trial")]
         crate::trial::paced(self.pace.rate);
         if self.pace.rate != Rate::Still {
@@ -147,7 +146,14 @@ impl Mover {
             // a long stop it goes on from where it was.
             let passed = self.last.map_or(0.0, |last| shown.saturating_duration_since(last).as_secs_f64());
             let view = crate::in_view(&window, &traffic);
-            self.idle = !traffic.pass(passed.min(0.15), if front { 2 } else { 3 }, view);
+            self.idle = !traffic.pass(passed.min(0.15), view);
+            if !self.idle {
+                // A late frame goes as far as the ones it stands for, in whole steps.
+                let frames = (passed.min(0.15) / self.frame).round().max(1.0) as i32;
+                let scale = window.window().scale_factor();
+                self.moved = (self.moved + frames * glass::stride(scale, self.frame)) % glass::period(scale);
+                glass.set_moved(self.moved);
+            }
             #[cfg(feature = "trial")]
             if !self.idle {
                 crate::trial::stepped(self.due, self.frame, self.pace.rate == Rate::Full);
@@ -179,6 +185,7 @@ pub fn start(window: &MainWindow, traffic: Shared) -> Timer {
         last: None,
         waited: 0,
         idle: false,
+        moved: 0,
         size: PhysicalSize::default(),
     }));
     let look = move |window: &MainWindow| {
@@ -206,6 +213,10 @@ pub fn start(window: &MainWindow, traffic: Shared) -> Timer {
             });
         } else if !go {
             m.timer.stop();
+        }
+        if !motion {
+            m.traffic.borrow_mut().calm(true);
+            window.global::<Glass>().set_resting(true);
         }
         let news = seen && {
             let mut traffic = m.traffic.borrow_mut();
@@ -236,7 +247,7 @@ mod tests {
     fn run(pace: &mut Pace, seconds: f64, late: impl Fn(Rate, u32) -> bool) -> Vec<Rate> {
         let (mut time, mut n, mut rates) = (0.0, 0, Vec::new());
         while time < seconds {
-            let each = [RESTING, 0.04, 0.02][pace.rate as usize];
+            let each = [RESTING, 0.02][pace.rate as usize];
             let before = pace.rate;
             pace.frame(each, late(before, n));
             if pace.rate != before {
@@ -256,16 +267,16 @@ mod tests {
     }
 
     #[test]
-    fn steps_down_quickly_and_up_slowly() {
+    fn stops_quickly_and_tries_again_slowly() {
         let mut pace = Pace::default();
-        assert_eq!(run(&mut pace, 0.5, |_, _| true), [Rate::Half, Rate::Still]);
-        assert!(run(&mut pace, 4.5, |_, _| false).is_empty());
-        assert_eq!(run(&mut pace, 6.5, |_, _| false), [Rate::Half, Rate::Full]);
+        assert_eq!(run(&mut pace, 0.5, |_, _| true), [Rate::Still]);
+        assert!(run(&mut pace, 4.0, |_, _| false).is_empty());
+        assert_eq!(run(&mut pace, 1.5, |_, _| false), [Rate::Full]);
     }
 
     #[test]
     fn does_not_flip_back_and_forth() {
-        // Half is fine, full is always too much.
+        // Resting is fine, moving is always too much.
         let mut pace = Pace::default();
         let rates = run(&mut pace, 600.0, |rate, _| rate == Rate::Full);
         assert!(rates.len() <= 30, "{} changes in ten minutes", rates.len());

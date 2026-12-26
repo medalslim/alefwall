@@ -1,4 +1,5 @@
-//! Asks Mullvad how it is doing, with its own command-line tool. Only `status` and
+//! Mullvad's own command-line tool, asked for what the network cards can't tell: whether its
+//! kill switch is stopping everything, and which apps it leaves out. Only `status` and
 //! `split-tunnel get` are ever used, which change nothing.
 
 use std::{
@@ -17,25 +18,11 @@ use std::{
 
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-/// The VPN's state, read from Mullvad and never changed.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Vpn {
-    Missing,
-    /// Installed, but it did not answer.
-    #[default]
-    Unknown,
-    Off,
-    Connecting,
-    /// Mullvad stops all traffic until it is connected again.
-    Blocking,
-    On,
-}
+use crate::vpn::Vpn;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
     pub vpn: Vpn,
-    /// The name of its network card.
-    pub tunnel: String,
     /// Programs that Mullvad lets go around the VPN, in small letters.
     pub skipping: Vec<String>,
 }
@@ -46,6 +33,12 @@ const PATIENCE: Duration = Duration::from_secs(15);
 fn tool() -> Option<PathBuf> {
     let tool = PathBuf::from(env::var_os("ProgramFiles")?).join("Mullvad VPN/resources/mullvad.exe");
     tool.is_file().then_some(tool)
+}
+
+/// Its window, for a button that opens it.
+pub fn app() -> Option<PathBuf> {
+    let app = PathBuf::from(env::var_os("ProgramFiles")?).join("Mullvad VPN/Mullvad VPN.exe");
+    (tool().is_some() && app.is_file()).then_some(app)
 }
 
 /// Runs one of the two questions, without a window and for four seconds at most.
@@ -84,17 +77,16 @@ fn field<'a>(json: &'a str, name: &str) -> Option<&'a str> {
     rest.split('"').next()
 }
 
-fn read_status(json: &str) -> (Vpn, String) {
+fn read_status(json: &str) -> Vpn {
     let locked = json.replace(' ', "").contains("\"locked_down\":true");
-    let vpn = match field(json, "state") {
+    match field(json, "state") {
         Some("connected") => Vpn::On,
         Some("connecting" | "disconnecting") => Vpn::Connecting,
         Some("error") => Vpn::Blocking,
         Some("disconnected") if locked => Vpn::Blocking,
         Some("disconnected") => Vpn::Off,
         _ => Vpn::Unknown,
-    };
-    (vpn, field(json, "tunnel_interface").unwrap_or_default().into())
+    }
 }
 
 fn read_skipping(text: &str) -> Vec<String> {
@@ -112,7 +104,7 @@ pub struct Mullvad {
 fn ask_all() -> Status {
     let mut status = Status { vpn: Vpn::Missing, ..Status::default() };
     if tool().is_some() {
-        (status.vpn, status.tunnel) = ask(&["status", "--json"]).map_or_else(Default::default, |json| read_status(&json));
+        status.vpn = ask(&["status", "--json"]).map_or_else(Default::default, |json| read_status(&json));
         status.skipping = ask(&["split-tunnel", "get"]).map_or_else(Vec::new, |text| read_skipping(&text));
     }
     status
@@ -141,7 +133,7 @@ impl Mullvad {
                     _ if !watched() => 300,
                     Vpn::On | Vpn::Missing => 60,
                     Vpn::Blocking => 5,
-                    Vpn::Off | Vpn::Unknown => 20,
+                    Vpn::Off | Vpn::Unknown | Vpn::Part => 20,
                 };
                 *mine.lock().unwrap_or_else(PoisonError::into_inner) = status;
                 if woken.recv_timeout(Duration::from_secs(next)) == Err(RecvTimeoutError::Disconnected) {
@@ -172,9 +164,9 @@ mod tests {
 
     #[test]
     fn reads_every_state() {
-        let state = |json| read_status(json).0;
+        let state = read_status;
         let on = "{\n \"state\": \"connected\",\n \"details\": {\"endpoint\": {\"tunnel_interface\": \"Mullvad\"}}}";
-        assert_eq!(read_status(on), (Vpn::On, "Mullvad".into()));
+        assert_eq!(state(on), Vpn::On);
         assert_eq!(state("{\"state\":\"connecting\",\"details\":null}"), Vpn::Connecting);
         assert_eq!(state("{\"state\":\"error\"}"), Vpn::Blocking);
         assert_eq!(state("{\"state\":\"disconnected\",\"details\":{\"locked_down\": true}}"), Vpn::Blocking);

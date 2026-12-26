@@ -22,6 +22,8 @@ use alefwall_service::{
 };
 use alefwall_watch::kept::{History, Kept, Order as Wish};
 
+use alefwall_watch::vpn::Carriers;
+
 use super::{Look, data::Counted, lines::Table};
 use crate::safety::locked;
 
@@ -159,7 +161,7 @@ impl Talk {
 
     /// What happened since the last time: amounts, new connections, and the programs that
     /// have already ended.
-    pub fn news(&mut self, history: &History) -> Option<(Counted, HashMap<u32, usize>, HashMap<u32, PathBuf>)> {
+    pub fn news(&mut self, history: &History) -> Option<(Counted, HashMap<u32, usize>, HashMap<u32, PathBuf>, Carriers)> {
         if self.link.is_none() && self.tried.is_none_or(|then| then.elapsed() > AGAIN) {
             self.tried = Some(Instant::now());
             match self.begin(history) {
@@ -192,7 +194,12 @@ impl Talk {
                 paths.insert(program.pid, program.path.into());
             }
         }
-        Some((counted, opened, paths))
+        Some((counted, opened, paths, Carriers { pids: news.carriers.into_iter().collect(), unsure: news.twice }))
+    }
+
+    /// The service answered the last time.
+    pub fn is_on(&self) -> bool {
+        self.link.is_some()
     }
 
     /// All connections that changed since the last time. It asks again until it has them all.

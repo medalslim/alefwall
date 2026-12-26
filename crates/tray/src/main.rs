@@ -47,10 +47,11 @@ use windows::{
 
 use alefwall_tray::{
     WINDOW, close, file,
-    mullvad::{Mullvad, Vpn},
+    mullvad::Mullvad,
+    vpn::{self, Memory, Vpn},
     start,
 };
-use alefwall_watch::net;
+use alefwall_watch::vpn::{Found, Looker};
 
 mod glyph;
 mod seen;
@@ -193,15 +194,21 @@ fn clock() -> String {
 }
 
 /// Asks the service again and again, on a thread of its own, so a slow answer never holds the menu.
-fn ask(team: Team, window: usize, say: Sender<(Seen, Vpn)>, asked: Receiver<()>) {
+fn ask(team: Team, window: usize, say: Sender<(Seen, Vpn)>, asked: Receiver<()>, again: Sender<()>) {
+    alefwall_watch::vpn::on_change(move || _ = again.send(()));
     let (mut link, mut last, mut before): (Option<Link>, _, _) = (None, None, (Seen::Nothing, Vpn::Unknown));
-    let (mullvad, mut tunnel) = (Mullvad::new(|| false), net::tunnel_is_up());
+    let (mullvad, mut looker, mut found) = (Mullvad::new(|| false), Looker::default(), Found::default());
+    let mut memory = Memory::open(&if cfg!(feature = "trial") { team.folder.clone() } else { alefwall_tray::folder() });
     loop {
-        // Asking Mullvad itself costs more, so only when a tunnel came or went.
-        if tunnel != net::tunnel_is_up() {
-            tunnel = !tunnel;
+        // Mullvad's tool costs more to ask, so only when a VPN's card came or went.
+        let new = looker.look();
+        let changed = new != found;
+        if changed {
+            found = new;
             mullvad.something_changed();
         }
+        let vpn = vpn::judge(&found, &mullvad.newest(), memory.seen);
+        memory.note(vpn);
         let mut answer = link.take().map_or(Err(link::Trouble::Away), |mut open| open.status().inspect(|_| link = Some(open)));
         if answer.is_err() {
             // It may only have been started anew.
@@ -210,15 +217,15 @@ fn ask(team: Team, window: usize, say: Sender<(Seen, Vpn)>, asked: Receiver<()>)
         if answer.is_ok() {
             last = Some(clock());
         }
-        let now = (Seen::from(answer, !team.guarded || link::installed(), last.clone()), mullvad.newest().vpn);
+        let now = (Seen::from(answer, !team.guarded || link::installed(), last.clone()), vpn);
         if now != before {
             before = now.clone();
             let _ = say.send(now);
             // SAFETY: a plain message to our own window.
             let _ = unsafe { PostMessageW(Some(HWND(window as *mut _)), CHANGED, WPARAM(0), LPARAM(0)) };
         }
-        // Mullvad answers a little later than it is asked.
-        let next = if matches!(before.1, Vpn::Unknown | Vpn::Connecting) { EVERY / 5 } else { EVERY };
+        // The tool answers a little later than it is asked.
+        let next = if changed || matches!(before.1, Vpn::Unknown | Vpn::Connecting) { EVERY / 5 } else { EVERY };
         if asked.recv_timeout(next) == Err(RecvTimeoutError::Disconnected) {
             return;
         }
@@ -343,7 +350,8 @@ fn run(team: Team, once: &str) -> windows::core::Result<()> {
         TRAY.with(|place| *place.borrow_mut() = Some(tray));
         with(|tray| tray.draw(window));
         let number = window.0 as usize;
-        let _ = thread::Builder::new().name("ask".into()).stack_size(256 * 1024).spawn(move || ask(team, number, say, asked));
+        let again = ask_now.clone();
+        let _ = thread::Builder::new().name("ask".into()).stack_size(256 * 1024).spawn(move || ask(team, number, say, asked, again));
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             DispatchMessageW(&message);

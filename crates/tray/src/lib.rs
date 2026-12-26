@@ -2,6 +2,7 @@
 //! is there, and whether it starts with Windows.
 
 use std::{
+    env,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -17,10 +18,18 @@ use windows::{
 };
 
 pub mod mullvad;
+pub mod vpn;
 pub mod start;
 
 /// The kind of window behind the icon. It is never shown.
 pub const WINDOW: PCWSTR = w!("Alefwall tray");
+
+/// Where the window and the icon keep their small files. Both run without administrator
+/// rights, so this is in the person's profile.
+pub fn folder() -> PathBuf {
+    let base = env::var_os("LOCALAPPDATA").map_or_else(env::temp_dir, PathBuf::from);
+    base.join(alefwall_core::DATA_FOLDER)
+}
 
 /// The windows of icons that run from this very file.
 fn windows_of(file: &Path) -> Vec<HWND> {

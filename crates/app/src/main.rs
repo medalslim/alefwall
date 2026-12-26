@@ -120,7 +120,7 @@ fn prepare(
     from: From,
 ) -> Result<(MainWindow, Shared, usize), PlatformError> {
     let (settings, damaged) = Settings::load(folder);
-    let tip = tips::next(settings.tip, tips::mullvad_installed());
+    let tip = tips::next(settings.tip, alefwall_tray::vpn::Memory::open(folder).seen);
     let lost = matches!(&from, From::Here(here) if here.damaged);
     let (window, traffic) = open(!unfinished, tip, from, Some(folder))?;
     window.set_tips(settings.tips);
@@ -185,7 +185,7 @@ fn show_vpn(window: &MainWindow, conflicts: &Conflicts, state: &State, world: &W
         title: card.title.into(),
         sentence: card.sentence.into(),
         // The real window only watches, so it offers nothing it cannot do.
-        main: if world.live.is_some() { "" } else { card.main }.into(),
+        main: if world.live.as_ref().is_some_and(|live| !live.vpn_known) { "" } else { card.main }.into(),
         later: if world.live.is_some() { "OK" } else { card.later }.into(),
     });
     window.set_problem(problem.unwrap_or_default());
@@ -193,6 +193,7 @@ fn show_vpn(window: &MainWindow, conflicts: &Conflicts, state: &State, world: &W
     let (grey, blue) = (theme.get_soft(), theme.get_around());
     let (amber, red) = (theme.get_look(), theme.get_blocked());
     let skipping = match world.skipping_vpn(state) {
+        _ if world.live.as_ref().is_some_and(|live| !live.vpn_known) => ("Used for your internet".into(), grey),
         0 if world.live.is_some() => ("None set to skip it".into(), grey),
         0 => ("All apps use it".into(), grey),
         1 => ("1 app around it".into(), blue),
@@ -201,8 +202,8 @@ fn show_vpn(window: &MainWindow, conflicts: &Conflicts, state: &State, world: &W
     let still = |text: &str, ink: Color| (text.to_string(), ink);
     let vpn = match (&world.live, showing) {
         (Some(live), _) => live.vpn,
-        (_, Some(Conflict::MullvadBlocking)) => Vpn::Connecting,
-        (_, Some(Conflict::MullvadOff)) => Vpn::Off,
+        (_, Some(Conflict::VpnBlocking)) => Vpn::Connecting,
+        (_, Some(Conflict::VpnOff)) => Vpn::Off,
         _ => Vpn::On,
     };
     let (shield, name, (note, ink)) = match vpn {
@@ -210,12 +211,13 @@ fn show_vpn(window: &MainWindow, conflicts: &Conflicts, state: &State, world: &W
             let note = still("Internet may stop", red);
             (Shield::Blocked, "VPN blocked", note)
         }
-        Vpn::Connecting => (Shield::Look, "Mullvad", still("Reconnecting", amber)),
-        Vpn::Blocking => (Shield::Look, "Mullvad", still("Blocking the internet", amber)),
-        Vpn::Off => (Shield::Off, "Mullvad off", still("Not in use", grey)),
-        Vpn::Missing => (Shield::Off, "No Mullvad", still("Not installed", grey)),
-        Vpn::Unknown => (Shield::Off, "Mullvad", still("Didn't answer", grey)),
-        Vpn::On => (Shield::On, "Mullvad on", skipping),
+        Vpn::Connecting => (Shield::Look, "VPN", still("Reconnecting", amber)),
+        Vpn::Blocking => (Shield::Look, "VPN", still("Blocking the internet", amber)),
+        Vpn::Off => (Shield::Off, "VPN off", still("Not in use", grey)),
+        Vpn::Missing => (Shield::Off, "No VPN found", still("Normal connection", grey)),
+        Vpn::Unknown => (Shield::Off, "VPN", still("Can't tell", grey)),
+        Vpn::On => (Shield::On, "VPN on", skipping),
+        Vpn::Part => (Shield::On, "VPN on", still("For some traffic", grey)),
     };
     window.set_vpn(shield);
     window.set_vpn_name(name.into());
@@ -300,9 +302,14 @@ fn draw_glass(window: &MainWindow, traffic: &Shared) {
     let t = traffic.clone();
     glass.on_still(move |app, _, w, h, s| t.borrow().still(app as usize, w, h, s));
     let t = traffic.clone();
-    glass.on_light(move |app, _, w, s| t.borrow().light(app as usize, w, s));
+    glass.on_level(move |app, up, _| t.borrow().level(app as usize, up) as f32 / glass::LEVELS as f32);
     let t = traffic.clone();
-    glass.on_light_rows(move |app, _, s| t.borrow().light_rows(app as usize, s));
+    glass.on_lights(move |app, up, _, w, s| t.borrow().lights(app as usize, up, w, s));
+    glass.on_period(glass::period);
+    let t = traffic.clone();
+    glass.on_busy(move |app, _| t.borrow().busy(app as usize));
+    let t = traffic.clone();
+    glass.on_attempt(move |app, _, w, s| t.borrow().attempt(app as usize, w, s));
     let t = traffic.clone();
     glass.on_hour(move |app, _, w, h, s| t.borrow().hour(app as usize, w, h, s));
 }
@@ -484,8 +491,8 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
             let world = traffic.borrow().world();
             if let Some(live) = &world.live {
                 conflicts.borrow_mut().update(match live.vpn {
-                    Vpn::Off => &[Conflict::MullvadOff],
-                    Vpn::Blocking => &[Conflict::MullvadBlocking],
+                    Vpn::Off if live.vpn_went_off => &[Conflict::VpnOff],
+                    Vpn::Blocking => &[Conflict::VpnBlocking],
                     _ => &[],
                 });
             }
@@ -558,8 +565,13 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
     });
 
     let (weak, again) = (window.as_weak(), refresh.clone());
-    window.on_problem_answered(move || {
+    let seen = traffic.clone();
+    window.on_problem_answered(move |main| {
         let showing = conflicts.borrow().showing();
+        if main && seen.borrow().world().live.is_some() && let Some(app) = alefwall_tray::mullvad::app() {
+            // If it can't be opened, nothing is lost: it has its own icon.
+            let _ = std::process::Command::new(app).spawn();
+        }
         if let Some(showing) = showing {
             conflicts.borrow_mut().set_aside(showing);
         }
@@ -709,7 +721,7 @@ fn fill(
         let badge = app.tool.filter(|_| app.reaches_out);
         let route = route(app, demo, window.get_vpn());
         // Which way it is set to go is true at any time, the rest only now.
-        let known = !blocked && (app.skips_vpn || range == 0 && (app.power > 0.0 || route == Route::Itself));
+        let known = !blocked && (app.skips_vpn || range == 0 && (app.power != [0.0; 2] || app.reaches_out || route == Route::Itself));
         AppRow {
             id: i as i32,
             name: app.name.as_str().into(),
@@ -726,7 +738,8 @@ fn fill(
             to: app.to.as_str().into(),
             land: app.land.as_str().into(),
             amount: app.amount[range].as_str().into(),
-            incoming: app.incoming,
+            down: app.both[range].as_ref().map_or("", |both| &both[0]).into(),
+            up: app.both[range].as_ref().map_or("", |both| &both[1]).into(),
             blocked,
             route: if known { route.words() } else { "" }.into(),
             route_ink: match route {
@@ -738,7 +751,7 @@ fn fill(
             signature: app.signature_text().into(),
             vpn: match (&app.vpn, window.get_vpn()) {
                 (Some(vpn), _) => vpn,
-                (_, Shield::Off) if !blocked => "Mullvad is off",
+                (_, Shield::Off) if !blocked => "VPN is off",
                 _ => sample::vpn_text(world, state, i),
             }
             .into(),
@@ -839,11 +852,13 @@ fn fill(
 
     let line = match (&world.live, world.mostly(state)) {
         (Some(live), _) if range > 0 && live.data[range - 1] && live.missed[range] => "Some traffic was missed, so amounts are too low".into(),
+        (Some(live), _) if range > 0 && live.data[range - 1] && live.twice => "With this VPN, amounts may be counted twice".into(),
         (Some(live), _) if range > 0 && live.data[range - 1] => "Data counted by Alefwall. Gaps weren't recorded".into(),
         (Some(_), _) if range > 2 => "Connections each app opened. Gaps weren't recorded".into(),
         (Some(_), _) if range > 0 => "How long each app was online".into(),
         (Some(live), _) if live.total.is_empty() => "Looking at your PC".into(),
         (Some(live), _) if live.missed[0] => format!("Some traffic was missed. Whole PC: {}", live.total),
+        (Some(live), _) if live.twice => format!("With this VPN, amounts may be counted twice. Whole PC: {}", live.total),
         (Some(live), Some(mostly)) => format!("{mostly}. Whole PC: {}", live.total),
         (Some(live), None) => format!("Whole PC: {}", live.total),
         (None, Some(mostly)) if range == 0 => mostly,

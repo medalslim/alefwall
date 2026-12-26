@@ -12,6 +12,8 @@ pub const LONGEST_QUESTION: usize = 64 * 1024;
 pub const LONGEST_ANSWER: usize = 128 * 1024;
 /// Programs in one answer.
 pub const MOST: usize = 500;
+/// Programs that carry a VPN.
+const MOST_CARRIERS: usize = 16;
 /// Connections in one answer, and the room that one takes.
 pub const MOST_LINKS: usize = 1_500;
 pub const LINK_ROOM: usize = 75;
@@ -71,6 +73,10 @@ pub struct News {
     pub counting: bool,
     pub missed: bool,
     pub programs: Vec<Program>,
+    /// What these programs send was counted already, for the apps whose traffic a VPN carries.
+    pub carriers: Vec<u32>,
+    /// A VPN is on whose program isn't known, so amounts may be counted twice.
+    pub twice: bool,
 }
 
 /// One connection, as in `flows::Flow`.
@@ -260,8 +266,10 @@ impl Answer {
             }
             Self::News(news) => {
                 out.push(1);
-                out.extend([news.counting, news.missed].map(u8::from));
+                out.extend([news.counting, news.missed, news.twice].map(u8::from));
                 out.extend(news.seconds.to_le_bytes());
+                out.push(news.carriers.len().min(MOST_CARRIERS) as u8);
+                news.carriers.iter().take(MOST_CARRIERS).for_each(|pid| out.extend(pid.to_le_bytes()));
                 out.extend((news.programs.len() as u32).to_le_bytes());
                 for program in &news.programs {
                     out.extend(program.pid.to_le_bytes());
@@ -293,7 +301,11 @@ impl Answer {
         let answer = match rest.byte()? {
             0 => Self::Status(Status { events: rest.yes()?, missed: rest.yes()?, saves: rest.yes()?, brought: rest.yes()?, seconds: rest.long()? }),
             1 => {
-                let mut news = News { counting: rest.yes()?, missed: rest.yes()?, seconds: rest.number()?, programs: Vec::new() };
+                let (counting, missed, twice, seconds) = (rest.yes()?, rest.yes()?, rest.yes()?, rest.number()?);
+                let carriers = usize::from(rest.byte()?);
+                (carriers <= MOST_CARRIERS).then_some(())?;
+                let carriers = (0..carriers).map(|_| rest.number()).collect::<Option<_>>()?;
+                let mut news = News { counting, missed, twice, seconds, carriers, programs: Vec::new() };
                 let count = rest.number().filter(|&count| count as usize <= MOST)?;
                 for _ in 0..count {
                     let pid = rest.number()?;
@@ -339,7 +351,7 @@ mod tests {
 
     fn answers() -> Vec<Answer> {
         let one = Program { pid: 7, amount: Amount { down: 1 << 40, up: 3 }, opened: 2, path: "C:\\a.exe".into() };
-        let news = News { seconds: 3, counting: true, missed: true, programs: vec![one, Program::default()] };
+        let news = News { seconds: 3, counting: true, missed: true, programs: vec![one, Program::default()], carriers: vec![4, 50], twice: true };
         vec![Answer::Status(Status { events: true, missed: false, saves: true, brought: false, seconds: 1 << 40 }), Answer::News(news), Answer::Done(true), Answer::Links(links())]
     }
 
@@ -402,7 +414,7 @@ mod tests {
         for (from, all, bytes) in [(0, 10, 11), (u32::MAX, 10, 1), (0, MOST_BROUGHT as u32 + 1, 9), (0, 10, 0), (0, MOST_BROUGHT as u32, PIECE + 1)] {
             assert_eq!(bring(from, all, bytes), None, "{from} {all} {bytes}");
         }
-        let many = [&ANSWER[..], &[1, 1, 0], &[0; 4], &501u32.to_le_bytes()].concat();
+        let many = [&ANSWER[..], &[1, 1, 0, 0], &[0; 4], &[0], &501u32.to_le_bytes()].concat();
         assert_eq!(Answer::read(&many), None);
     }
 

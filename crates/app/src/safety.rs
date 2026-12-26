@@ -3,7 +3,7 @@
 //! pop-ups, and it never restarts anything.
 
 use std::{
-    env, fs,
+    fs,
     io::Write,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
@@ -21,13 +21,8 @@ use windows::Win32::System::{
     },
 };
 
-/// The window's own folder. It runs without administrator rights, so this is in the
-/// person's profile. `%ProgramData%\Alefwall` is for the later service.
-#[cfg_attr(feature = "trial", allow(dead_code))]
-pub fn folder() -> PathBuf {
-    let base = env::var_os("LOCALAPPDATA").map_or_else(env::temp_dir, PathBuf::from);
-    base.join(alefwall_core::DATA_FOLDER)
-}
+#[cfg_attr(feature = "trial", allow(unused_imports))]
+pub use alefwall_tray::folder;
 
 /// A small file that exists only while the window is opening.
 pub struct Opening(PathBuf);
@@ -260,7 +255,7 @@ mod tests {
     use super::*;
 
     fn empty_folder(name: &str) -> PathBuf {
-        let folder = env::temp_dir().join(format!("alefwall-test-{}-{name}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("alefwall-test-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         folder
