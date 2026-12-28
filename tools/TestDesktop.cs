@@ -73,19 +73,22 @@ public static class TestDesktop {
     LooksAtUsersDesktop++; return n;
   }
 
-  public static int Launch(string exe, string words = "") {
+  public static int Launch(string exe, string words = "", bool hidden = false) {
     if (File.Exists(stopFile)) throw new Exception("stop file present");
     if (++launches > limit) throw new Exception("launch limit reached");
     var si = new SI(); si.cb = Marshal.SizeOf(typeof(SI)); si.desktop = "WinSta0\\" + Name; PI pi;
+    if (hidden) si.flags = 1; // as programs that Windows asks about are started, with SW_HIDE
     // Suspended until it is inside the job, so it can never run outside it.
     if (!CreateProcessW(exe, new StringBuilder("\"" + exe + "\" " + words), IntPtr.Zero, IntPtr.Zero, false, 0x4 | 0x08000000, IntPtr.Zero, null, ref si, out pi)) throw new Exception("start failed: " + Marshal.GetLastWin32Error());
     if (!AssignProcessToJobObject(job, pi.process)) { TerminateProcess(pi.process, 5); throw new Exception("job"); }
     ResumeThread(pi.thread); CloseHandle(pi.thread); CloseHandle(pi.process); return pi.pid;
   }
 
+  // How the title of the window begins that is looked for.
+  public static string Title = "Alefwall";
   static IntPtr Find(int pid) {
     IntPtr f = IntPtr.Zero;
-    EnumDesktopWindows(mine, (h, l) => { int p; GetWindowThreadProcessId(h, out p); var t = new StringBuilder(80); GetWindowText(h, t, 80); if (p == pid && IsWindowVisible(h) && t.ToString().StartsWith("Alefwall")) f = h; return true; }, IntPtr.Zero);
+    EnumDesktopWindows(mine, (h, l) => { int p; GetWindowThreadProcessId(h, out p); var t = new StringBuilder(80); GetWindowText(h, t, 80); if (p == pid && IsWindowVisible(h) && t.ToString().StartsWith(Title)) f = h; return true; }, IntPtr.Zero);
     return f;
   }
   static T OnTestDesktop<T>(Func<T> work) {
@@ -123,6 +126,18 @@ public static class TestDesktop {
     });
   }
   [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, int m, IntPtr w, IntPtr l);
+  // Of a question by Windows' message box: which button Enter presses, and pressing one of them.
+  public static int EnterPresses(int pid) { return OnTestDesktop(() => { var r = new RECT(); IntPtr a; SendMessageTimeoutW(Find(pid), 0x400, IntPtr.Zero, ref r, 2, 3000, out a); return (int)((long)a & 0xffff); }); }
+  // Another program's window in front of everything, that puts itself back there again and again.
+  public static void StayInFront(int seconds) {
+    Stay(() => {
+      var h = CreateWindowExW(0x08080028, "STATIC", "Other words", 0x90000000, 0, 0, 4000, 3000, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); var w = Stopwatch.StartNew();
+      while (!done && w.Elapsed.TotalSeconds < seconds) { SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x13); Thread.Sleep(5); }
+      DestroyWindow(h);
+    });
+  }
+  [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr h);
+  public static void Press(int pid, int button) { PostMessageW(Find(pid), 0x111, new IntPtr(button), IntPtr.Zero); }
   // Presses the window's X, as a person would. Returns milliseconds until the program ended, or -1.
   public static double PressX(int pid) {
     var p = Process.GetProcessById(pid); var w = Stopwatch.StartNew(); PostMessageW(Find(pid), 0x10, IntPtr.Zero, IntPtr.Zero);

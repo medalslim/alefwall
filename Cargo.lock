@@ -157,10 +157,12 @@ dependencies = [
 
 [[package]]
 name = "alefwall"
-version = "0.9.5"
+version = "0.15.0"
 dependencies = [
  "alefwall-core",
  "alefwall-counter",
+ "alefwall-guard",
+ "alefwall-rules",
  "alefwall-service",
  "alefwall-tray",
  "alefwall-watch",
@@ -173,23 +175,59 @@ dependencies = [
 
 [[package]]
 name = "alefwall-core"
-version = "0.9.5"
+version = "0.15.0"
 dependencies = [
  "windows 0.101.0",
 ]
 
 [[package]]
 name = "alefwall-counter"
-version = "0.9.5"
+version = "0.15.0"
 dependencies = [
  "alefwall-core",
  "embed-resource",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "alefwall-engine"
+version = "0.15.0"
+dependencies = [
+ "alefwall-rules",
+]
+
+[[package]]
+name = "alefwall-guard"
+version = "0.15.0"
+dependencies = [
+ "alefwall-core",
+ "alefwall-counter",
+ "alefwall-engine",
+ "alefwall-rules",
+ "alefwall-service",
+ "alefwall-wfp",
+ "embed-resource",
+ "serde",
+ "serde_json",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "alefwall-probe"
+version = "0.15.0"
+dependencies = [
+ "alefwall-engine",
+ "alefwall-guard",
+ "alefwall-recovery",
+ "alefwall-rules",
+ "alefwall-service",
+ "alefwall-wfp",
  "windows 0.101.0",
 ]
 
 [[package]]
 name = "alefwall-recovery"
-version = "0.9.5"
+version = "0.15.0"
 dependencies = [
  "alefwall-core",
  "embed-resource",
@@ -197,8 +235,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "alefwall-rules"
+version = "0.15.0"
+dependencies = [
+ "alefwall-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "alefwall-service"
-version = "0.9.5"
+version = "0.15.0"
 dependencies = [
  "alefwall-core",
  "alefwall-counter",
@@ -209,9 +256,11 @@ dependencies = [
 
 [[package]]
 name = "alefwall-tray"
-version = "0.9.5"
+version = "0.15.0"
 dependencies = [
  "alefwall-core",
+ "alefwall-guard",
+ "alefwall-rules",
  "alefwall-service",
  "alefwall-watch",
  "embed-resource",
@@ -220,9 +269,20 @@ dependencies = [
 
 [[package]]
 name = "alefwall-watch"
-version = "0.9.5"
+version = "0.15.0"
 dependencies = [
  "alefwall-core",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "alefwall-wfp"
+version = "0.15.0"
+dependencies = [
+ "alefwall-core",
+ "alefwall-engine",
+ "alefwall-recovery",
+ "alefwall-rules",
  "windows 0.101.0",
 ]
 

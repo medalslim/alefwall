@@ -5,7 +5,7 @@
 #[derive(Clone, Copy, PartialEq)]
 enum Needs {
     Nothing,
-    /// Alefwall really blocks apps. It doesn't yet.
+    /// There is a guard, so apps can really be blocked.
     Blocking,
     /// This PC has had a VPN.
     Vpn,
@@ -28,10 +28,10 @@ const ALL: [(Needs, &str); 12] = [
 ];
 
 /// The tip after this one, going round, so each is shown before any comes back.
-pub fn next(after: usize, vpn: bool) -> usize {
+pub fn next(after: usize, vpn: bool, blocks: bool) -> usize {
     let holds = |i: &usize| match ALL[*i].0 {
         Needs::Nothing => true,
-        Needs::Blocking => false,
+        Needs::Blocking => blocks,
         Needs::Vpn => vpn,
     };
     let round = (1..=ALL.len()).map(|step| (after % ALL.len() + step) % ALL.len());
@@ -51,13 +51,14 @@ mod tests {
         let mut seen = Vec::new();
         let mut tip = 0;
         for _ in 0..11 {
-            tip = next(tip, true);
+            tip = next(tip, true, false);
             seen.push(tip);
         }
         seen.sort();
         assert_eq!(seen, [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
-        assert_eq!(next(11, false), 2, "no VPN tip without a VPN");
-        assert!(next(usize::MAX, true) < ALL.len(), "a strange saved number is fine");
+        assert_eq!(next(11, false, false), 2, "no VPN tip without a VPN");
+        assert_eq!(next(0, true, true), 1, "about blocking, where apps can be blocked");
+        assert!(next(usize::MAX, true, true) < ALL.len(), "a strange saved number is fine");
     }
 
     #[test]

@@ -13,6 +13,7 @@ use std::{
 };
 
 use windows::Win32::System::{
+    Memory::{GetProcessHeap, HEAP_FLAGS, HeapCompact},
     ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX},
     SystemInformation::GetLocalTime,
     Threading::{
@@ -66,6 +67,11 @@ impl Default for Settings {
             list: false,
         }
     }
+}
+
+/// Whether this person has never opened Alefwall. The icon near the clock may have been there.
+pub fn first_time(folder: &Path) -> bool {
+    ["settings.txt", "settings-damaged.txt", "window.txt", "groups.txt", "history.txt", "makers.txt", "fine.txt"].iter().all(|file| !folder.join(file).exists())
 }
 
 impl Settings {
@@ -183,6 +189,17 @@ pub struct Usage {
     pub handles: u32,
 }
 
+/// Hands memory that nothing uses any more back to Windows, which by itself waits with it for
+/// a while. Takes a fifth of a millisecond.
+pub fn give_back() {
+    // SAFETY: this process's own heap, and nothing in use moves.
+    unsafe {
+        if let Ok(heap) = GetProcessHeap() {
+            HeapCompact(heap, HEAP_FLAGS(0));
+        }
+    }
+}
+
 pub fn usage() -> Usage {
     let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
     let mut handles = 0;
@@ -280,6 +297,23 @@ mod tests {
         assert!(unfinished);
         opening.finished();
         assert!(!Opening::begin(&folder).1);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_somebody_new_is_asked_how_to_start() {
+        let folder = empty_folder("first");
+        assert!(first_time(&folder.join("not there")));
+        // The icon near the clock and a start that ended too early leave these.
+        fs::write(folder.join("vpn"), "").unwrap();
+        let _ = Opening::begin(&folder);
+        log_faults(folder.clone());
+        assert!(first_time(&folder));
+        for file in ["settings.txt", "settings-damaged.txt", "window.txt", "groups.txt", "history.txt"] {
+            fs::write(folder.join(file), "").unwrap();
+            assert!(!first_time(&folder), "{file}");
+            fs::remove_file(folder.join(file)).unwrap();
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 

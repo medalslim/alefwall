@@ -1,10 +1,50 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/core", "crates/counter", "crates/recovery", "crates/service", "crates/tray", "crates/watch"]
+members = ["crates/core", "crates/recovery", "crates/counter", "crates/watch", "crates/rules", "crates/engine", "crates/wfp", "crates/guard", "crates/probe", "crates/service", "crates/tray", "crates/app"]
 
 [workspace.package]
-version = "0.9.5"
+version = "0.15.0"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/medalslim/alefwall"
 publish = false
+
+# Tests need little of this, and it would fill the disk.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+# Picture formats, web addresses and the like: seldom or never at work here, so small counts more
+# than fast.
+[profile.release.package]
+resvg = { opt-level = "z" }
+usvg = { opt-level = "z" }
+tiny-skia = { opt-level = "z" }
+tiny-skia-path = { opt-level = "z" }
+zune-jpeg = { opt-level = "z" }
+image = { opt-level = "z" }
+image-webp = { opt-level = "z" }
+gif = { opt-level = "z" }
+png = { opt-level = "z" }
+fdeflate = { opt-level = "z" }
+svgtypes = { opt-level = "z" }
+roxmltree = { opt-level = "z" }
+simplecss = { opt-level = "z" }
+muda = { opt-level = "z" }
+webbrowser = { opt-level = "z" }
+url = { opt-level = "z" }
+idna = { opt-level = "z" }
+icu_normalizer = { opt-level = "z" }
+icu_properties = { opt-level = "z" }
+accesskit = { opt-level = "z" }
+accesskit_consumer = { opt-level = "z" }
+accesskit_windows = { opt-level = "z" }
+accesskit_winit = { opt-level = "z" }
+chrono = { opt-level = "z" }
+fontdb = { opt-level = "z" }
+imagesize = { opt-level = "z" }
+data-url = { opt-level = "z" }
+weezl = { opt-level = "z" }
+kurbo = { opt-level = "z" }
+strict-num = { opt-level = "z" }
+arboard = { opt-level = "z" }

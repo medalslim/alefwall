@@ -2,10 +2,14 @@
 
 Usage: python -I tools/pack_companies.py ip2asn-combined.tsv.gz
 The table is only read as data. Lines that make no sense stop the run.
-File: "ALEFCO1\\n", then four counts (u32): places of version 4, of version 6, owners, bytes
-of names. Then the starts of version 4 (u32), their owners (u24), the starts of version 6
-(first 48 bits), their owners (u24), where each owner's text begins (u24), and the texts:
-two letters for the country, then the name. All little-endian."""
+File: "ALEFCO2\\n", then four counts (u32): places of version 4, of version 6, owners, bytes
+of names. Places are in groups of 64. Each group of version 4 has its first start (u32) and
+where it begins (u24), then the same for version 6 (first 48 bits, u24). Then where each
+owner's text begins (u24), and the texts: two letters for the country, then the name. Then
+the groups: for each place its owner, the most common ones first, and how far it is to the
+next place. Numbers there take 7 bits of each byte, and the 8th says that more follow. A
+distance is one byte, 6 bits for how often it is doubled and 2 for 1, 3, 5 or a number
+that follows. All little-endian."""
 import collections, gzip, ipaddress, pathlib, re, struct, sys
 
 ENDINGS = r"(?:incorporated|inc|llc|l\.l\.c|ltd|limited|corporation|corp|co|gmbh|ag|ab|as|a/s|oy|oyj|bv|b\.v|nv|n\.v|sa|s\.a|sas|s\.a\.s|srl|s\.r\.l|spa|s\.p\.a|plc|pty|pte|pvt|kg|ltda|s/a|llp|lp|kk|k\.k)"
@@ -93,10 +97,42 @@ for land, name in owners:
 begins.append(len(texts))
 assert len(owners) < 1 << 24 and len(texts) < 1 << 24
 three = lambda n: n.to_bytes(3, "little")
-packed = b"ALEFCO1\n" + struct.pack("<4I", len(v4), len(v6), len(owners), len(texts))
-packed += b"".join(struct.pack("<I", start) for start, _ in v4) + b"".join(three(number[o]) for _, o in v4)
-packed += b"".join(start.to_bytes(6, "little") for start, _ in v6) + b"".join(three(number[o]) for _, o in v6)
-packed += b"".join(map(three, begins)) + texts
+
+
+def small(n):
+    """7 bits in each byte."""
+    out = bytearray()
+    while n > 127:
+        out.append(n & 127 | 128)
+        n >>= 7
+    return out + bytes([n])
+
+
+def far(n):
+    twice = (n & -n).bit_length() - 1
+    odd = n >> twice
+    return bytes([twice | {1: 0, 3: 1, 5: 2}.get(odd, 3) << 6]) + (small(odd) if odd > 5 else b"")
+
+
+groups = bytearray()
+
+
+def group(rows, size):
+    index = b""
+    for at in range(0, len(rows), 64):
+        some = rows[at:at + 64]
+        index += some[0][0].to_bytes(size, "little") + three(len(groups))
+        for i, (start, owner) in enumerate(some):
+            groups.extend(small(number[owner]))
+            if i + 1 < len(some):
+                groups.extend(far(some[i + 1][0] - start))
+    return index
+
+
+packed = b"ALEFCO2\n" + struct.pack("<4I", len(v4), len(v6), len(owners), len(texts))
+packed += group(v4, 4) + group(v6, 6)
+assert len(groups) < 1 << 24
+packed += b"".join(map(three, begins)) + texts + groups
 out = pathlib.Path(__file__).resolve().parent.parent / "crates/core/src/companies.bin"
 out.write_bytes(packed)
 print(f"{lines} lines; {len(v4)} + {len(v6)} places, {len(owners)} owners, {len(texts)} bytes of names; {len(packed)} bytes")

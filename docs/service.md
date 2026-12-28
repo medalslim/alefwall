@@ -1,8 +1,8 @@
 # The service and the icon near the clock
 
 `alefwall-service.exe` watches connections and counts data all the time, also when the window is
-closed. It only watches. It has no code to block, filter or change anything on the network, and
-there is no question that could ask it to. `crates/service/tests/only_watches.rs` checks that.
+closed. It only watches. Blocking is the work of [the guard](guard.md), a service of its own. This one has no code
+to block, filter or change anything on the network, and there is no question that could ask it to. `crates/service/tests/only_watches.rs` checks that.
 
 Its automatic tests run in practice folders with made-up events. What was checked in real use is at the
 end.
@@ -58,13 +58,14 @@ first one.
 ## The icon
 
 `alefwall-tray.exe` shows what the service said last, never a guess. Grey means that Alefwall is off: it
-shows activity and blocks nothing. Red means that something is wrong, and pointing at it says what. A
-click opens the window, and so does its menu, which can also hide the icon. The service goes on without
-it. Settings has the switches for the icon and for starting it with Windows.
+shows activity and blocks nothing. Green means that it blocks the apps you chose, and amber that it is
+paused. Red means that something is wrong, and pointing at it says what. A
+click opens the window, and so does its menu. While Alefwall blocks, the menu can pause it or turn it off.
+While it's off, it can turn it on or hide the icon. The service goes on without the icon. Settings has the switches for the icon and for starting it with Windows.
 
 ## Checked in real use
 
-On one PC with Windows 11 and Mullvad: the install, the start as `LocalService`, and counting from
+On one PC with Windows 11: the install, the start as `LocalService`, and counting from
 Windows' real events. The amounts were a little below those of the network card, which also counts the
 headers around the data.
 

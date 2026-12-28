@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use alefwall_core::{PIPE_NAME, exact::open_as};
+use alefwall_core::{PIPE_NAME, exact::open_for};
 use alefwall_watch::net;
 use windows::{
     Win32::{
@@ -31,6 +31,9 @@ const TRUSTED: [&str; 3] = ["S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418
 /// Rights to change something: write or add, delete, change the rights, take over, and the
 /// general ones for writing or everything.
 const CHANGE: u32 = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000;
+/// What lets others move, rename or take over what lies in a folder. To add something new there
+/// isn't enough for that.
+const MOVE: u32 = 0x40 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000;
 /// Our programs are far smaller.
 const LARGEST: u64 = 200 * 1024 * 1024;
 
@@ -90,7 +93,7 @@ pub fn fingerprint(path: &Path) -> Option<String> {
 }
 
 fn fingerprint_up_to(path: &Path, largest: u64) -> Option<String> {
-    let file = File::options().read(true).share_mode(FILE_SHARE_READ.0).open(open_as(path)?).ok()?;
+    let file = open_for(path, 0x8000_0000, FILE_SHARE_READ)?;
     let mut file = file.take(largest + 1);
     let mut hash = BCRYPT_HASH_HANDLE::default();
     let mut print = [0; 32];
@@ -118,8 +121,20 @@ pub fn only_administrators_change(path: &Path) -> bool {
     only_these_change(path, &[])
 }
 
+/// Whether only administrators and Windows can put another file at this path. Whoever can move
+/// any of the folders above it could do that too.
+pub fn only_administrators_replace(path: &Path) -> bool {
+    let above: Vec<_> = path.ancestors().skip(1).filter(|folder| folder.file_name().is_some()).collect();
+    let Some((folder, higher)) = above.split_first() else { return false };
+    only_administrators_change(path) && only_administrators_change(folder) && higher.iter().all(|folder| nobody_may(folder, &[], MOVE))
+}
+
 /// The same, with others who may.
 pub fn only_these_change(path: &Path, others: &[&str]) -> bool {
+    nobody_may(path, others, CHANGE)
+}
+
+fn nobody_may(path: &Path, others: &[&str], what_not: u32) -> bool {
     let link = File::options()
         .access_mode(0x80)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
@@ -136,7 +151,7 @@ pub fn only_these_change(path: &Path, others: &[&str]) -> bool {
     unsafe {
         let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
         let asked = GetNamedSecurityInfoW(&HSTRING::from(path), SE_FILE_OBJECT, what, Some(&mut owner), None, Some(&mut rules), None, &mut all);
-        let closed = asked == ERROR_SUCCESS && trusted(owner, &[]) && !rules.is_null() && closed(rules, others);
+        let closed = asked == ERROR_SUCCESS && trusted(owner, &[]) && !rules.is_null() && closed(rules, others, what_not);
         LocalFree(Some(HLOCAL(all.0)));
         closed
     }
@@ -144,7 +159,7 @@ pub fn only_these_change(path: &Path, others: &[&str]) -> bool {
 
 /// # Safety
 /// The list must be a valid one.
-unsafe fn closed(rules: *const ACL, others: &[&str]) -> bool {
+unsafe fn closed(rules: *const ACL, others: &[&str], what_not: u32) -> bool {
     // SAFETY: the caller's promise, and Windows gives only entries that are there.
     unsafe {
         (0..u32::from((*rules).AceCount)).all(|at| {
@@ -160,7 +175,7 @@ unsafe fn closed(rules: *const ACL, others: &[&str]) -> bool {
                 return false;
             }
             let allows = &*entry.cast::<ACCESS_ALLOWED_ACE>();
-            allows.Mask & CHANGE == 0 || trusted(PSID((&raw const allows.SidStart).cast_mut().cast()), others)
+            allows.Mask & what_not == 0 || trusted(PSID((&raw const allows.SidStart).cast_mut().cast()), others)
         })
     }
 }
@@ -213,6 +228,13 @@ mod tests {
         assert_eq!(fingerprint_up_to(&file, 3), fingerprint(&file));
         assert_eq!(fingerprint_up_to(&file, 2), None, "never of a part only");
         assert!(!only_administrators_change(&file), "a person's own file");
+        assert!(!only_administrators_replace(&file));
+        let windows = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        assert!(only_administrators_replace(&windows.join("System32\\svchost.exe")));
+        // Anyone may make folders in here, and nobody can move Windows' own.
+        let shared = std::path::PathBuf::from(std::env::var_os("ProgramData").unwrap());
+        assert!(!only_administrators_change(&shared) && nobody_may(&shared, &[], MOVE));
+        assert!(!nobody_may(&std::env::temp_dir(), &[], MOVE));
         std::fs::remove_file(&file).unwrap();
         assert_eq!(fingerprint(&file), None);
         assert!(!only_administrators_change(&file));

@@ -23,8 +23,9 @@ mod events;
 #[cfg(feature = "trial")]
 #[path = "made_up.rs"]
 mod events;
-mod fence;
-mod manage;
+#[cfg_attr(feature = "trial", allow(dead_code))]
+mod heard;
+mod install;
 mod people;
 mod server;
 mod watch;
@@ -34,9 +35,9 @@ mod windows_service;
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["--install"] => ExitCode::from(manage::install()),
-        ["--remove"] => ExitCode::from(manage::remove(false)),
-        ["--remove", "--with-history"] => ExitCode::from(manage::remove(true)),
+        ["--install"] => ExitCode::from(install::install()),
+        ["--remove"] => ExitCode::from(install::remove(false)),
+        ["--remove", "--with-history"] => ExitCode::from(install::remove(true)),
         #[cfg(feature = "trial")]
         ["--practice", folder, pipe] => practice(folder.into(), pipe.into()),
         #[cfg(not(feature = "trial"))]
@@ -89,7 +90,7 @@ fn practice(folder: std::path::PathBuf, pipe: String) -> ExitCode {
     let Some(me) = me else { return ExitCode::from(2) };
     static ME: OnceLock<String> = OnceLock::new();
     let me = ME.get_or_init(|| me);
-    let fence: books::Fence = |folder, sid| fence::fence_for(folder, sid, ME.get().unwrap());
+    let fence: books::Fence = |folder, sid| alefwall_service::fence::fence_for(folder, sid, ME.get().unwrap());
     let orders = orders();
     thread::spawn(|| {
         let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());

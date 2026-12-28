@@ -47,6 +47,16 @@ fn system() -> &'static str {
     })
 }
 
+/// Windows' own folder.
+pub fn windows_folder() -> &'static str {
+    system().rsplit_once('\\').map_or("", |(folder, _)| folder)
+}
+
+pub fn in_windows_folder(path: &str) -> bool {
+    let folder = windows_folder();
+    !folder.is_empty() && programs::small(path).strip_prefix(folder).is_some_and(|rest| rest.starts_with('\\'))
+}
+
 fn is_service_host(path: &Path) -> bool {
     programs::small(&text(path)).strip_prefix(system()) == Some("\\svchost.exe") && !system().is_empty()
 }
@@ -75,10 +85,23 @@ pub fn program_files() -> Option<&'static Path> {
     FOLDER.get_or_init(read).as_deref()
 }
 
+/// Its place inside this folder of installed programs.
+fn place_in(folder: &str, path: &str) -> Option<String> {
+    let folder = programs::small(&format!("{}\\{folder}\\", program_files()?.to_string_lossy()));
+    programs::small(path).strip_prefix(&folder).filter(|rest| !rest.contains("..") && !is_odd(path)).map(String::from)
+}
+
 fn in_mullvads_folder(path: &str) -> bool {
-    let Some(folder) = program_files() else { return false };
-    let folder = programs::small(&format!("{}\\mullvad vpn\\", folder.to_string_lossy()));
-    programs::small(path).strip_prefix(&folder).is_some_and(|rest| !rest.contains("..") && !is_odd(path))
+    place_in("mullvad vpn", path).is_some()
+}
+
+fn is_meshs_place(path: &str) -> bool {
+    place_in("tailscale", path).is_some_and(|rest| rest == "tailscaled.exe")
+}
+
+/// The program that wraps the packets of a mesh network, in the place where it is installed.
+pub fn is_mesh(path: &str, signature: &Signature) -> bool {
+    matches!(signature, Signature::Valid(by) if by == "Tailscale Inc.") && is_meshs_place(path)
 }
 
 /// Mullvad's own program, in the place where it is installed. Its folder alone proves nothing.
@@ -93,16 +116,20 @@ pub struct Own(HashMap<PathBuf, (Stamp, bool)>);
 
 impl Own {
     pub fn is(&mut self, path: &Path) -> bool {
-        let text = text(path);
-        if !in_mullvads_folder(&text) {
-            return false;
-        }
+        in_mullvads_folder(&text(path)) && self.check(path, is_mullvad)
+    }
+
+    pub fn is_mesh(&mut self, path: &Path) -> bool {
+        is_meshs_place(&text(path)) && self.check(path, is_mesh)
+    }
+
+    fn check(&mut self, path: &Path, own: fn(&str, &Signature) -> bool) -> bool {
         let Some(stamp) = Stamp::of(path) else { return false };
         if let Some((then, own)) = self.0.get(path) && *then == stamp {
             return *own;
         }
         let signature = signature::check(path);
-        let own = is_mullvad(&text, &signature) && Stamp::of(path) == Some(stamp);
+        let own = own(&text(path), &signature) && Stamp::of(path) == Some(stamp);
         // If it couldn't be read, the next look tries again.
         if signature != Signature::Unknown {
             self.0.insert(path.into(), (stamp, own));
@@ -151,6 +178,12 @@ mod tests {
         for path in ["q:\\program files\\mullvad vpn\\x.exe", "c:\\users\\a\\c:\\program files\\mullvad vpn\\x.exe", "\\\\pc\\c\\program files\\mullvad vpn\\x.exe", &format!("{folder}\\Mullvad VPN\\..\\Other\\x.exe"), &format!("{folder}\\Mullvad VPN 2\\x.exe")] {
             assert!(!is_mullvad(path, &by), "{path}");
         }
+        let mesh = Signature::Valid("Tailscale Inc.".into());
+        assert!(is_mesh(&format!("{folder}\\Tailscale\\tailscaled.exe"), &mesh) && !is_mesh(&format!("{folder}\\Tailscale\\tailscaled.exe"), &by));
+        for path in ["\\Tailscale\\x\\tailscaled.exe", "\\Tailscale\\other.exe", "\\Tailscale\\..\\x\\tailscaled.exe", "\\Tailscale.\\tailscaled.exe"] {
+            assert!(!is_mesh(&format!("{folder}{path}"), &mesh), "{path}");
+        }
+        assert!(!is_mesh("C:\\Users\\x\\Tailscale\\tailscaled.exe", &mesh));
         let mut own = Own::default();
         assert!(!own.is(Path::new(&there)) && !own.is(&std::env::current_exe().unwrap()) && own.0.is_empty());
     }

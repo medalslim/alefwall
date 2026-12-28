@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::safety::{contained, locked};
+use crate::safety::{contained, give_back, locked};
 
 /// Reading may fail this often in `SPELL`. After that it stops, because it will not get better.
 const MOST_FAULTS: usize = 5;
@@ -43,6 +43,10 @@ impl<T> Slot<T> {
     }
 }
 
+/// How many looks there were.
+#[cfg(feature = "trial")]
+pub static LOOKS: AtomicU64 = AtomicU64::new(0);
+
 pub struct Feed<T> {
     slot: Arc<Slot<T>>,
     seen: u64,
@@ -59,6 +63,8 @@ impl<T: Clone + PartialEq + Send + 'static> Feed<T> {
         let run = move || {
             let mut faults: Vec<Instant> = Vec::new();
             loop {
+                #[cfg(feature = "trial")]
+                LOOKS.fetch_add(1, Ordering::Relaxed);
                 if let Some(new) = contained(&mut source) {
                     // The lock is held only to put finished values in place.
                     let mut values = locked(&mine.values);
@@ -74,7 +80,13 @@ impl<T: Clone + PartialEq + Send + 'static> Feed<T> {
                     return mine.set_health(Health::Stopped);
                 }
                 mine.set_health(if faults.is_empty() { Health::Fine } else { Health::Shaky });
+                // Each look leaves gaps between what stays, and over hours they would add up.
+                #[cfg(feature = "trial")]
+                let give_back = || if crate::trial::number::<u8>("ALEFWALL_TRIAL_HOARD").is_none() { give_back() };
+                give_back();
                 // A word from the window means: look again now.
+                #[cfg(feature = "trial")]
+                let each = || crate::trial::hurried(each());
                 if closed.recv_timeout(each()) == Err(RecvTimeoutError::Disconnected) {
                     return;
                 }

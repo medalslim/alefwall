@@ -133,6 +133,11 @@ impl Rule {
         self.program.as_deref().is_some_and(|program| program != "system") && self.service.is_none() && self.package.is_none()
     }
 
+    /// It lets others in to this program, is for it alone, and can be changed on this PC.
+    pub fn lets_in_to(&self, file: &str) -> bool {
+        self.allow && self.place == Place::Here && self.is_tied() && !is_odd(file) && self.program.as_ref().is_some_and(|program| self.is_for(program, &file.to_lowercase()) == Fit::Yes)
+    }
+
     fn is_for(&self, program: &str, file: &str) -> Fit {
         if !self.winding {
             return Fit::from(file == program);
@@ -206,6 +211,42 @@ impl From<bool> for Fit {
     fn from(yes: bool) -> Self {
         if yes { Self::Yes } else { Self::No }
     }
+}
+
+/// Whether a rule, as Windows keeps it, is turned on.
+pub fn is_on(text: &str) -> bool {
+    text.split('|').any(|part| part.eq_ignore_ascii_case("Active=TRUE"))
+}
+
+/// The same text as if it were turned on.
+pub fn turned_on(text: &str) -> String {
+    text.split('|').map(|part| if part.to_ascii_lowercase().starts_with("active=") { "Active=TRUE" } else { part }).collect::<Vec<_>>().join("|")
+}
+
+/// Whether both say the same, apart from being on or off.
+pub fn is_same(one: &str, other: &str) -> bool {
+    let parts = |text: &str| {
+        let whole = turned_on(text);
+        // The first part is only the kind of writing.
+        let mut parts: Vec<String> = whole.split('|').skip(1).filter(|part| !part.is_empty()).map(String::from).collect();
+        parts.sort_unstable();
+        parts
+    };
+    parts(one) == parts(other)
+}
+
+/// Its protocol, ports and kinds of network in a few words.
+pub fn about(text: &str) -> String {
+    let all = |what: &str| text.split('|').filter_map(|part| part.split_once('=')).filter(|(name, _)| name.starts_with(what)).map(|(_, value)| value).collect::<Vec<_>>();
+    let ports = all("LPort");
+    let kind = match all("Protocol")[..] {
+        ["6"] => "TCP",
+        ["17"] => "UDP",
+        _ => "all kinds",
+    };
+    let networks = all("Profile").join(" and ").to_lowercase();
+    let ports = if ports.is_empty() { "every port".into() } else { format!("port {}", ports.join(", ")) };
+    format!("{kind}, {ports}, {} networks", if networks.is_empty() { "all" } else { &networks })
 }
 
 fn one_of(value: &str, yes: &str, no: &str) -> Option<bool> {
@@ -457,6 +498,28 @@ mod tests {
 
     fn reach(rules: &[&str], door: &Door) -> Reach {
         wall(rules).answer(door).reach
+    }
+
+    #[test]
+    fn a_rule_is_the_same_on_or_off_and_never_with_another_word() {
+        let on = "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|Profile=Private|Profile=Public|LPort=80|App=C:\\a.exe|Name=A|";
+        let off = on.replace("TRUE", "FALSE").replace("v2.33", "v2.34");
+        assert!(is_on(on) && !is_on(&off) && is_same(on, &off) && is_on(&turned_on(&off)));
+        for other in [on.replace("=80", "=81"), on.replace("a.exe", "b.exe"), on.replace("Profile=Public|", ""), on.replace("Allow", "Block"), format!("{on}RA4=192.0.2.1|")] {
+            assert!(!is_same(on, &other), "{other}");
+        }
+        assert_eq!(about(on), "UDP, port 80, private and public networks");
+        assert_eq!(about("v2.33|App=x|"), "all kinds, every port, all networks");
+    }
+
+    #[test]
+    fn only_a_programs_own_rules_let_in_to_it() {
+        let lets = |text: &str, place| Rule::read("r", place, &format!("v2.33|Active=TRUE|Dir=In|{text}|")).unwrap().is_some_and(|rule| rule.lets_in_to("C:\\Apps\\A.exe"));
+        assert!(lets("Action=Allow|App=c:\\apps\\a.exe", Place::Here));
+        assert!(!lets("Action=Allow|App=c:\\apps\\a.exe", Place::Policy));
+        for text in ["Action=Block|App=c:\\apps\\a.exe", "Action=Allow", "Action=Allow|App=c:\\apps\\b.exe", "Action=Allow|App=c:\\apps\\a.exe|Svc=x", "Action=Allow|App=c:\\apps\\a.exe|PFN=x_y", "Action=Allow|App=c:\\apps\\x\\..\\a.exe", "Action=Allow|App=%x%\\a.exe"] {
+            assert!(!lets(text, Place::Here), "{text}");
+        }
     }
 
     #[test]

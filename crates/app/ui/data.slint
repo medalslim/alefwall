@@ -1,0 +1,167 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Glass, Pane, Press, Label, Soft, AppIcon, Quiet, QuietSoft } from "parts.slint";
+
+// One name on the My data page: a company or an app, how much, and its shade in the ring.
+// The shade is -1 for stripes. Without an app the number is -1.
+export struct DataRow { name: string, note: string, amount: string, share: string, shade: int, icon: string, app: int, opens: bool }
+
+// Two words, of which one is on.
+component Either inherits HorizontalLayout {
+    in property <[string]> names;
+    in property <bool> second;
+    in property <length> gap;
+    callback choose(bool);
+    height: 40px;
+    accessible-role: groupbox;
+    for name[i] in root.names: Press {
+        property <bool> on: root.second == (i == 1);
+        label: name;
+        accessible-role: tab;
+        chosen: self.on;
+        radius: 20px;
+        activated => { root.choose(i == 1); }
+        if self.on: Pane { width: parent.width; height: parent.height; radius: 20px; }
+        HorizontalLayout {
+            padding-left: root.gap;
+            padding-right: root.gap;
+            Quiet { accessible-role: none; text: name; font-weight: 600; color: root.second == (i == 1) ? Theme.text : Theme.dim; overflow: clip; }
+        }
+    }
+}
+
+component Line inherits Press {
+    in property <DataRow> item;
+    in property <bool> focus-me;
+    radius: 12px;
+    height: 54px;
+    label: item.name + ", " + item.amount + ", " + item.share + (item.note != "" ? ". " + item.note : "");
+    hint: item.app >= 0 ? "Opens a menu" : item.opens ? "Shows more" : "";
+    over: item.app >= 0 || item.opens ? Theme.hover : transparent;
+    changed focus-me => { if (self.focus-me) { self.take-focus(); } }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Image { accessible-role: none; width: 12px; height: 12px; source: Glass.dot(root.item.shade, 12, 1px / 1phx); }
+        }
+        if root.item.icon != "" || root.item.app >= 0: VerticalLayout { alignment: center; AppIcon { size: 30px; app: root.item.icon; } }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Quiet { accessible-role: none; text: root.item.name; font-weight: 600; }
+            if root.item.note != "": QuietSoft { accessible-role: none; text: root.item.note; font-size: 12px; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Quiet { accessible-role: none; text: root.item.amount; font-weight: 600; horizontal-alignment: right; overflow: clip; }
+            QuietSoft { accessible-role: none; text: root.item.share; font-size: 12px; horizontal-alignment: right; overflow: clip; }
+        }
+        VerticalLayout {
+            width: 8px;
+            alignment: center;
+            if root.item.opens: QuietSoft { accessible-role: none; text: "›"; font-size: 18px; overflow: clip; }
+        }
+    }
+}
+
+export component DataPage inherits Rectangle {
+    in property <bool> tiny;
+    in property <length> pad;
+    // Why there is nothing to show. Empty if there is.
+    in property <string> waits;
+    in property <[DataRow]> rows;
+    in property <string> when;
+    in property <string> amount;
+    in property <string> whom;
+    in property <string> inside;
+    in property <string> notes;
+    in property <int> turn;
+    in property <int> focus-row: -1;
+    in-out property <bool> received;
+    in-out property <bool> by-app;
+    in-out property <bool> today;
+    callback look();
+    callback open(row: int);
+    callback back();
+    callback menu-for(row: int, app: int, x: length, y: length);
+    property <length> side: self.width < 560px ? 164px : self.width < 780px ? 200px : 252px;
+    clip: true;
+
+    ScrollView {
+        width: root.width;
+        height: root.height;
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        VerticalLayout {
+            padding: root.pad;
+            padding-top: 16px;
+            alignment: start;
+            Text { text: "Where has my data gone?"; color: Theme.text; font-size: 26px; font-weight: 600; letter-spacing: -0.5px; wrap: word-wrap; min-height: 44px; vertical-alignment: center; accessible-role: text; }
+            Text { text: root.received ? "How much this PC received, and whose network it came from. Alefwall can't see what was in it." : "How much this PC sent, and whose network it went to. Alefwall can't see what was in it."; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+            Rectangle { height: 14px; }
+            if root.waits != "": Text { text: root.waits; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+            if root.waits == "": HorizontalLayout {
+                alignment: start;
+                spacing: root.tiny ? 6px : 20px;
+                Either { names: ["Sent", "Received"]; second: root.received; gap: root.tiny ? 9px : 16px; choose(on) => { root.received = on; root.look(); } }
+                Either { names: ["By company", "By app"]; second: root.by-app; gap: root.tiny ? 9px : 16px; choose(on) => { root.by-app = on; root.look(); } }
+                Either { names: ["7 days", "Today"]; second: root.today; gap: root.tiny ? 9px : 16px; choose(on) => { root.today = on; root.look(); } }
+            }
+            if root.waits == "": Rectangle { height: 18px; }
+            if root.waits == "": HorizontalLayout {
+                spacing: root.tiny ? 12px : 32px;
+                VerticalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: root.side;
+                        height: root.side;
+                        accessible-role: text;
+                        accessible-label: root.when + ": " + root.amount + " " + root.whom;
+                        Image { accessible-role: none; width: root.side; height: root.side; source: Glass.ring(root.turn, root.side / 1px, 1px / 1phx); }
+                        VerticalLayout {
+                            width: root.side * 0.68;
+                            alignment: center;
+                            spacing: 2px;
+                            Soft { text: root.when; font-size: 12px; horizontal-alignment: center; }
+                            Label { text: root.amount; font-size: root.side < 200px ? 18px : 24px; font-weight: 600; horizontal-alignment: center; }
+                            if root.whom != "": Soft { text: root.whom; font-size: 12px; horizontal-alignment: center; }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    max-width: 620px;
+                    alignment: start;
+                    if root.inside != "": Press {
+                        height: 44px;
+                        label: "Back from " + root.inside;
+                        activated => { root.back(); }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 12px;
+                            Soft { text: "‹"; font-size: 18px; overflow: clip; }
+                            Label { text: root.inside; font-size: 15px; font-weight: 600; horizontal-stretch: 1; }
+                        }
+                    }
+                    for one[at] in root.rows: line := Line {
+                        item: one;
+                        focus-me: root.focus-row == at;
+                        activated => {
+                            if (one.app >= 0) {
+                                root.menu-for(at, one.app, line.absolute-position.x + 48px, line.absolute-position.y + 46px);
+                            } else if (one.opens) {
+                                root.open(at);
+                            }
+                        }
+                        menu(x, y) => { if (one.app >= 0) { root.menu-for(at, one.app, x, y); } }
+                    }
+                }
+            }
+            if root.waits == "" && root.notes != "": Rectangle { height: 18px; }
+            if root.waits == "" && root.notes != "": Text { text: root.notes; color: Theme.dim; font-size: 13px; wrap: word-wrap; accessible-role: text; }
+        }
+    }
+}

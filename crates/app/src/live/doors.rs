@@ -5,7 +5,10 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     net::IpAddr,
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use alefwall_core::exact::{is_odd, text};
@@ -88,6 +91,8 @@ pub struct Opener {
     pub ports: Vec<Port>,
     /// The fingerprint of its file, if that isn't signed.
     pub print: Option<String>,
+    /// Another device is connected to it at the moment.
+    pub used: bool,
 }
 
 impl Opener {
@@ -123,7 +128,13 @@ pub struct Reader {
     known: HashSet<u32>,
     asked: Option<f64>,
     rules: Rules,
+    /// What the rules said, as long as they and the services are the same.
+    wall: Option<Arc<Wall>>,
+    answers: Answers,
 }
+
+/// By program, process, UDP or not, address and port.
+type Answers = HashMap<(Option<String>, u32, bool, IpAddr, u16), Answer>;
 
 impl Reader {
     /// None until the rules were read for the first time.
@@ -133,17 +144,23 @@ impl Reader {
             self.services = names::services();
             self.known = doors.iter().map(|door| door.pid).collect();
             self.asked = Some(look.time);
+            self.answers.clear();
         }
         let wall = match self.rules.look() {
             Known::Reading => return None,
             Known::Nothing => None,
             Known::Rules(wall) => Some(wall),
         };
-        Some(Ports { unread: [unread, look.unread], ..put_together(doors, wall.as_deref(), look, world, &self.services, about) })
+        if wall.as_ref().map(Arc::as_ptr) != self.wall.as_ref().map(Arc::as_ptr) {
+            self.answers.clear();
+            self.wall.clone_from(&wall);
+        }
+        Some(Ports { unread: [unread, look.unread], ..put_together(doors, wall.as_deref(), look, world, &self.services, &mut self.answers, about) })
     }
 }
 
-pub(super) fn put_together(doors: &[Door], wall: Option<&Wall>, look: &Look, world: &World, services: &HashMap<u32, Vec<Service>>, about: impl Fn(&Path) -> Option<About>) -> Ports {
+pub(super) fn put_together(doors: &[Door], wall: Option<&Wall>, look: &Look, world: &World, services: &HashMap<u32, Vec<Service>>, answers: &mut Answers, about: impl Fn(&Path) -> Option<About>) -> Ports {
+    let mut before = std::mem::take(answers);
     // By part and app, then TCP before UDP, then by number.
     let mut sides: BTreeMap<(Part, String), BTreeMap<(bool, u16), Port>> = BTreeMap::new();
     let mut paths: HashMap<String, Option<&Path>> = HashMap::new();
@@ -160,7 +177,10 @@ pub(super) fn put_together(doors: &[Door], wall: Option<&Wall>, look: &Look, wor
                 // Whether a rule means such a path, nobody can tell.
                 let text = path.map(text).filter(|path| !is_odd(path));
                 let program = if key == WINDOWS_ITSELF { Some("System") } else { text.as_deref() };
-                wall.answer(&inbound::Door { program, services: names, hosts: key == SERVICES, udp: door.udp, address: door.address, port: door.port })
+                let same = (program.map(String::from), door.pid, door.udp, door.address, door.port);
+                let answer = before.remove(&same).or_else(|| answers.get(&same).cloned()).unwrap_or_else(|| wall.answer(&inbound::Door { program, services: names, hosts: key == SERVICES, udp: door.udp, address: door.address, port: door.port }));
+                answers.insert(same, answer.clone());
+                answer
             }
         };
         let part = match answer.reach {
@@ -191,9 +211,11 @@ pub(super) fn put_together(doors: &[Door], wall: Option<&Wall>, look: &Look, wor
         let print = path.and_then(&about).and_then(|about| about.print);
         whos.insert(key.clone(), (who(key, path, name, Vec::new(), &about), print));
     }
+    let waiting: HashSet<_> = doors.iter().filter(|door| !door.udp).map(|door| (door.pid, door.port)).collect();
+    let reached: HashSet<_> = look.links.iter().filter(|link| waiting.contains(&(link.pid, link.local_port))).map(|link| app(link.pid).0).collect();
     let mut openers: Vec<_> = sides.into_iter().map(|((part, key), ports)| {
         let (who, print) = whos[&key].clone();
-        Opener { part, who, ports: ports.into_values().collect(), print }
+        Opener { part, who, ports: ports.into_values().collect(), print, used: reached.contains(&key) }
     }).collect();
     openers.sort_by(|a, b| a.part.cmp(&b.part).then_with(|| a.who.sort.cmp(&b.who.sort)).then_with(|| a.who.key.cmp(&b.who.key)));
     let mut used: HashMap<u16, HashSet<String>> = HashMap::new();
@@ -201,7 +223,6 @@ pub(super) fn put_together(doors: &[Door], wall: Option<&Wall>, look: &Look, wor
         used.entry(link.port).or_default().insert(app(link.pid).0);
     }
     // The other side of a connection that came in has a number that means nothing.
-    let waiting: HashSet<_> = doors.iter().filter(|door| !door.udp).map(|door| (door.pid, door.port)).collect();
     let inward: HashSet<_> = look.links.iter().filter(|link| waiting.contains(&(link.pid, link.local_port))).map(|link| link.port).collect();
     let outward: HashSet<_> = look.links.iter().filter(|link| !waiting.contains(&(link.pid, link.local_port))).map(|link| link.port).collect();
     used.retain(|port, _| !inward.contains(port) || outward.contains(port));
@@ -223,7 +244,7 @@ mod tests {
 
     fn about(path: &Path) -> Option<About> {
         let signature = if path.to_string_lossy().contains("signed") { Signature::Valid("Maker".into()) } else { Signature::None };
-        Some(About { name: Some(path.file_stem().unwrap().to_string_lossy().into()), signature, tool: false, says: None, print: None })
+        Some(About { doubt: None, paper: None, name: Some(path.file_stem().unwrap().to_string_lossy().into()), signature, tool: false, says: None, print: None })
     }
 
     fn wall(rules: &[&str]) -> Wall {
@@ -234,7 +255,12 @@ mod tests {
 
     fn read(doors: &[Door], rules: Option<&[&str]>, look: &Look) -> Ports {
         let services = HashMap::from([(9, vec![Service { name: "Dnscache".into(), title: "DNS Client".into() }])]);
-        put_together(doors, rules.map(wall).as_ref(), look, &World::default(), &services, about)
+        // A second time everything comes from what was kept.
+        let (wall, mut answers) = (rules.map(wall), Answers::new());
+        let mut all = || put_together(doors, wall.as_ref(), look, &World::default(), &services, &mut answers, about);
+        let first = all();
+        assert_eq!(first, all());
+        first
     }
 
     fn look() -> Look {

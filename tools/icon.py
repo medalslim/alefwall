@@ -69,7 +69,8 @@ data = ico([draw(size) for size in SIZES])
 (root / "crates/app/ui/icon.ico").write_bytes(data)
 (root / "assets/icon.ico").write_bytes(data)
 # For a dark taskbar, and for a light one.
-STATES = {"off-dark": "#85858A", "off-light": "#7C7C82", "problem-dark": "#FF6B61", "problem-light": "#D13438"}
+STATES = {"off-dark": "#85858A", "off-light": "#7C7C82", "problem-dark": "#FF6B61", "problem-light": "#D13438",
+          "on-dark": "#3ECF8E", "on-light": "#0F8A50", "paused-dark": "#F2B63C", "paused-light": "#B56A00"}
 for name, colour in STATES.items():
     images = [plain(size, colour) for size in (16, 20, 24, 28, 32, 36, 40, 48, 64)]
     (root / f"crates/tray/icons/{name}.ico").write_bytes(ico(images))

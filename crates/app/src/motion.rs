@@ -1,4 +1,4 @@
-//! When the light in the tubes moves. It follows the screen, at about 60 a second, as long
+//! When the light in the tubes moves. It follows the screen, at about 30 a second, as long
 //! as anyone can see it, and otherwise stops. If the computer can't keep up it stops too, as
 //! still bars, and slowly tries again. There is nothing in between: a changing pace is what
 //! looks broken.
@@ -69,10 +69,15 @@ impl Pace {
     }
 }
 
-/// How many screen refreshes one frame takes, for the rate closest to 60 a second. Whole
-/// ones only: 60 a second on a 100 Hz screen would be uneven, and uneven looks jerky.
+/// How many screen refreshes one frame takes, for the lowest rate from 28 a second up. The
+/// soft lights look even at that, and each frame costs the same. Whole refreshes only: 30 a
+/// second on a 100 Hz screen would be uneven, and uneven looks jerky.
 fn refreshes(refresh: f64) -> f64 {
-    (1.0 / 60.0 / refresh).round().max(1.0)
+    #[cfg(feature = "trial")]
+    if let Some(rate) = std::env::var("ALEFWALL_TRIAL_RATE").ok().and_then(|rate| rate.parse::<f64>().ok()) {
+        return (1.0 / rate / refresh).round().max(1.0);
+    }
+    (1.0 / 28.0 / refresh + 0.01).floor().max(1.0)
 }
 
 struct Mover {
@@ -280,12 +285,12 @@ mod tests {
     }
 
     #[test]
-    fn every_screen_gets_whole_refreshes_near_60() {
+    fn every_screen_gets_whole_refreshes_near_30() {
         for hz in [50.0f64, 60.0, 75.0, 90.0, 100.0, 120.0, 144.0, 165.0, 240.0] {
             let rate = hz / refreshes(1.0 / hz);
-            assert!((45.0..=75.0).contains(&rate), "{hz} Hz gives {rate}");
+            assert!((27.5..=50.0).contains(&rate), "{hz} Hz gives {rate}");
         }
-        assert_eq!(refreshes(1.0 / 100.0), 2.0);
-        assert_eq!(refreshes(1.0 / 59.94), 1.0);
+        assert_eq!(refreshes(1.0 / 100.0), 3.0);
+        assert_eq!(refreshes(1.0 / 59.94), 2.0);
     }
 }

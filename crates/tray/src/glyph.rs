@@ -16,6 +16,9 @@ use windows::{
 pub enum Glyph {
     Open = 0xE8A7,
     Hide = 0xED1A,
+    Pause = 0xE769,
+    Resume = 0xE768,
+    Power = 0xE7E8,
 }
 
 /// One picture, freed when it is no longer needed.

@@ -2,11 +2,11 @@
 
 use std::net::{IpAddr, Ipv6Addr};
 
-use alefwall_core::{counting::Amount, diary::KEEP};
+use alefwall_core::{counting::Amount, diary::KEEP, ways::Ways};
 use alefwall_watch::flows::{Ends, State, Unread};
 
 const ASK: &[u8; 4] = b"ALQ1";
-const ANSWER: &[u8; 4] = b"ALA2";
+const ANSWER: &[u8; 4] = b"ALA4";
 /// The longest question and answer, in bytes.
 pub const LONGEST_QUESTION: usize = 64 * 1024;
 pub const LONGEST_ANSWER: usize = 128 * 1024;
@@ -77,6 +77,10 @@ pub struct News {
     pub carriers: Vec<u32>,
     /// A VPN is on whose program isn't known, so amounts may be counted twice.
     pub twice: bool,
+    /// Data went through a private network lately, which may count twice too.
+    pub private: bool,
+    /// Which way all of it went.
+    pub ways: Ways,
 }
 
 /// One connection, as in `flows::Flow`.
@@ -269,8 +273,9 @@ impl Answer {
             }
             Self::News(news) => {
                 out.push(1);
-                out.extend([news.counting, news.missed, news.twice].map(u8::from));
+                out.extend([news.counting, news.missed, news.twice, news.private].map(u8::from));
                 out.extend(news.seconds.to_le_bytes());
+                news.ways.iter().flat_map(|one| [one.sent, one.received]).for_each(|bytes| out.extend(bytes.to_le_bytes()));
                 out.push(news.carriers.len().min(MOST_CARRIERS) as u8);
                 news.carriers.iter().take(MOST_CARRIERS).for_each(|pid| out.extend(pid.to_le_bytes()));
                 out.extend((news.programs.len() as u32).to_le_bytes());
@@ -305,11 +310,15 @@ impl Answer {
         let answer = match rest.byte()? {
             0 => Self::Status(Status { events: rest.yes()?, missed: rest.yes()?, saves: rest.yes()?, brought: rest.yes()?, seconds: rest.long()? }),
             1 => {
-                let (counting, missed, twice, seconds) = (rest.yes()?, rest.yes()?, rest.yes()?, rest.number()?);
+                let (counting, missed, twice, private, seconds) = (rest.yes()?, rest.yes()?, rest.yes()?, rest.yes()?, rest.number()?);
+                let mut ways = Ways::default();
+                for one in &mut ways {
+                    (one.sent, one.received) = (rest.long()?, rest.long()?);
+                }
                 let carriers = usize::from(rest.byte()?);
                 (carriers <= MOST_CARRIERS).then_some(())?;
                 let carriers = (0..carriers).map(|_| rest.number()).collect::<Option<_>>()?;
-                let mut news = News { counting, missed, twice, seconds, carriers, programs: Vec::new() };
+                let mut news = News { counting, missed, twice, private, seconds, carriers, ways, programs: Vec::new() };
                 let count = rest.number().filter(|&count| count as usize <= MOST)?;
                 for _ in 0..count {
                     let pid = rest.number()?;
@@ -348,6 +357,7 @@ pub fn sendable(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alefwall_core::diary::Day;
 
     fn questions() -> Vec<Question> {
         let bring = Question::Bring { packed: true, from: 5, all: 9, bytes: vec![1, 2, 3, 4] };
@@ -356,7 +366,7 @@ mod tests {
 
     fn answers() -> Vec<Answer> {
         let one = Program { pid: 7, amount: Amount { down: 1 << 40, up: 3 }, opened: 2, path: "C:\\a.exe".into() };
-        let news = News { seconds: 3, counting: true, missed: true, programs: vec![one, Program::default()], carriers: vec![4, 50], twice: true };
+        let news = News { seconds: 3, counting: true, missed: true, programs: vec![one, Program::default()], carriers: vec![4, 50], twice: true, private: true, ways: std::array::from_fn(|n| Day { sent: n as u64, received: 1 << 40, ..Day::default() }) };
         vec![Answer::Status(Status { events: true, missed: false, saves: true, brought: false, seconds: 1 << 40 }), Answer::News(news), Answer::Done(true), Answer::Links(links())]
     }
 

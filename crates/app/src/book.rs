@@ -9,10 +9,11 @@ use alefwall_core::{
     explain::Explanation,
     groups::Group,
     misused::Tool,
-    verified::{Facts, Signature, is_verified},
+    signature::Paper,
+    verified::{Facts, Signature, in_words, is_on_list, is_verified},
 };
 
-use crate::live::{doors::Ports, lines::Lines};
+use crate::{live::{doors::Ports, lines::Lines}, proof::clean};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
@@ -57,6 +58,8 @@ pub struct App {
     /// A line for the last hour, from 0 to 1.
     pub hour: Vec<f32>,
     pub file: String,
+    /// The whole path, if it is known.
+    pub path: String,
     /// The name of its program file alone, or nothing if that isn't known.
     pub program: String,
     /// What an unsigned file says about itself. Never proven, so nothing may depend on it.
@@ -64,6 +67,10 @@ pub struct App {
     /// The fingerprint of a file without a valid signature.
     pub print: String,
     pub signature: Signature,
+    /// Who stands behind it, if it is valid.
+    pub paper: Option<Arc<Paper>>,
+    /// Why its file wasn't checked, if there is more to say than that it couldn't be read.
+    pub unchecked: &'static str,
     /// Its path is made to look like another one, so its file is never read.
     pub odd: bool,
     /// One of Windows' tools that attackers misuse, or named like one.
@@ -76,7 +83,10 @@ pub struct App {
     pub steady: Option<f64>,
     /// The last minute in which it did something worth a line.
     pub last: Option<u64>,
+    /// It is set to skip the VPN, which only counts while there is one.
     pub skips_vpn: bool,
+    /// It is on the VPN's own list for that, also while the VPN is off.
+    pub listed: bool,
     pub route: Route,
     /// How it uses the VPN, if that does not depend on what is blocked.
     pub vpn: Option<String>,
@@ -115,12 +125,16 @@ impl App {
         is_verified(&Facts { signature: &self.signature, blocked, new: false, tool: self.tool.is_some() })
     }
 
-    pub fn signature_text(&self) -> &'static str {
-        match self.signature {
-            Signature::Valid(_) => "Verified",
-            Signature::Bad => "Not valid",
-            Signature::None => "None",
-            Signature::Unknown => "Not checked",
+    /// A tool that attackers misuse is only worth a word while it is online.
+    pub fn warns(&self) -> Option<Tool> {
+        self.tool.filter(|tool| *tool != Tool::Runner && self.reaches_out)
+    }
+
+    /// A maker that isn't on our list is named, because that is what one wants to know.
+    pub fn signature_text(&self) -> String {
+        match &self.signature {
+            found @ Signature::Valid(maker) if !is_on_list(found) => format!("Signed by {}", clean(maker)),
+            found => in_words(found).into(),
         }
     }
 
@@ -149,10 +163,16 @@ pub enum Route {
     Through,
     /// All of it, or a part.
     Around,
+    /// It is set to go around, but nothing shows yet that it does.
+    Set,
+    /// The same, and all of it still goes through.
+    Late,
     /// It is the VPN.
     Itself,
     /// It stays in the person's own network. Only told of single connections.
     Near,
+    /// Through a tunnel that leads only to some networks. Told of single connections too.
+    Private,
 }
 
 impl Route {
@@ -161,9 +181,12 @@ impl Route {
             Self::Unknown => "Can't tell",
             Self::Open => "",
             Self::Through => "Through VPN",
-            Self::Around => "Around VPN",
+            Self::Around => "Around the VPN",
+            Self::Set => "Set to skip it",
+            Self::Late => "Restart to skip",
             Self::Itself => "Your VPN",
             Self::Near => "Own network",
+            Self::Private => "Private network",
         }
     }
 }
@@ -178,8 +201,12 @@ pub struct Live {
     pub vpn_went_off: bool,
     /// Alefwall knows which program it is, and can open it.
     pub vpn_known: bool,
+    /// Two VPNs want the same internet, and have for a while.
+    pub two_vpns: bool,
     /// Amounts may be in here twice: for the app, and for the VPN that carries it.
     pub twice: bool,
+    /// The same for what went through a private network lately.
+    pub private_twice: bool,
     /// Whether anything stops or goes, for the whole PC.
     pub total: String,
     pub online: usize,
@@ -219,13 +246,25 @@ pub struct World {
     pub notes: Vec<Note>,
     /// Open ports, while the Ports page is open.
     pub ports: Option<Arc<Ports>>,
+    /// Whose networks the data went to, while the My data page is open.
+    pub moved: Option<Arc<crate::my_data::Moved>>,
 }
 
 /// What the person has chosen. Kept before each change, so it can be undone.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
-    /// Only ever filled in the demo: the real window only watches.
+    /// Chosen in the demo. In the real window it is what the guard said last.
     pub blocked: BTreeSet<String>,
+    /// Would be blocked if Alefwall were on.
+    pub chosen: BTreeSet<String>,
+    /// Those of them that aren't blocked because blocking is off.
+    pub marked: BTreeSet<String>,
+    /// What the guard does with those apps, and with those whose helpers it stops, in words.
+    pub held: BTreeMap<String, String>,
+    /// What tried to connect lately and was stopped, in lines, the latest first.
+    pub stopped: Vec<String>,
+    /// How the guard is, for the report. Empty without one.
+    pub guard: String,
     pub hidden: BTreeSet<String>,
     /// Apps that the person put in another group.
     pub moved: BTreeMap<String, Group>,
@@ -234,6 +273,16 @@ pub struct State {
 impl State {
     pub fn blocks(&self, app: &App) -> bool {
         self.blocked.contains(&app.key)
+    }
+
+    /// Anything of it is blocked, or should be.
+    pub fn lists(&self, app: &App) -> bool {
+        self.holds(app) || self.held.contains_key(&app.key)
+    }
+
+    /// Blocked now, or once Alefwall is on, or it should be.
+    pub fn holds(&self, app: &App) -> bool {
+        self.blocks(app) || self.chosen.contains(&app.key)
     }
 
     pub fn hides(&self, app: &App) -> bool {
@@ -334,7 +383,7 @@ impl World {
         let (blocked, hidden) = (state.blocks(app), state.hides(app));
         let kept = match filter {
             Filter::All => !hidden && !(hide_verified && query.is_empty() && app.verified(blocked)),
-            Filter::Blocked => blocked,
+            Filter::Blocked => state.lists(app),
             Filter::Hidden => hidden,
         };
         kept && app.name.to_lowercase().contains(&query)
@@ -389,16 +438,6 @@ impl World {
     /// And those of today.
     pub fn measure_today(&self) -> &'static str {
         if self.live.as_ref().is_some_and(|live| !live.data) { "Time" } else { "Data" }
-    }
-
-    pub fn headline(&self, active: usize, state: &State) -> String {
-        let blocked = state.blocked.len();
-        let apps = match active {
-            0 => "No apps active".into(),
-            1 => "1 app active".into(),
-            more => format!("{more} apps active"),
-        };
-        if blocked > 0 { format!("{apps}, {blocked} blocked") } else { apps }
     }
 
     /// How many running apps go around the VPN.

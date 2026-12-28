@@ -43,8 +43,8 @@ pub enum Trouble {
 pub struct Link(End);
 
 /// Whether Windows knows a service with our name.
-pub fn installed() -> bool {
-    service().is_some()
+pub fn installed(name: &str) -> bool {
+    service(name).is_some()
 }
 
 struct Service(SC_HANDLE);
@@ -56,17 +56,17 @@ impl Drop for Service {
     }
 }
 
-fn service() -> Option<Service> {
+fn service(name: &str) -> Option<Service> {
     // SAFETY: plain questions; both handles are closed when dropped.
     unsafe {
         let all = Service(OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT).ok()?);
-        OpenServiceW(all.0, &HSTRING::from(SERVICE_NAME), SERVICE_QUERY_STATUS).ok().map(Service)
+        OpenServiceW(all.0, &HSTRING::from(name), SERVICE_QUERY_STATUS).ok().map(Service)
     }
 }
 
 /// The process that Windows runs our service in.
-fn service_process() -> Option<u32> {
-    let service = service()?;
+fn service_process(name: &str) -> Option<u32> {
+    let service = service(name)?;
     let mut status = SERVICE_STATUS_PROCESS::default();
     // SAFETY: the bytes of a plain structure of numbers.
     let bytes = unsafe { std::slice::from_raw_parts_mut((&raw mut status).cast::<u8>(), size_of::<SERVICE_STATUS_PROCESS>()) };
@@ -75,14 +75,19 @@ fn service_process() -> Option<u32> {
     Some(status.dwProcessId).filter(|&pid| pid != 0)
 }
 
+/// Reaches one of our services, and makes sure that it is the one that answers.
+pub fn connect(team: &Team, file: &str, service: &str) -> Result<End, Trouble> {
+    let pipe = reach(&team.pipe)?;
+    let mut server = 0;
+    // SAFETY: a question about our own handle.
+    unsafe { GetNamedPipeServerProcessId(pipe.pipe(), &mut server) }.map_err(|_| Trouble::Away)?;
+    let right = team.knows(server, &[file]) && (!team.guarded || service_process(service) == Some(server));
+    if right { Ok(pipe) } else { Err(Trouble::Stranger) }
+}
+
 impl Link {
     pub fn open(team: &Team) -> Result<Self, Trouble> {
-        let pipe = reach(&team.pipe)?;
-        let mut server = 0;
-        // SAFETY: a question about our own handle.
-        unsafe { GetNamedPipeServerProcessId(pipe.pipe(), &mut server) }.map_err(|_| Trouble::Away)?;
-        let right = team.knows(server, &[SERVICE_FILE]) && (!team.guarded || service_process() == Some(server));
-        if right { Ok(Self(pipe)) } else { Err(Trouble::Stranger) }
+        connect(team, SERVICE_FILE, SERVICE_NAME).map(Self)
     }
 
     pub fn ask(&mut self, question: &Question) -> Result<Answer, Trouble> {

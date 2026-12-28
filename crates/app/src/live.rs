@@ -8,6 +8,7 @@ pub mod lines;
 pub mod makers;
 pub mod notes;
 mod names;
+mod own;
 mod rules;
 mod service;
 #[cfg(any(test, feature = "trial"))]
@@ -32,12 +33,13 @@ use alefwall_core::{
     exact::{is_odd, text},
     explain::{Facts, explain},
     groups::{self, Group},
-    misused,
+    misused::{self, Tool},
     parts,
     ports,
     programs,
     usual,
-    verified::Signature,
+    verified::{Doubt, Signature},
+    ways::{self, Ways},
 };
 use windows::{
     Win32::Globalization::{GEO_FRIENDLYNAME, GetGeoInfoEx},
@@ -50,7 +52,9 @@ pub use service::{Health, Service};
 use service::Talk;
 use lines::Table;
 pub use alefwall_watch::{apps::hands_off, kept::{History, Kept, history}, net::program};
-pub use files::{READ_FILES, read_for_window};
+pub use files::{READ_FILES, certificate, read_for_window};
+#[cfg(not(any(test, feature = "trial")))]
+pub use files::signature_of;
 pub use rules::{READ_RULES, read_for_window as read_rules_for_window};
 use files::{About, Files};
 use alefwall_tray::{
@@ -58,10 +62,10 @@ use alefwall_tray::{
     vpn::{self, Memory},
 };
 use alefwall_watch::{
-    apps::{LOST, SERVICES, WINDOWS_ITSELF, is_mullvad, key},
+    apps::{LOST, SERVICES, WINDOWS_ITSELF, is_mesh, is_mullvad, key},
     kept::local_minute,
     net::{self, Cards, Link, News, Paths},
-    vpn::{Carriers, Found, Looker, Search},
+    vpn::{Carriers, Carries, Found, Looker, Search, among_own},
 };
 
 #[cfg(any(test, feature = "trial"))]
@@ -71,7 +75,7 @@ use {
     alefwall_watch::{flows::{Ends, Flows, Heard, Listed, State}, net::Door},
 };
 
-use crate::{safety::locked, when};
+use crate::{blocking::Blocking, my_data, safety::locked, when};
 use crate::book::{App, Live, Place, Route, Unusual, Vpn, World};
 
 /// Whether anyone can see the window. If not, it looks less often.
@@ -84,6 +88,16 @@ pub fn watched(seen: bool) {
 pub fn pause() -> Duration {
     Duration::from_secs(if WATCHED.load(Ordering::Relaxed) { 1 } else { 10 })
 }
+
+/// Alefwall changed something in the VPN, so its settings are read again at the next look.
+static VPN_CHANGED: AtomicBool = AtomicBool::new(false);
+
+pub fn vpn_changed() {
+    VPN_CHANGED.store(true, Ordering::Relaxed);
+}
+
+/// Seconds for which connections are still followed after an app needed that.
+const FOLLOW: f64 = 30.0;
 
 /// An app that went quiet stays in the list this long, so rows do not jump about.
 const LINGER: f64 = 60.0;
@@ -128,15 +142,23 @@ struct Look {
     unread: Unread,
     paths: HashMap<u32, PathBuf>,
     opened: HashMap<u32, usize>,
+    /// The apps that have a rule.
+    ruled: Arc<Vec<PathBuf>>,
     /// The VPN's state, and which apps are set to go around it.
     status: Status,
     /// This PC's addresses inside VPNs, and the programs that carry them.
     tunnel: Vec<IpAddr>,
+    /// The same in tunnels that lead only to some networks.
+    private: Vec<IpAddr>,
     carriers: Carriers,
     /// The amounts of those programs are only what is their own.
     own_amounts: bool,
     went_off: bool,
     vpn_known: bool,
+    two_vpns: bool,
+    /// For programs that are set to skip the VPN: how many connections go through it and
+    /// around it. Windows' own list has no UDP, which most games use.
+    ways: HashMap<u32, [usize; 2]>,
     total: String,
     counted: Counted,
     /// Seconds since the window opened, and the minute on the clock.
@@ -145,11 +167,46 @@ struct Look {
 }
 
 impl Look {
+    /// Through a tunnel to some networks only, or to one of the person's own devices.
+    fn is_private(&self, local: IpAddr, remote: IpAddr) -> bool {
+        self.private.contains(&local) || among_own(&self.tunnel, local, remote)
+    }
+
+    /// Whether a program is set to skip the VPN and is online, but nothing shows yet that it does.
+    fn wants_ways(&self) -> bool {
+        let Some(split) = self.status.split.as_ref().filter(|split| split.on && !split.apps.is_empty() && self.vpn_known && self.status.vpn.carries()) else { return false };
+        let around: HashSet<_> = self.links.iter().filter(|link| !net::is_nearby(link.remote) && !self.tunnel.contains(&link.local) && !self.is_private(link.local, link.remote)).map(|link| link.pid).collect();
+        self.paths.iter().any(|(pid, path)| !around.contains(pid) && split.has(&path.to_string_lossy()))
+    }
+
     /// The counting helper tells amounts by program only. What the VPN carries was counted
     /// already, for the apps it carries it for, so its programs are left out as a whole.
     fn leave_out_the_vpn(&mut self) {
         self.own_amounts = false;
         self.counted.amounts.retain(|pid, _| !self.carriers.pids.contains(pid));
+    }
+
+    /// Which way the data went, without the service. The helper doesn't say it for each
+    /// connection, so only a program that uses one way alone counts for it.
+    fn ways(&self, vpn: &Found) -> Ways {
+        let mut all = Ways::default();
+        for (pid, amount) in &self.counted.amounts {
+            let way = |link: &Link| match () {
+                () if self.is_private(link.local, link.remote) => ways::UNCLEAR,
+                () if vpn.addresses.contains(&link.local) => ways::THROUGH,
+                () if net::is_nearby(link.remote) => ways::HOME,
+                () if self.carriers.unsure => ways::UNCLEAR,
+                () => ways::AROUND,
+            };
+            let mut used = self.links.iter().filter(|link| link.pid == *pid).map(way);
+            let way = match (&vpn.carries, used.next()) {
+                (Carries::Nothing, _) => ways::OPEN,
+                (Carries::Some | Carries::All, Some(first)) if !vpn.addresses.is_empty() && used.all(|way| way == first) => first,
+                _ => ways::UNCLEAR,
+            };
+            all[way].add(Day { sent: amount.up, received: amount.down, ..Day::default() });
+        }
+        all
     }
 }
 
@@ -326,6 +383,10 @@ impl Book {
         let just_now = self.missed_at.is_some_and(|then| look.time - then < LINGER);
         let missed = [look.counted.on && just_now, missed(1), missed(7), missed(30), missed(366)];
         let udp: HashSet<_> = look.udp.iter().filter_map(|&pid| place(self, pid)).collect();
+        // A rule must be easy to find again, also for an app that was not online for long.
+        for path in look.ruled.iter() {
+            self.place(key(Some(path), 0), &path.to_string_lossy());
+        }
         for (&part, &main) in &self.parts {
             kept.unsaved |= kept.diary.unite(&self.known[part].key, &self.known[main].key);
         }
@@ -375,7 +436,7 @@ impl Book {
             world.apps.iter().enumerate().filter_map(new).collect()
         });
         let online = (0..self.known.len()).filter(|at| links.contains_key(at) || amounts.contains_key(at)).count();
-        world.live = Some(Live { vpn: look.status.vpn, vpn_went_off: look.went_off, vpn_known: look.vpn_known, twice: look.counted.on && look.carriers.unsure, total: look.total.clone(), online, counting: look.counted.on, unread: look.unread, missed, data: counted });
+        world.live = Some(Live { vpn: look.status.vpn, vpn_went_off: look.went_off, vpn_known: look.vpn_known, two_vpns: look.two_vpns, twice: look.counted.on && look.carriers.unsure, private_twice: look.counted.on && look.counted.private, total: look.total.clone(), online, counting: look.counted.on, unread: look.unread, missed, data: counted });
         world
     }
 }
@@ -461,7 +522,8 @@ fn describe(
     // Not if the others' data that the VPN carries can't be told from its own.
     let carrier = vpn_itself || known.key == WINDOWS_ITSELF && look.carriers.pids.contains(&4);
     let rate = (look.counted.on && (look.own_amounts || !carrier)).then_some(known.rate);
-    let tool = misused::tool(file, about.as_ref().is_some_and(|a| a.tool), &signature);
+    let runs = about.as_ref().and_then(|about| about.name.as_deref()).is_some_and(|name| misused::runs_commands(&signature, name));
+    let tool = misused::tool(file, about.as_ref().is_some_and(|a| a.tool), &signature).or(runs.then_some(Tool::Runner));
     let explained = explain(&Facts {
         group,
         signature: &signature,
@@ -470,7 +532,8 @@ fn describe(
         many: known.key == OTHERS,
         left_alone: untouched,
         odd,
-        tool: tool.is_some(),
+        doubt: about.as_ref().and_then(|about| about.doubt),
+        tool: tool.is_some_and(|tool| tool != Tool::Runner),
         vpn: vpn_itself.then_some(look.status.vpn.carries()),
         ports: &ports,
         nearby: &nearby,
@@ -528,18 +591,29 @@ fn describe(
     let seen = kept.diary.page(&known.key).map(|page| page.last()).filter(|_| links.is_empty());
     let last = known.active_at.max(earlier.filter(|_| known.active_at.is_none()).map(|then| then.min(seen.unwrap_or(then)))).or(seen);
 
-    let skips = look.status.vpn.carries() && look.status.skipping.contains(&path.to_lowercase());
+    let listed = !path.is_empty() && look.status.split.as_ref().is_some_and(|split| split.on && split.has(path));
+    // The list belongs to one VPN and says nothing while another one is on.
+    let skips = listed && look.vpn_known && look.status.vpn.carries();
     let outside = |l: &&&&Link| !look.tunnel.contains(&l.local);
+    let far: Vec<_> = far.into_iter().filter(|l| !look.is_private(l.local, l.remote)).collect();
+    let mut around = far.iter().filter(outside).count();
+    let mut within = far.len() - around;
+    for (_, ways) in look.ways.iter().filter(|(pid, _)| skips && look.paths.get(pid).is_some_and(|of| of.as_os_str() == path)) {
+        (within, around) = (within + ways[0], around + ways[1]);
+    }
     let (vpn, route) = match look.status.vpn {
         Vpn::Missing => ("No VPN found", Route::Open),
         Vpn::Unknown => ("Can't tell", Route::Unknown),
         Vpn::Off => ("VPN is off", Route::Open),
         Vpn::Connecting | Vpn::Blocking => ("Not connected", Route::Unknown),
         _ if vpn_itself => ("On", Route::Itself),
-        _ if skips => ("Not used", Route::Around),
+        // Being on the VPN's list proves nothing. Its connections do.
+        _ if skips && (look.tunnel.is_empty() || within + around == 0) => ("Set to skip it", Route::Set),
+        _ if skips && around == 0 => ("Restart the app to skip it", Route::Late),
+        _ if skips && within == 0 => ("Not used", Route::Around),
         _ if far.is_empty() => ("Nothing to see now", Route::Unknown),
         _ if look.tunnel.is_empty() => ("Can't tell", Route::Unknown),
-        _ if far.iter().filter(outside).count() == 0 => ("Used", Route::Through),
+        _ if around == 0 => ("Used", Route::Through),
         _ => ("Not used by all", Route::Around),
     };
 
@@ -576,8 +650,16 @@ fn describe(
         power: rate.map_or([0.0; 2], |(down, up)| [down, up].map(|bytes| crate::sample::power(bytes / 1000.0))),
         hour: (0..12).rev().map(part).collect(),
         file: file.into(),
+        path: path.into(),
         program: file.into(),
         print: about.as_ref().and_then(|about| about.print.clone()).unwrap_or_default(),
+        paper: about.as_ref().and_then(|about| about.paper.clone()),
+        unchecked: match about.as_ref().and_then(|about| about.doubt) {
+            Some(doubt) => doubt.words(),
+            None if untouched => Doubt::LeftAlone.words(),
+            None if checking => "Alefwall is reading this file right now.",
+            None => "",
+        },
         says: about.and_then(|about| about.says).unwrap_or_default(),
         steady: look.counted.on.then_some(if rate.is_some() { known.steady } else { 0.0 }),
         online: !links.is_empty() || udp,
@@ -588,6 +670,7 @@ fn describe(
         signature,
         odd,
         skips_vpn: skips,
+        listed,
         route,
         vpn: Some(vpn.into()),
         places: places(links),
@@ -689,6 +772,7 @@ pub struct Here {
     pub history: History,
     pub damaged: bool,
     pub service: Option<Service>,
+    pub blocking: Option<Blocking>,
     pub folder: PathBuf,
     pub fine: notes::SharedFine,
 }
@@ -699,7 +783,7 @@ impl Here {
         if let Some(service) = &service {
             service.show(&mut locked(&history));
         }
-        Self { history, damaged, service, folder: folder.into(), fine: Arc::new(std::sync::Mutex::new(notes::Fine::open(folder))) }
+        Self { history, damaged, service, blocking: None, folder: folder.into(), fine: Arc::new(std::sync::Mutex::new(notes::Fine::open(folder))) }
     }
 }
 
@@ -717,43 +801,56 @@ impl Lost {
     const WAIT: f64 = 2.0;
 
     fn look(&mut self, vpn: Vpn, known: bool, time: f64) -> bool {
-        if vpn == Vpn::On {
-            (self.was_on, self.known) = (true, known);
+        if vpn.carries() {
+            self.known = known;
         }
+        self.was_on |= vpn == Vpn::On;
         self.since = (vpn == Vpn::Off && self.was_on).then(|| self.since.unwrap_or(time));
         self.since.is_some_and(|since| time - since >= Self::WAIT)
     }
 }
 
+/// Seconds that two VPNs have to be on together before the window says so.
+const TWO: f64 = 10.0;
+
 /// Looks again each time it is asked, on the data thread.
 pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Send + 'static {
-    let (start, history) = (Instant::now(), here.history);
+    let (start, history, blocking) = (Instant::now(), here.history, here.blocking);
     let mut talk = here.service.map(Talk::new);
     let (paths, files) = (Paths::new(), Files::new());
     let mullvad = Mullvad::new(|| WATCHED.load(Ordering::Relaxed));
     let (mut looker, mut search, mut found) = (Looker::default(), Search::default(), Found::default());
     let mut memory = Memory::open(&here.folder);
     let mut lost = Lost::default();
+    let mut two_since = None;
     let (mut book, mut news) = (Book { makers: makers::Makers::open(&here.folder), fine: here.fine, ..Book::default() }, News::default());
     let mut cards: Option<(Cards, f64)> = None;
     let (mut saved, mut saved_recent) = (0.0, 0.0);
     let mut before = HashMap::new();
     let mut unfinished = false;
+    let mut follow_until = 0.0;
     let (mut table, mut reader): (Option<Table>, _) = (None, doors::Reader::default());
+    let mut data = my_data::Reader::default();
     move || {
         let mut look = Look { time: start.elapsed().as_secs_f64(), minute: local_minute(), ..Look::default() };
         let new = looker.look();
-        if new != found {
+        if new != found || VPN_CHANGED.swap(false, Ordering::Relaxed) {
             found = new;
             mullvad.something_changed();
         }
         look.status = mullvad.newest();
-        let theirs = look.status.vpn == Vpn::On;
+        look.ruled = blocking.as_ref().map(Blocking::files).unwrap_or_default();
+        // Its own tool says nothing about another VPN, or about two at once.
+        let theirs = look.status.vpn == Vpn::On && found.by_programs + usize::from(found.in_windows) == 1;
         look.status.vpn = vpn::judge(&found, &look.status, memory.seen);
         memory.note(look.status.vpn);
         look.went_off = lost.look(look.status.vpn, theirs, look.time);
         look.vpn_known = lost.known;
+        // Not while one takes the other's place.
+        two_since = found.two.then(|| two_since.unwrap_or(look.time));
+        look.two_vpns = two_since.is_some_and(|since| look.time - since >= TWO);
         look.tunnel.clone_from(&found.addresses);
+        look.private.clone_from(&found.private);
         let (links, udp) = (net::links(), net::udp());
         look.unread = if links.1 == udp.1 { links.1 } else { Unread::Some };
         (look.links, look.udp) = (links.0, udp.0);
@@ -773,7 +870,7 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
         } else {
             look.counted = counting.take();
         }
-        let listed = if lines::is_listing() {
+        let listed = if lines::is_listing() || look.time < follow_until {
             let table = table.get_or_insert_default();
             match &mut talk {
                 Some(talk) => talk.links(table, &look),
@@ -785,17 +882,27 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
             HashSet::new()
         };
         let open = doors::is_reading().then(net::doors);
+        // Only the service knows this.
+        let moved = if my_data::is_reading() {
+            data.read(look.time, || talk.as_mut()?.moved(&history, look.minute))
+        } else {
+            data = my_data::Reader::default();
+            None
+        };
         // The look before failed, and the bytes it had were lost with it.
         look.counted.missed |= std::mem::replace(&mut unfinished, true);
         let pids: HashSet<_> = look.links.iter().map(|l| l.pid).chain(look.udp.iter().copied()).chain(look.counted.amounts.keys().copied()).chain(listed).chain(open.iter().flat_map(|(doors, _)| doors).map(|door| door.pid)).collect();
         // Asked anew each time, because Windows uses process numbers again.
         // One that has just ended is still known from the look before.
         look.paths = pids.into_iter().filter_map(|pid| Some((pid, paths.of(pid).or_else(|| before.remove(&pid)).or_else(|| ended.remove(&pid))?))).collect();
-        files.started(look.paths.iter().filter(|&(pid, path)| before.get(pid) != Some(path)).map(|(_, path)| path));
+        if look.paths.iter().any(|(pid, path)| before.get(pid) != Some(path)) {
+            files.started(&look.paths);
+        }
         before.clone_from(&look.paths);
         // The service sees more, so its word counts.
         if !matches!(&talk, Some(talk) if talk.is_on()) {
             let known: Vec<_> = look.paths.iter().filter(|(_, path)| files.about(path).is_some_and(|about| is_mullvad(&text(path), &about.signature))).map(|(pid, _)| *pid).collect();
+            search.know_mesh(look.paths.iter().filter(|(_, path)| files.about(path).is_some_and(|about| is_mesh(&text(path), &about.signature))).map(|(pid, _)| *pid).collect());
             look.carriers = search.look(&found, look.links.iter().map(|link| (link.pid, link.local, link.remote)), &known, |pid| paths.of(pid));
             look.leave_out_the_vpn();
         }
@@ -808,11 +915,19 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
             }
             cards = Some((now, look.time));
         }
+        if look.wants_ways() {
+            follow_until = look.time + FOLLOW;
+        }
+        if let Some(table) = table.as_mut().filter(|_| look.time < follow_until) {
+            look.ways = table.ways(&look);
+        }
         let mut kept = locked(&history);
+        kept.diary.went(look.minute, &look.counted.ways.unwrap_or_else(|| look.ways(&found)));
         let mut world = book.write(&look, &mut kept, |path| files.about(path));
-        if let Some(table) = &mut table {
+        if let Some(table) = table.as_mut().filter(|_| lines::is_listing()) {
             world.lines = Some(Arc::new(table.write(&look, &world, |path| files.about(path))));
         }
+        world.moved = moved;
         if let Some((open, unread)) = &open {
             world.ports = reader.read(open, *unread, &look, &world, |path| files.about(path)).map(Arc::new);
         } else {
@@ -867,7 +982,8 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
     if vpn.carries() {
         look.carriers.pids = [4, 8].into();
         look.tunnel = vec!["10.64.0.2".parse().unwrap()];
-        look.status.skipping = vec!["c:\\riot games\\league of legends\\game\\league of legends.exe".into()];
+        look.status.split = Some(alefwall_tray::mullvad::Split { on: true, apps: vec!["c:\\riot games\\league of legends\\game\\league of legends.exe".into()] });
+        look.vpn_known = true;
     }
     look.status.vpn = vpn;
     look.went_off = vpn == Vpn::Off;
@@ -902,11 +1018,11 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
             "mullvad-daemon.exe" => ("Mullvad VPN", "Mullvad VPN AB"),
             "OneDrive.exe" => ("Microsoft OneDrive", "Microsoft Corporation"),
             "spoolsv.exe" => ("Spooler SubSystem App", "Microsoft Windows"),
-            "powershell.exe" => return Some(About { name: Some("Windows PowerShell".into()), signature: Signature::Valid("Microsoft Windows".into()), tool: true, says: None, print: None }),
-            "setup_helper.exe" => return Some(About { name: None, signature: Signature::None, tool: false, says: Some("Setup Helper, Any Company".into()), print: Some("c".repeat(64)) }),
-            _ => return Some(About { name: None, signature: Signature::Unknown, tool: false, says: None, print: None }),
+            "powershell.exe" => return Some(About { doubt: None, paper: None, name: Some("Windows PowerShell".into()), signature: Signature::Valid("Microsoft Windows".into()), tool: true, says: None, print: None }),
+            "setup_helper.exe" => return Some(About { doubt: None, paper: None, name: None, signature: Signature::None, tool: false, says: Some("Setup Helper, Any Company".into()), print: Some("c".repeat(64)) }),
+            _ => return Some(About { doubt: None, paper: None, name: None, signature: Signature::Unknown, tool: false, says: None, print: None }),
         };
-        Some(About { name: Some(name.into()), signature: Signature::Valid(signed.into()), tool: false, says: None, print: None })
+        Some(About { doubt: None, paper: None, name: Some(name.into()), signature: Signature::Valid(signed.into()), tool: false, says: None, print: None })
     };
     let mut kept = Kept::nowhere();
     // A week of made-up hours, then this look.
@@ -954,15 +1070,28 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
     ];
     open.extend((0..40).map(|n| door(1, true, [0; 4], 50_000 + n)));
     open.extend([door(6, false, [0; 4], 4710), door(6, true, [0; 4], 8700), door(6, true, [0; 4], 8800)]);
-    world.ports = Some(Arc::new(doors::put_together(&open, Some(&made_up_wall()), &look, &world, &HashMap::new(), about)));
+    world.ports = Some(Arc::new(doors::put_together(&open, Some(&made_up_wall()), &look, &world, &HashMap::new(), &mut HashMap::new(), about)));
+    world.moved = Some(Arc::new(my_data::made_up(&world)));
     world
+}
+
+/// Made-up rules of a test, beside its guard.
+#[cfg(any(test, feature = "trial"))]
+pub fn firewall_file() -> Option<PathBuf> {
+    let guard = std::env::var("ALEFWALL_TRIAL_GUARD").ok()?;
+    Some(Path::new(guard.split_once('|')?.0).join("firewall.txt")).filter(|file| file.is_file())
 }
 
 /// Rules that let some of the made-up programs in.
 #[cfg(any(test, feature = "trial"))]
 pub fn made_up_wall() -> Wall {
     let rules = ["Protocol=17|LPort=5353|Name=mDNS", "Protocol=6|LPort=445|App=System|Name=File sharing", "App=c:\\users\\example\\appdata\\local\\temp\\setup_helper.exe|Name=setup_helper", "Protocol=6|LPort=57621|IF={x}|Name=Music"];
-    let rules: String = rules.iter().enumerate().map(|(at, rule)| format!("rule\there\tr{at}\tv2.33|Active=TRUE|Dir=In|Action=Allow|{rule}|\n")).collect();
+    let mut rules: Vec<_> = rules.iter().enumerate().map(|(at, rule)| format!("r{at}\tv2.33|Active=TRUE|Dir=In|Action=Allow|{rule}|")).collect();
+    // A test may keep them in a file, and change that.
+    if let Some(text) = firewall_file().and_then(|file| std::fs::read_to_string(file).ok()) {
+        rules = text.lines().map(String::from).collect();
+    }
+    let rules: String = rules.iter().map(|rule| format!("rule\there\t{rule}\n")).collect();
     Wall::from_lines(format!("kind\t0\t100\nkind\t1\t100\nkind\t2\t100\nnetwork\t1\t10.64.0.2\n{rules}end").lines()).expect("rules")
 }
 
@@ -1001,6 +1130,50 @@ mod tests {
     }
 
     #[test]
+    fn around_the_vpn_is_only_said_when_connections_show_it() {
+        let file = "C:\\Games\\Ü game.exe";
+        let link = |local: [u8; 4]| Link { pid: 5, local: local.into(), local_port: 9, remote: [142, 250, 1, 1].into(), port: 443 };
+        let (within, around) = (link([10, 64, 0, 2]), link([192, 168, 1, 5]));
+        let split = |on, app: &str| Some(alefwall_tray::mullvad::Split { on, apps: vec![app.into()] });
+        let look = |split, links: Vec<Link>, ways: Option<[usize; 2]>| Look {
+            paths: HashMap::from([(5, PathBuf::from(file))]),
+            udp: vec![5],
+            links,
+            ways: ways.map(|ways| (5, ways)).into_iter().collect(),
+            status: Status { vpn: Vpn::On, split },
+            vpn_known: true,
+            tunnel: vec![[10, 64, 0, 2].into()],
+            minute: 224_000_000,
+            ..Look::default()
+        };
+        let of = |look: &Look| {
+            let world = Book::default().write(look, &mut Kept::nowhere(), |_| None);
+            let app = world.apps.iter().find(|app| app.path == file).unwrap().clone();
+            (app.route, app.listed, app.vpn.unwrap())
+        };
+        let on = || split(true, "c:\\games\\ü GAME.exe");
+        let is = |route, words: &str| (route, true, words.to_string());
+        // On the list, but nothing shows where it goes. Then the connections are followed.
+        assert_eq!(of(&look(on(), vec![], None)), is(Route::Set, "Set to skip it"));
+        assert!(look(on(), vec![], None).wants_ways() && look(on(), vec![within], None).wants_ways());
+        assert!(!look(on(), vec![around], None).wants_ways() && !look(split(false, file), vec![], None).wants_ways() && !look(split(true, "C:\\b.exe"), vec![], None).wants_ways());
+        // It was started before, so all of it still goes through.
+        assert_eq!(of(&look(on(), vec![within], None)), is(Route::Late, "Restart the app to skip it"));
+        assert_eq!(of(&look(on(), vec![around], None)), is(Route::Around, "Not used"));
+        // Another VPN is on, which knows nothing of that list.
+        let other = Look { vpn_known: false, ..look(on(), vec![within], None) };
+        assert_eq!(of(&other), is(Route::Through, "Used"));
+        // Only UDP, as in many games.
+        assert_eq!(of(&look(on(), vec![], Some([0, 2]))), is(Route::Around, "Not used"));
+        assert_eq!(of(&look(on(), vec![], Some([2, 0]))), is(Route::Late, "Restart the app to skip it"));
+        assert_eq!(of(&look(on(), vec![within], Some([1, 2]))), is(Route::Around, "Not used by all"));
+        // Not on the list, or it is switched off.
+        for other in [None, split(false, file), split(true, "C:\\b.exe")] {
+            assert_eq!(of(&look(other, vec![within], None)), (Route::Through, false, "Used".into()));
+        }
+    }
+
+    #[test]
     fn a_path_that_looks_like_another_proves_nothing() {
         let paths = ["C:\\Talk\\app-1.0.1\\Talk.exe", "C:\\Talk\\app-1.0.2.\\Talk.exe", "C:\\Riot Games.\\Talk.exe"];
         let look = Look {
@@ -1011,7 +1184,7 @@ mod tests {
         };
         let (mut book, mut kept) = (Book::default(), Kept::nowhere());
         // Even if somebody read the wrong file for it, as the real reader never does.
-        let about = |path: &Path| Some(if is_odd(&text(path)) { About { name: None, signature: Signature::Unknown, tool: false, says: None, print: None } } else { About { name: Some("Talk".into()), signature: Signature::Valid("Maker".into()), tool: false, says: None, print: None } });
+        let about = |path: &Path| Some(if is_odd(&text(path)) { About { doubt: None, paper: None, name: None, signature: Signature::Unknown, tool: false, says: None, print: None } } else { About { doubt: None, paper: None, name: Some("Talk".into()), signature: Signature::Valid("Maker".into()), tool: false, says: None, print: None } });
         book.write(&look, &mut kept, about);
         let world = book.write(&look, &mut kept, about);
         assert_eq!(world.order.len(), 3, "never one app with others");
@@ -1031,7 +1204,6 @@ mod tests {
         let live = world.live.as_ref().unwrap();
         assert!(world.apps.is_empty() && !live.vpn_went_off && !live.twice);
         assert_eq!((live.missed, live.vpn), ([false; 5], Vpn::Missing));
-        assert_eq!(world.headline(0, &State::default()), "No apps active");
         // Everything is new on the first day, so that is no news.
         let look = |time: f64| Look {
             links: vec![Link { pid: 4_000, local: [192, 0, 2, 1].into(), local_port: 5, remote: [35, 186, 224, 25].into(), port: 443 }],
@@ -1053,7 +1225,7 @@ mod tests {
     #[test]
     fn a_helper_shares_the_row_of_its_app() {
         let folder = "C:\\Program Files\\WindowsApps\\Maker.App_1.2_x64__a\\app\\";
-        let about = |path: &Path| Some(About { name: Some(if path.ends_with("app.exe") { "app" } else { "App" }.into()), signature: Signature::Valid("Maker".into()), tool: false, says: None, print: None });
+        let about = |path: &Path| Some(About { doubt: None, paper: None, name: Some(if path.ends_with("app.exe") { "app" } else { "App" }.into()), signature: Signature::Valid("Maker".into()), tool: false, says: None, print: None });
         let look = |time: f64| Look {
             paths: [(4_000, format!("{folder}Main.exe").into()), (4_004, format!("{folder}resources\\app.exe").into()), (4_008, "D:\\other\\app.exe".into())].into(),
             counted: Counted { on: true, seconds: 1, amounts: [4_000, 4_004, 4_008].map(|pid| (pid, Amount { down: 1_000_000, up: 1_000 })).into(), ..Counted::default() },
@@ -1098,12 +1270,12 @@ mod tests {
         };
         let about = |file: &Path| {
             let signature = if file == path("1.0.1") { Signature::Valid("Maker".into()) } else { second.clone() };
-            Some(About { name: Some("Talk".into()), signature, tool: false, says: None, print: None })
+            Some(About { doubt: None, paper: None, name: Some("Talk".into()), signature, tool: false, says: None, print: None })
         };
         let (mut book, mut kept) = (Book::default(), Kept::nowhere());
         (1..4).for_each(|time| _ = book.write(&look(f64::from(time), &[4_000]), &mut kept, about));
         // After the update the old file is gone, and nobody can ask for its signature.
-        let gone = |file: &Path| if file == path("1.0.1") && !running.contains(&4_000) { Some(About { name: None, signature: Signature::Unknown, tool: false, says: None, print: None }) } else { about(file) };
+        let gone = |file: &Path| if file == path("1.0.1") && !running.contains(&4_000) { Some(About { doubt: None, paper: None, name: None, signature: Signature::Unknown, tool: false, says: None, print: None }) } else { about(file) };
         (4..9).for_each(|time| _ = book.write(&look(f64::from(time), running), &mut kept, gone));
         let world = book.write(&look(9.0, running), &mut kept, gone);
         let rows = world.order.iter().map(|&at| kept.diary.today(&world.apps[at].key, 224_000_009).received).collect();
@@ -1123,11 +1295,11 @@ mod tests {
         let (mut book, mut kept) = (Book::default(), Kept::nowhere());
         for time in 1..5 {
             let world = book.write(&look(f64::from(time), true), &mut kept, |_| None);
-            assert_eq!(world.apps[world.order[0]].icon, path.to_string_lossy());
+            assert_eq!(world.apps[world.order[0]].path, path.to_string_lossy());
         }
         // After a restart only the history knows it, and that has no whole path.
         let world = Book::default().write(&look(6.0, false), &mut kept, |_| None);
-        assert_eq!((world.apps.len(), world.apps[0].icon.as_str()), (1, ""));
+        assert_eq!((world.apps.len(), world.apps[0].path.as_str()), (1, ""));
     }
 
     #[test]
@@ -1247,14 +1419,13 @@ mod tests {
         assert!(place.address.contains("Cloudflare, registered in "));
         let game = app(&world, "League of Legends");
         assert!(game.skips_vpn && game.icon.is_empty() && game.signature == Signature::Unknown);
-        assert_eq!((&*game.maker, &*game.doing, game.signature_text()), ("Not checked", "Not checked", "Not checked"));
+        assert_eq!((&*game.maker, &*game.doing, &*game.signature_text()), ("Not checked", "Not checked", "Not checked"));
         assert!(!game.verified(false));
         let helper = app(&world, "setup_helper");
-        assert_eq!((&*helper.maker, helper.signature_text(), &*helper.places[0].what, &*helper.to), ("Publisher not known", "None", "Owner not known", "1 place"));
+        assert_eq!((&*helper.maker, &*helper.signature_text(), &*helper.places[0].what, &*helper.to), ("Publisher not known", "Not signed", "Owner not known", "1 place"));
         assert_eq!(app(&world, "Spooler SubSystem App").to, "Your network");
         assert_eq!(app(&world, "Mullvad VPN").doing, "Your VPN, connected");
         assert_eq!(app(&world, "Unknown program").doing, "May be online");
-        assert_eq!(world.headline(1, &State::default()), "1 app active");
         assert_eq!(helper.explained.what, "Purpose unknown.");
         assert_eq!(app(&world, "Spooler SubSystem App").doing, "Probably your printer");
         assert_eq!(world.skipping_vpn(&State::default()), 1);
@@ -1279,7 +1450,7 @@ mod tests {
         let files = Files::new();
         let world = Book::default().write(&look, &mut kept, |path| files.about(path));
         let app = app(&world, "update");
-        assert_eq!((&*app.maker, app.signature_text(), app.verified(false)), ("Not checked", "Not checked", false));
+        assert_eq!((&*app.maker, &*app.signature_text(), app.verified(false)), ("Not checked", "Not checked", false));
         assert!(app.explained.why.contains("can't check who made this"));
         assert!(world.wanted(0, "", Filter::All, true, &State::default()), "Hide verified keeps it in the list");
     }
@@ -1331,7 +1502,7 @@ mod tests {
     fn missed_traffic_is_never_shown_as_complete() {
         let mut kept = Kept::nowhere();
         let mut book = Book::default();
-        let counted = |missed| Counted { on: true, missed, seconds: 1, amounts: HashMap::from([(1, Amount { down: 5_000, up: 0 })]) };
+        let counted = |missed| Counted { on: true, missed, private: false, seconds: 1, amounts: HashMap::from([(1, Amount { down: 5_000, up: 0 })]), ways: None };
         let mut look = Look { minute: 224_000_640, counted: counted(false), ..Look::default() };
         let mut missed = |look: &Look| book.write(look, &mut kept, |_| None).live.unwrap().missed;
         assert_eq!(missed(&look), [false; 5]);
@@ -1440,9 +1611,12 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("alefwall-live-{}", std::process::id()));
         let mut look = source(Here::open(&folder, None), Counting::default());
         look();
-        let start = Instant::now();
+        // Work and waiting have limits of their own: a busy PC makes only the second one longer.
+        let (start, begun) = (Instant::now(), storm::worked());
         let world = look();
-        assert!(start.elapsed() < Duration::from_millis(200), "{:?}", start.elapsed());
+        let work = storm::worked() - begun;
+        assert!(work < Duration::from_millis(150), "{work:?}");
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
         assert!(world.live.as_ref().is_some_and(|live| live.total.contains("down")));
         let written: Vec<_> = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|file| file.file_name()).collect();
         assert!(written.iter().all(|name| name == "vpn"), "no history is written before the first save");

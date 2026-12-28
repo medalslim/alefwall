@@ -8,9 +8,10 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $start = 'Software\Microsoft\Windows\CurrentVersion'
 $menus = 'Programs', 'CommonPrograms', 'Desktop', 'CommonDesktopDirectory', 'Startup', 'CommonStartup' | ForEach-Object { Join-Path ([Environment]::GetFolderPath($_)) 'Alefwall.lnk' }
+$menus = @($menus) + (Get-ResetLink)
 $real = @{
-    Service = $ServiceName; Folder = Get-Folder; Histories = Join-Path $env:ProgramData 'Alefwall'; Settings = Join-Path $env:LOCALAPPDATA 'Alefwall'
-    Start = $start; Sessions = $Sessions; Shortcuts = $menus; Programs = 'alefwall', 'alefwall-service', 'alefwall-tray', 'alefwall-counter'; Pipe = 'Alefwall'
+    Service = $ServiceName, $GuardName; Folder = Get-Folder; Histories = Join-Path $env:ProgramData 'Alefwall'; Settings = Join-Path $env:LOCALAPPDATA 'Alefwall'
+    Start = $start; Sessions = $Sessions; Shortcuts = $menus; Programs = 'alefwall', 'alefwall-service', 'alefwall-guard', 'alefwall-tray', 'alefwall-counter'; Pipe = 'Alefwall', 'AlefwallGuard'
 }
 if ($Look) { $found = @(Get-Traces $real); if ($found) { $found } else { 'Nothing of Alefwall is on this PC.' }; exit 0 }
 
@@ -20,7 +21,7 @@ $folder = "$root\target\removal-$PID"; $from = "$folder\from"; $to = "$folder\Pr
 $key = "Software\Alefwall removal $PID"
 $mine = @{
     Service = "Alefwall removal $PID"; Folder = $to; Histories = "$folder\ProgramData\data"; Settings = "$folder\LocalAppData\Alefwall"
-    Start = $key; Sessions = "Alefwall removal $PID"; Shortcuts = $menus -replace 'Alefwall\.lnk$', "Alefwall removal $PID.lnk"; Programs = $real.Programs; Pipe = $pipe
+    Start = $key; Sessions = "Alefwall removal $PID"; Shortcuts = $menus -replace '(Reset )?Alefwall\.lnk$', "Alefwall removal $PID.lnk"; Programs = $real.Programs; Pipe = $pipe
 }
 function Get-Around { (@([IO.Directory]::GetFileSystemEntries("$folder\Practice")) + @([IO.Directory]::GetFileSystemEntries("$folder\ProgramData")) + @([IO.Directory]::GetFileSystemEntries("$folder\LocalAppData")) | ForEach-Object { [IO.Path]::GetFileName($_) }) -join ',' }
 function Run([string]$What) { [void](& "$System\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\program-files.ps1" -Action $What -Target $to -From $from); $LASTEXITCODE }
@@ -45,6 +46,8 @@ try {
     $env:ALEFWALL_TRIAL = 'look'; $env:ALEFWALL_TRIAL_DIR = $mine.Settings; $env:ALEFWALL_TRIAL_LOOKS = 5; $env:ALEFWALL_TRIAL_SERVICE = "$to|$pipe"
     $one = Start-Process "$to\alefwall.exe" -PassThru -WindowStyle Hidden
     if (-not $one.WaitForExit(40000)) { $one.Kill(); throw 'the window code took too long' }
+    # Its copies that read icons and files end just after it, on a busy PC a bit later.
+    for ($i = 0; $i -lt 100 -and (Get-Process alefwall -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$to\*" }); $i++) { Start-Sleep -Milliseconds 100 }
     # What only the test build writes.
     [IO.File]::Delete("$($mine.Settings)\look.txt")
     foreach ($name in $DataFiles) { if (-not (Test-There "$($mine.Settings)\$name")) { [IO.File]::WriteAllText("$($mine.Settings)\$name", 'x') } }

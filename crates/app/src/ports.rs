@@ -19,6 +19,7 @@ use crate::{
     LinkFact, LinkRow, MainWindow, PortNumber, PortRow, Shared,
     book::World,
     connections::Connections,
+    inward::Devices,
     live::{
         doors::{self, Cause, Opener, PARTS, Part, Port, Ports},
         lines,
@@ -75,6 +76,8 @@ pub struct Page {
     tops: Vec<f32>,
     slots: Rc<VecModel<PortRow>>,
     shown: Vec<Shown>,
+    /// Which row each slot has, while nothing but the place in the list changes.
+    placed: Vec<Option<usize>>,
     facts: Rc<VecModel<LinkFact>>,
     /// Apps whose numbers are all shown.
     unfolded: HashSet<(Part, String)>,
@@ -83,6 +86,7 @@ pub struct Page {
     fit: usize,
     narrow: bool,
     fine: SharedFine,
+    devices: Rc<Devices>,
     /// What the details are about. It stays there after the port is closed.
     open: Option<(Name, Opener, Port)>,
 }
@@ -90,14 +94,21 @@ pub struct Page {
 type Mine = Rc<RefCell<Page>>;
 
 impl Page {
-    pub fn new(window: &MainWindow, fine: SharedFine) -> Mine {
+    pub fn new(window: &MainWindow, fine: SharedFine, devices: Rc<Devices>) -> Mine {
         let (slots, facts) = (Rc::<VecModel<_>>::default(), Rc::<VecModel<_>>::default());
         window.set_port_rows(ModelRc::from(slots.clone()));
         window.set_port_facts(ModelRc::from(facts.clone()));
         Rc::new(RefCell::new(Self {
-            ports: Ports::default(), rows: Vec::new(), tops: Vec::new(), slots, shown: Vec::new(), facts, unfolded: HashSet::new(),
-            outward: false, fit: 0, narrow: false, fine, open: None,
+            ports: Ports::default(), rows: Vec::new(), tops: Vec::new(), slots, shown: Vec::new(), placed: Vec::new(), facts, unfolded: HashSet::new(),
+            outward: false, fit: 0, narrow: false, fine, devices, open: None,
         }))
+    }
+
+    /// Forgets the words of its rows while another page is on screen. What they say stays, so
+    /// the page is there at once when someone comes back.
+    pub fn leave(&mut self) {
+        self.slots.clear();
+        (self.shown, self.placed) = Default::default();
     }
 
     pub fn show(&mut self, window: &MainWindow, world: &World) {
@@ -208,6 +219,12 @@ impl Page {
     /// Fills the rows in view. A row stays in its slot while it is there, and one that is
     /// the same as before isn't written again.
     fn write(&mut self, window: &MainWindow) {
+        self.placed.clear();
+        self.scroll(window);
+    }
+
+    /// Puts only those rows into words that have come into view.
+    fn scroll(&mut self, window: &MainWindow) {
         window.set_ports_height(self.tops.last().copied().unwrap_or(0.0));
         window.set_ports_count(self.rows.len() as i32);
         let count = (window.get_ports_seen() / LOWEST).ceil().max(0.0) as usize + 4;
@@ -215,9 +232,14 @@ impl Page {
         if self.shown.len() != count {
             self.shown = vec![none.clone(); count];
             self.slots.set_vec(vec![none.row.clone(); count]);
+            self.placed.clear();
         }
+        self.placed.resize(count, None);
         let first = self.tops.partition_point(|top| *top <= -window.get_ports_scrolled()).saturating_sub(2);
         for index in first..first + count {
+            if self.placed[index % count].replace(index) == Some(index) {
+                continue;
+            }
             let new = self.rows.get(index).map_or_else(|| none.clone(), |row| self.words(index, *row));
             let slot = index % count;
             if self.shown[slot] != new {
@@ -326,11 +348,19 @@ impl Page {
         window.set_port_title(format!("{} port {}", kind(port.udp), port.number).into());
         window.set_port_use(first_big(known(port).unwrap_or(NOT_LISTED)).into());
         window.set_port_reach(reach(opener.part, port).into());
+        let (offer, note) = self.devices.offer(opener, port, self.ports.unread[1]);
+        window.set_port_offer(offer as i32);
+        window.set_port_offer_note(note.into());
         window.set_port_has_app(world.app(&opener.who.key).is_some());
         let facts: Vec<_> = facts(opener, port, closed).into_iter().skip(2).map(|(name, value)| LinkFact { name: name.into(), value: value.into() }).collect();
         if !facts.iter().cloned().eq(self.facts.iter()) {
             self.facts.set_vec(facts);
         }
+    }
+
+    /// The program that the details are about.
+    pub fn file(&self) -> Option<alefwall_rules::File> {
+        alefwall_rules::File::new(&self.open.as_ref()?.1.who.path)
     }
 
     /// "I know this app" for the one in the details, or not any more.
@@ -458,8 +488,9 @@ pub fn answer(window: &MainWindow, mine: &Mine, connections: &Rc<RefCell<Connect
             let mut page = page.borrow_mut();
             if (page.fit, page.narrow) != (window.get_ports_fit().max(2) as usize, window.get_ports_narrow()) {
                 page.arrange(&window);
+                page.placed.clear();
             }
-            page.write(&window);
+            page.scroll(&window);
         }
     });
     let (page, again) = (mine.clone(), refresh.clone());
@@ -538,7 +569,7 @@ mod tests {
 
     fn opener(ports: &[(u16, bool)]) -> Opener {
         let who = Who { key: "a".into(), signed: "Not signed", ..Who::default() };
-        Opener { part: Part::Open, who, ports: ports.iter().map(|&(number, udp)| Port { number, udp, ..Port::default() }).collect(), print: Some("f".repeat(64)) }
+        Opener { used: false, part: Part::Open, who, ports: ports.iter().map(|&(number, udp)| Port { number, udp, ..Port::default() }).collect(), print: Some("f".repeat(64)) }
     }
 
     #[test]

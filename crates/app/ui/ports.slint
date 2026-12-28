@@ -1,6 +1,6 @@
 // The Ports page: which ports are open, who can reach them, and what your apps connect to.
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Hover, Press, Label, Soft, AppIcon, Button } from "parts.slint";
+import { Theme, Hover, Glass, Press, Label, Soft, AppIcon, Button, Quiet, QuietSoft, QuietText } from "parts.slint";
 import { LinkFact } from "list.slint";
 
 export struct PortNumber {
@@ -38,7 +38,8 @@ export struct PortRow {
     spoken: string,
 }
 
-component Mono inherits Label {
+component Mono inherits Quiet {
+    accessible-role: none;
     font-family: "Cascadia Mono";
     font-size: 13px;
 }
@@ -48,7 +49,8 @@ component Who inherits Rectangle {
     in property <PortRow> item;
     in property <bool> pointed;
     AppIcon { x: 8px; y: 6px; size: 30px; app: root.item.icon; }
-    title := Label {
+    title := Quiet {
+        accessible-role: none;
         x: 50px;
         y: 0px;
         width: root.width - 50px;
@@ -62,9 +64,9 @@ component Who inherits Rectangle {
             self.shown = self.hint;
         }
     }
-    Soft { x: 50px; y: 20px; width: root.width - 50px; height: 18px; text: root.item.note; font-size: 12px; }
-    if root.item.why != "": Image { x: 50px; y: 42px; width: 12px; height: 12px; source: @image-url("look.svg"); }
-    if root.item.why != "": Soft { x: 68px; y: 39px; width: root.width - 68px; height: 18px; text: root.item.why; font-size: 12px; color: Theme.look; }
+    QuietSoft { accessible-role: none; x: 50px; y: 20px; width: root.width - 50px; height: 18px; text: root.item.note; font-size: 12px; }
+    if root.item.why != "": Image { accessible-role: none; x: 50px; y: 42px; width: 12px; height: 12px; source: Glass.sign("look", 12px / 1phx); }
+    if root.item.why != "": QuietSoft { accessible-role: none; x: 68px; y: 39px; width: root.width - 68px; height: 18px; text: root.item.why; font-size: 12px; color: Theme.look; }
 }
 
 component Numbers inherits Rectangle {
@@ -78,7 +80,7 @@ component Numbers inherits Rectangle {
         y: number.line * 28px;
         width: number.kind == 2 ? 2 * root.cell : root.cell;
         height: 28px;
-        if number.kind == 0: Label { x: 0px; width: root.cell - 6px; horizontal-alignment: right; text: number.text; font-size: 12px; color: Theme.dim; vertical-alignment: center; height: 28px; }
+        if number.kind == 0: Quiet { accessible-role: none; x: 0px; width: root.cell - 6px; horizontal-alignment: right; text: number.text; font-size: 12px; color: Theme.dim; vertical-alignment: center; height: 28px; }
         if number.kind > 0: Rectangle {
             x: 0px;
             y: 2px;
@@ -93,7 +95,8 @@ component Numbers inherits Rectangle {
             accessible-item-selected: number.chosen;
             accessible-action-default => { root.choose(number.pick); }
             touch := TouchArea { clicked => { root.choose(number.pick); } }
-            words := Label {
+            words := Quiet {
+                accessible-role: none;
                 text: number.text;
                 font-family: number.kind == 1 ? "Cascadia Mono" : "Segoe UI Variable Text";
                 font-size: 13px;
@@ -182,8 +185,8 @@ export component PortList inherits Rectangle {
                 padding-left: 8px;
                 padding-bottom: 8px;
                 alignment: end;
-                Label { text: row.name; font-size: 15px; font-weight: 600; }
-                Soft { text: row.note; font-size: 13px; }
+                Quiet { accessible-role: none; text: row.name; font-size: 15px; font-weight: 600; }
+                QuietSoft { accessible-role: none; text: row.note; font-size: 13px; }
             }
             if row.kind == 1: Who {
                 x: 0px;
@@ -203,23 +206,23 @@ export component PortList inherits Rectangle {
                 picked: parent.pick;
                 choose(pick) => { root.choose(row.index, pick); }
             }
-            if row.kind == 1: Soft { x: root.narrow ? 50px : root.side; y: parent.height - 26px; width: parent.width - self.x - 16px; height: 18px; text: row.usual; font-size: 12px; }
-            if row.kind == 3: Soft { x: 8px; height: parent.height; vertical-alignment: center; text: row.name; }
+            if row.kind == 1: QuietSoft { accessible-role: none; x: root.narrow ? 50px : root.side; y: parent.height - 26px; width: parent.width - self.x - 16px; height: 18px; text: row.usual; font-size: 12px; }
+            if row.kind == 3: QuietSoft { accessible-role: none; x: 8px; height: parent.height; vertical-alignment: center; text: row.name; }
             if row.kind == 4: HorizontalLayout {
                 padding-left: 8px;
                 padding-right: 24px;
                 spacing: 12px;
-                Mono { width: 48px; text: row.port; horizontal-alignment: right; }
-                Label { text: row.usual; font-size: 13px; horizontal-stretch: 1; }
-                Label { width: 72px; text: row.note; font-size: 13px; color: Theme.soft; horizontal-alignment: right; }
+                Mono { accessible-role: none; width: 48px; text: row.port; horizontal-alignment: right; }
+                Quiet { accessible-role: none; text: row.usual; font-size: 13px; horizontal-stretch: 1; }
+                Quiet { accessible-role: none; width: 72px; text: row.note; font-size: 13px; color: Theme.soft; horizontal-alignment: right; }
             }
             if row.kind == 5: HorizontalLayout {
                 y: 20px;
                 height: parent.height - 20px;
                 padding-left: 8px;
                 padding-right: 24px;
-                Label { text: row.name; font-size: 15px; font-weight: 600; horizontal-stretch: 1; }
-                Text { text: row.unfolded ? "\u{E70E}" : "\u{E70D}"; font-family: "Segoe Fluent Icons"; font-size: 11px; color: Theme.dim; vertical-alignment: center; }
+                Quiet { accessible-role: none; text: row.name; font-size: 15px; font-weight: 600; horizontal-stretch: 1; }
+                QuietText { accessible-role: none; text: row.unfolded ? "\u{E70E}" : "\u{E70D}"; font-family: "Segoe Fluent Icons"; font-size: 11px; color: Theme.dim; vertical-alignment: center; }
             }
             if row.kind == 1 || row.kind == 3 || row.kind == 4: Rectangle { x: 8px; y: parent.height - 1px; width: parent.width - 24px; height: 1px; background: Theme.line; }
         }
@@ -239,11 +242,15 @@ export component PortDetails inherits Rectangle {
     in property <bool> can-know;
     in property <[LinkFact]> facts;
     in property <bool> has-app;
+    // 1 to stop other devices connecting, 2 to allow them again.
+    in property <int> offer;
+    in property <string> offer-note;
     callback close();
     callback copy();
     callback show-app();
     callback search();
     callback know(yes: bool);
+    callback change-devices(on: bool);
     accessible-role: groupbox;
     accessible-label: root.name + ", " + root.title;
     ScrollView {
@@ -272,7 +279,7 @@ export component PortDetails inherits Rectangle {
                     label: "Close details";
                     over: Theme.selected;
                     activated => { root.close(); }
-                    Text { text: "\u{E711}"; font-family: "Segoe Fluent Icons"; font-size: 14px; color: Theme.soft; }
+                    Text { accessible-role: none; text: "\u{E711}"; font-family: "Segoe Fluent Icons"; font-size: 14px; color: Theme.soft; }
                 }
             }
             Rectangle { height: 16px; }
@@ -298,6 +305,14 @@ export component PortDetails inherits Rectangle {
                 Button { text: "I'm not sure any more"; activated => { root.know(false); } }
             }
             if root.doubt != "" && !root.warns && !root.known: Text { text: root.doubt; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+            if root.offer-note != "": VerticalLayout {
+                padding-top: root.doubt != "" && !root.warns && !root.known ? 16px : 0px;
+                padding-bottom: 16px;
+                spacing: 8px;
+                if root.offer != 1: Text { text: root.offer-note; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+                if root.offer != 0: Button { text: root.offer == 1 ? "Stop other devices connecting" : "Allow again"; activated => { root.change-devices(root.offer == 2); } }
+                if root.offer == 1: Text { text: root.offer-note; color: Theme.soft; font-size: 13px; wrap: word-wrap; accessible-role: text; }
+            }
             for fact in root.facts: HorizontalLayout {
                 padding-top: 5px;
                 padding-bottom: 5px;

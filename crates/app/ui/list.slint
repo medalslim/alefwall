@@ -1,6 +1,6 @@
 // Every connection in a row of its own, and all that is known about one of them.
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Hover, Glass, Press, Label, Soft, AppIcon, Button } from "parts.slint";
+import { Theme, Hover, Glass, Press, Label, Soft, AppIcon, Button, Quiet, QuietText } from "parts.slint";
 
 export struct LinkRow {
     // Its place in the list. Below 0 there is none.
@@ -23,60 +23,63 @@ export struct LinkRow {
     ended: bool,
     unknown: bool,
     spoken: string,
+    // Not a connection, but a heading for those below it.
+    heading: string,
 }
 
 export struct LinkFact { name: string, value: string }
 
-// Which columns fit, and how wide they are. 0 leaves one out.
-struct LinkColumns { app: length, address: length, port: length, type: length, vpn: length, amount: length, began: length, state: length }
+// Which columns fit, how wide they are, and where they and the amounts begin. A width of 0
+// leaves one out.
+struct LinkColumns {
+    app: length, to: length, address: length, port: length, type: length, vpn: length, amount: length, began: length, state: length,
+    address-x: length, port-x: length, type-x: length, vpn-x: length, down-x: length, up-x: length, began-x: length, state-x: length,
+}
 
-component Number inherits Label {
+component Number inherits Quiet {
+    accessible-role: none;
     font-family: "Cascadia Mono";
     font-size: 12px;
 }
 
-component LinkCells inherits HorizontalLayout {
+// Placed by hand: with a layout, and a part of its own for each column, a row takes twice as
+// many blocks of memory.
+component LinkCells inherits Rectangle {
     in property <LinkRow> link;
     in property <LinkColumns> columns;
     in property <bool> pointed;
-    property <color> ink: root.link.ended ? Theme.unknown : Theme.text;
-    padding-left: 8px;
-    padding-right: 34px;
-    spacing: 10px;
-    VerticalLayout {
-        width: 14px;
-        alignment: center;
-        Text { text: root.link.way == 1 ? "\u{E74B}" : root.link.way == 0 ? "\u{E74A}" : ""; font-family: "Segoe Fluent Icons"; font-size: 11px; color: Theme.dim; horizontal-alignment: center; }
-    }
-    HorizontalLayout {
-        width: root.columns.app;
-        spacing: 8px;
-        VerticalLayout { alignment: center; AppIcon { size: 23px; app: root.link.icon; opacity: root.link.ended ? 0.6 : 1; } }
-        Label {
-            text: root.link.app;
-            font-size: 13px;
-            font-weight: 600;
-            color: root.ink;
-            horizontal-stretch: 1;
-            // The row can go on to another connection while someone points at it.
-            property <string> hint: root.pointed && self.preferred-width > self.width ? root.link.app : "";
-            property <string> shown;
-            changed hint => {
-                if (self.hint != "") { Hover.show(self.hint, root.absolute-position.x + 32px, root.absolute-position.y + root.height); } else { Hover.hide(self.shown); }
-                self.shown = self.hint;
-            }
+    property <color> ink: root.link.ended ? Theme.ended : Theme.text;
+    height: 28px;
+    QuietText { accessible-role: none; x: 8px; y: 0px; width: 14px; height: 28px; text: root.link.way == 1 ? "\u{E74B}" : root.link.way == 0 ? "\u{E74A}" : ""; font-family: "Segoe Fluent Icons"; font-size: 11px; color: root.link.ended ? root.ink : Theme.dim; horizontal-alignment: center; vertical-alignment: center; }
+    AppIcon { x: 32px; y: 2.5px; size: 23px; app: root.link.icon; opacity: root.link.ended ? 0.5 : 1; }
+    Quiet {
+        accessible-role: none;
+        x: 63px;
+        y: 0px;
+        width: root.columns.app - (root.link.unknown ? 51px : 31px);
+        height: 28px;
+        text: root.link.app;
+        font-size: 13px;
+        font-weight: 600;
+        color: root.ink;
+        // The row can go on to another connection while someone points at it.
+        property <string> hint: root.pointed && self.preferred-width > self.width && root.absolute-position.y > 0px ? root.link.app : "";
+        property <string> shown;
+        changed hint => {
+            if (self.hint != "") { Hover.show(self.hint, root.absolute-position.x + 32px, root.absolute-position.y + root.height); } else { Hover.hide(self.shown); }
+            self.shown = self.hint;
         }
-        if root.link.unknown: VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: @image-url("look.svg"); } }
     }
-    Label { text: root.link.to; font-size: 13px; color: root.ink; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
-    if root.columns.address > 0px: Number { width: root.columns.address; text: root.link.address; color: root.ink; }
-    if root.columns.port > 0px: Number { width: root.columns.port; text: root.link.port; color: root.link.ended ? Theme.unknown : Theme.soft; }
-    if root.columns.type > 0px: Number { width: root.columns.type; text: root.link.type; color: Theme.dim; }
-    if root.columns.vpn > 0px: Label { width: root.columns.vpn; text: root.link.vpn; font-size: 12px; color: root.link.ended ? Theme.unknown : root.link.vpn-ink; }
-    if root.columns.amount > 0px: Number { width: root.columns.amount; text: root.link.down; color: root.ink; horizontal-alignment: right; }
-    if root.columns.amount > 0px: Number { width: root.columns.amount; text: root.link.up; color: root.ink; horizontal-alignment: right; }
-    if root.columns.began > 0px: Number { width: root.columns.began; text: root.link.began; color: Theme.dim; horizontal-alignment: right; }
-    if root.columns.state > 0px: Label { width: root.columns.state; text: root.link.state; font-size: 12px; color: root.link.ended ? Theme.unknown : Theme.soft; }
+    if root.link.unknown: Image { accessible-role: none; x: root.columns.app + 20px; y: 8px; width: 12px; height: 12px; source: Glass.sign("look", 12px / 1phx); opacity: root.link.ended ? 0.5 : 1; }
+    Quiet { accessible-role: none; x: root.columns.app + 42px; y: 0px; width: root.columns.to; height: 28px; text: root.link.to; font-size: 13px; color: root.ink; }
+    Number { accessible-role: none; x: root.columns.address-x; y: 0px; width: root.columns.address; height: 28px; text: root.columns.address > 0px ? root.link.address : ""; color: root.ink; }
+    Number { accessible-role: none; x: root.columns.port-x; y: 0px; width: root.columns.port; height: 28px; text: root.columns.port > 0px ? root.link.port : ""; color: root.link.ended ? root.ink : Theme.soft; }
+    Number { accessible-role: none; x: root.columns.type-x; y: 0px; width: root.columns.type; height: 28px; text: root.columns.type > 0px ? root.link.type : ""; color: root.link.ended ? root.ink : Theme.dim; }
+    Quiet { accessible-role: none; x: root.columns.vpn-x; y: 0px; width: root.columns.vpn; height: 28px; text: root.columns.vpn > 0px ? root.link.vpn : ""; font-size: 12px; color: root.link.ended ? root.ink : root.link.vpn-ink; }
+    Number { accessible-role: none; x: root.columns.down-x; y: 0px; width: root.columns.amount; height: 28px; text: root.columns.amount > 0px ? root.link.down : ""; color: root.ink; horizontal-alignment: right; }
+    Number { accessible-role: none; x: root.columns.up-x; y: 0px; width: root.columns.amount; height: 28px; text: root.columns.amount > 0px ? root.link.up : ""; color: root.ink; horizontal-alignment: right; }
+    Number { accessible-role: none; x: root.columns.began-x; y: 0px; width: root.columns.began; height: 28px; text: root.columns.began > 0px ? root.link.began : ""; color: root.link.ended ? root.ink : Theme.dim; horizontal-alignment: right; }
+    Quiet { accessible-role: none; x: root.columns.state-x; y: 0px; width: root.columns.state; height: 28px; text: root.columns.state > 0px ? root.link.state : ""; font-size: 12px; color: root.link.ended ? root.ink : Theme.soft; }
 }
 
 component ColumnName inherits Press {
@@ -86,7 +89,8 @@ component ColumnName inherits Press {
     radius: 6px;
     label: root.text + (root.chosen ? (root.down ? ", sorted down" : ", sorted up") : "");
     hint: "Sorts the list";
-    Text {
+    QuietText {
+        accessible-role: none;
         x: root.right ? parent.width - self.width : 0px;
         text: (root.chosen && root.right ? (root.down ? "\u{2193} " : "\u{2191} ") : "") + root.text + (root.chosen && !root.right ? (root.down ? " \u{2193}" : " \u{2191}") : "");
         font-size: 12px;
@@ -100,6 +104,9 @@ export component LinkList inherits Rectangle {
     // The rows in view. Each stays in its place while the list goes by.
     in property <[LinkRow]> rows;
     in property <int> count;
+    // Where headings stand among the rows, or -1.
+    in property <int> heading: -1;
+    in property <int> heading-2: -1;
     in property <int> sorted;
     in property <bool> down;
     in property <int> open;
@@ -118,19 +125,34 @@ export component LinkList inherits Rectangle {
     // From the window, because its own width depends on what is in it.
     in property <length> space;
     property <length> room: root.space - 42px;
+    property <length> app: root.room < 560px ? 132px : 168px;
+    property <length> address: root.room >= 640px ? 122px : 0px;
+    property <length> port: root.room >= 460px ? 112px : 0px;
+    property <length> type: root.room >= 1060px ? 28px : 0px;
+    property <length> vpn: root.room >= 340px ? 112px : 0px;
+    property <length> amount: root.room >= 760px ? 62px : 0px;
+    property <length> began: root.room >= 1130px ? 74px : 0px;
+    property <length> state: root.room >= 900px ? 66px : 0px;
+    // From the right, with 10 between two of them.
+    pure function before(end: length, width: length) -> length { return width > 0px ? end - width - 10px : end; }
+    property <length> state-x: root.before(root.space - 24px, root.state);
+    property <length> began-x: root.before(root.state-x, root.began);
+    property <length> up-x: root.before(root.began-x, root.amount);
+    property <length> down-x: root.before(root.up-x, root.amount);
+    property <length> vpn-x: root.before(root.down-x, root.vpn);
+    property <length> type-x: root.before(root.vpn-x, root.type);
+    property <length> port-x: root.before(root.type-x, root.port);
+    property <length> address-x: root.before(root.port-x, root.address);
     property <LinkColumns> columns: {
-        app: root.room < 560px ? 132px : 168px,
-        address: root.room >= 640px ? 122px : 0px,
-        port: root.room >= 460px ? 112px : 0px,
-        type: root.room >= 1060px ? 28px : 0px,
-        vpn: root.room >= 340px ? 84px : 0px,
-        amount: root.room >= 760px ? 62px : 0px,
-        began: root.room >= 1130px ? 74px : 0px,
-        state: root.room >= 900px ? 66px : 0px,
+        app: root.app, to: max(0px, root.address-x - root.app - 52px), address: root.address, port: root.port, type: root.type, vpn: root.vpn, amount: root.amount, began: root.began, state: root.state,
+        address-x: root.address-x, port-x: root.port-x, type-x: root.type-x, vpn-x: root.vpn-x, down-x: root.down-x, up-x: root.up-x, began-x: root.began-x, state-x: root.state-x,
     };
 
+    pure function is-heading(at: int) -> bool { return at >= 0 && (at == root.heading || at == root.heading-2); }
+
     function go(to: int) {
-        root.cursor = clamp(to, 0, max(0, root.count - 1));
+        // Past a heading, and back from one at the very top.
+        root.cursor = clamp(root.is-heading(to) ? (to < root.cursor && to > 0 ? to - 1 : to + 1) : to, 0, max(0, root.count - 1));
         if (root.cursor * 28px + root.scrolled < 0px) {
             root.scrolled = -root.cursor * 28px;
         } else if ((root.cursor + 1) * 28px + root.scrolled > root.seen) {
@@ -195,7 +217,8 @@ export component LinkList inherits Rectangle {
                     changed furthest => { root.scrolled = max(self.furthest, root.scrolled); }
                     // One area for all rows. It knows which one is under the pointer.
                     touch := TouchArea {
-                        property <int> hit: self.has-hover ? floor(self.mouse-y / 28px) : -1;
+                        property <int> under: self.has-hover ? floor(self.mouse-y / 28px) : -1;
+                        property <int> hit: root.is-heading(self.under) ? -1 : self.under;
                         width: list.visible-width;
                         height: max(root.count * 28px, list.visible-height);
                         clicked => { if (self.hit >= 0 && self.hit < root.count) { root.choose(self.hit); } }
@@ -223,7 +246,8 @@ export component LinkList inherits Rectangle {
                             accessible-item-index: row.index;
                             accessible-item-selected: row.id == root.open;
                             accessible-action-default => { root.choose(row.index); }
-                            LinkCells { width: parent.width; height: 28px; link: row; columns: root.columns; pointed: touch.hit >= 0 && touch.hit == row.index; }
+                            if row.heading != "": Quiet { accessible-role: none; x: 32px; height: 28px; text: row.heading; font-size: 12px; font-weight: 600; color: Theme.soft; }
+                            if row.heading == "": LinkCells { width: parent.width; height: 28px; link: row; columns: root.columns; pointed: touch.hit >= 0 && touch.hit == row.index; }
                         }
                         if touch.hit >= 0 && touch.hit < root.count: Press {
                             x: parent.width - 32px;
@@ -234,7 +258,7 @@ export component LinkList inherits Rectangle {
                             label: "Copy details";
                             over: Theme.selected;
                             activated => { root.copy(touch.hit); }
-                            Text { text: "\u{E8C8}"; font-family: "Segoe Fluent Icons"; font-size: 13px; color: Theme.soft; horizontal-alignment: center; vertical-alignment: center; }
+                            Text { accessible-role: none; text: "\u{E8C8}"; font-family: "Segoe Fluent Icons"; font-size: 13px; color: Theme.soft; horizontal-alignment: center; vertical-alignment: center; }
                         }
                     }
                 }
@@ -283,7 +307,7 @@ export component LinkDetails inherits Rectangle {
                     label: "Close details";
                     over: Theme.selected;
                     activated => { root.close(); }
-                    Text { text: "\u{E711}"; font-family: "Segoe Fluent Icons"; font-size: 14px; color: Theme.soft; }
+                    Text { accessible-role: none; text: "\u{E711}"; font-family: "Segoe Fluent Icons"; font-size: 14px; color: Theme.soft; }
                 }
             }
             Rectangle { height: 16px; }

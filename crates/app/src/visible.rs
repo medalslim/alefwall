@@ -29,13 +29,13 @@ pub fn animations_on() -> bool {
     let on_pointer = Some((&raw mut on).cast());
     // SAFETY: Windows writes one BOOL there.
     let asked = unsafe {
-        SystemParametersInfoW(
-            SPI_GETCLIENTAREAANIMATION,
-            0,
-            on_pointer,
-            Default::default(),
-        )
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, on_pointer, Default::default())
     };
+    // Windows turns them off over Remote Desktop, and a measurement needs the lights to move.
+    #[cfg(feature = "trial")]
+    if std::env::var_os("ALEFWALL_TRIAL_MOVE").is_some() {
+        return true;
+    }
     asked.is_err() || on.as_bool()
 }
 

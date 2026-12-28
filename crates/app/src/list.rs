@@ -42,10 +42,40 @@ impl Column {
     }
 }
 
+/// What stands in one place of the list.
+#[derive(Clone)]
+pub enum Place {
+    Line(Arc<Line>),
+    /// The heading of the rows below it, and how many these are.
+    Heading(&'static str, usize),
+}
+
+impl Place {
+    pub fn line(&self) -> Option<&Arc<Line>> {
+        match self {
+            Self::Line(line) => Some(line),
+            Self::Heading(..) => None,
+        }
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Line(a), Self::Line(b)) => Arc::ptr_eq(a, b),
+            (Self::Heading(a, many), Self::Heading(b, more)) => (a, many) == (b, more),
+            _ => false,
+        }
+    }
+}
+
+const ENDED: &str = "Just ended";
+const NEW: &str = "New";
+
 #[derive(Default)]
 pub struct List {
     lines: Arc<Lines>,
     shown: Vec<Arc<Line>>,
+    /// Before which of those a heading stands, from the top.
+    headings: Vec<(usize, &'static str)>,
     pub sort: Column,
     pub down: bool,
     query: Vec<String>,
@@ -55,8 +85,26 @@ pub struct List {
 }
 
 impl List {
-    pub fn shown(&self) -> &[Arc<Line>] {
-        &self.shown
+    /// The places in the list, headings included.
+    pub fn count(&self) -> usize {
+        self.shown.len() + self.headings.len()
+    }
+
+    pub fn place(&self, at: usize) -> Option<Place> {
+        let mut above = 0;
+        for (nth, &(line, name)) in self.headings.iter().enumerate() {
+            if at == line + nth {
+                let end = self.headings.get(nth + 1).map_or(self.shown.len(), |next| next.0);
+                return Some(Place::Heading(name, end - line));
+            }
+            above += usize::from(at > line + nth);
+        }
+        self.shown.get(at - above).cloned().map(Place::Line)
+    }
+
+    /// Where the headings stand, or -1.
+    pub fn headings(&self) -> [i32; 2] {
+        [0, 1].map(|nth| self.headings.get(nth).map_or(-1, |heading| (heading.0 + nth) as i32))
     }
 
     /// How many are open, and how many of these can't be fully identified.
@@ -94,6 +142,10 @@ impl List {
         new.sort_unstable_by_key(|line| line.id);
         // The rest comes when the pointer leaves. Taking rows away would move the others.
         new.truncate(MOST_HELD.saturating_sub(self.shown.len()));
+        // They haven't ended, so they don't belong to the rows above them.
+        if !new.is_empty() && self.headings.last().is_some_and(|last| last.1 == ENDED) {
+            self.headings.push((self.shown.len(), NEW));
+        }
         self.shown.extend(new);
     }
 
@@ -131,8 +183,11 @@ impl List {
         self.shown.sort_unstable_by(|a, b| {
             let order = compare(by, a, b);
             // The rest of the order stays the same, so that rows never trade places by chance.
-            (if down { order.reverse() } else { order }).then_with(|| a.who.sort.cmp(&b.who.sort)).then(a.id.cmp(&b.id))
+            let order = (if down { order.reverse() } else { order }).then_with(|| a.who.sort.cmp(&b.who.sort)).then(a.id.cmp(&b.id));
+            a.ended().cmp(&b.ended()).then(order)
         });
+        let open = self.shown.partition_point(|line| !line.ended());
+        self.headings = if open < self.shown.len() { vec![(open, ENDED)] } else { Vec::new() };
     }
 }
 
@@ -211,7 +266,12 @@ pub fn kind(line: &Line) -> &'static str {
 }
 
 pub fn vpn(line: &Line) -> &'static str {
-    if line.route == Route::Open { "No VPN" } else { line.route.words() }
+    match line.route {
+        Route::Open => "No VPN",
+        Route::Through if line.ended() => "Was through VPN",
+        Route::Around if line.ended() => "Was around the VPN",
+        route => route.words(),
+    }
 }
 
 pub fn state(line: &Line) -> &'static str {
@@ -303,10 +363,10 @@ pub fn text<'a>(facts: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
 }
 
 /// What a screen reader says for a row.
-pub fn spoken(line: &Line) -> String {
+pub fn spoken(line: &Line, now: u64) -> String {
     let amount = if line.amount.is_some() { format!(", {} down, {} up", bytes(line, true), bytes(line, false)) } else { String::new() };
     let doubt = if line.known() { "" } else { ". Not identified" };
-    format!("{}, {}, {}, {}, port {}, {}, {}{amount}, {}{doubt}", line.who.name, way(line), to(line), line.ends.remote, port(line), kind(line), vpn(line), state(line))
+    format!("{}, {}, {}, {}, port {}, {}, {}{amount}, {}, started {}{doubt}", line.who.name, way(line), to(line), line.ends.remote, port(line), kind(line), vpn(line), state(line), began(line, now))
 }
 
 #[cfg(test)]
@@ -338,7 +398,45 @@ mod tests {
     }
 
     fn ids(list: &List) -> Vec<u32> {
-        list.shown().iter().map(|line| line.id).collect()
+        list.shown.iter().map(|line| line.id).collect()
+    }
+
+    /// The numbers of the rows, and the headings between them.
+    fn seen(list: &List) -> Vec<String> {
+        let all: Vec<_> = (0..).map_while(|at| list.place(at)).collect();
+        assert_eq!(all.len(), list.count());
+        let headings = all.iter().enumerate().filter(|(_, place)| place.line().is_none()).map(|(at, _)| at as i32);
+        assert_eq!(headings.chain([-1, -1]).take(2).collect::<Vec<_>>(), list.headings());
+        all.iter().map(|place| match place { Place::Line(line) => line.id.to_string(), Place::Heading(name, many) => format!("{name} {many}") }).collect()
+    }
+
+    #[test]
+    fn what_has_ended_stands_below_the_rest() {
+        let ended = |id, app| Line { state: State::Ended, ..line(id, app, 443) };
+        let mut list = List::default();
+        list.take(&lines(&[ended(1, "a"), line(2, "b", 443), ended(3, "c"), line(4, "d", 443)]));
+        assert_eq!(seen(&list), ["2", "4", "Just ended 2", "1", "3"]);
+        for column in Column::ALL {
+            for _ in 0..2 {
+                list.sort_by(column);
+                assert!(list.shown[..2].iter().all(|line| !line.ended()), "{column:?}");
+            }
+        }
+        list.sort_by(Column::Down);
+        assert_eq!(seen(&list), ["4", "2", "Just ended 2", "3", "1"], "in the same order");
+        // While someone points at it, new ones get a heading of their own.
+        list.pause(true);
+        list.take(&lines(&[line(2, "b", 443), ended(4, "d"), line(5, "e", 443)]));
+        assert_eq!(seen(&list), ["4", "2", "Just ended 2", "3", "1", "New 1", "5"]);
+        list.take(&lines(&[line(2, "b", 443), line(5, "e", 443), line(6, "f", 443)]));
+        assert_eq!(seen(&list), ["4", "2", "Just ended 2", "3", "1", "New 2", "5", "6"]);
+        list.pause(false);
+        assert_eq!(seen(&list), ["6", "5", "2"]);
+        list.take(&lines(&[ended(1, "a")]));
+        assert_eq!(seen(&list), ["Just ended 1", "1"]);
+        assert_eq!(list.counts().0, 0);
+        let said = spoken(&list.shown[0], 0);
+        assert!(["Was through VPN", "Ended", "started"].iter().all(|word| said.contains(word)));
     }
 
     #[test]
@@ -354,7 +452,7 @@ mod tests {
         assert_eq!(ids(&list), [2, 3, 1]);
         for column in Column::ALL {
             list.sort_by(column);
-            assert_eq!(list.shown().len(), 3);
+            assert_eq!(list.shown.len(), 3);
         }
     }
 
@@ -366,7 +464,7 @@ mod tests {
         let ended = Line { state: State::Ended, ..line(2, "c", 1) };
         list.take(&lines(&[ended, line(4, "a", 1), line(3, "a", 1)]));
         assert_eq!(ids(&list), [1, 2, 3, 4]);
-        assert!(list.shown()[1].ended(), "but it does show what happened");
+        assert!(list.shown[1].ended(), "but it does show what happened");
         list.pause(false);
         assert_eq!(ids(&list), [3, 4, 2]);
         // Not without end, and what was there stays.
@@ -375,9 +473,9 @@ mod tests {
             let many: Vec<_> = (0..MOST_HELD as u32).map(|n| line(turn * 100_000 + n, "a", 1)).collect();
             list.take(&lines(&many));
         }
-        assert_eq!((list.shown().len(), &ids(&list)[..3]), (MOST_HELD, &[3, 4, 2][..]));
+        assert_eq!((list.shown.len(), &ids(&list)[..3]), (MOST_HELD, &[3, 4, 2][..]));
         list.pause(false);
-        assert!(list.shown().iter().all(|line| line.id >= 200_000));
+        assert!(list.shown.iter().all(|line| line.id >= 200_000));
     }
 
     #[test]
@@ -405,7 +503,7 @@ mod tests {
         assert_eq!(list.counts(), (2, 1));
         list.search("", true);
         assert_eq!(ids(&list), [2, 3]);
-        let facts = facts(&list.shown()[0], 0);
+        let facts = facts(&list.shown[0], 0);
         assert!(facts.iter().any(|(name, why)| *name == "Not identified" && why.contains("owner")));
     }
 
@@ -424,8 +522,8 @@ mod tests {
         let world = live::pretend(crate::book::Vpn::On, true);
         let mut list = List::default();
         list.take(world.lines.as_ref().unwrap());
-        let find = |name: &str| list.shown().iter().find(|line| line.who.name.contains(name)).unwrap_or_else(|| panic!("{name}")).clone();
-        assert_eq!((vpn(&find("Steam")), vpn(&find("League"))), ("Through VPN", "Around VPN"));
+        let find = |name: &str| list.shown.iter().find(|line| line.who.name.contains(name)).unwrap_or_else(|| panic!("{name}")).clone();
+        assert_eq!((vpn(&find("Steam")), vpn(&find("League"))), ("Through VPN", "Around the VPN"));
         assert_eq!(vpn(&find("Spooler")), "Own network");
         assert_eq!(find("setup_helper").doubts().len(), 2, "no signature, and nobody we know");
         assert!(find("League").known(), "game files are left alone, which is no doubt");

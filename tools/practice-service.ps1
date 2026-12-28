@@ -42,6 +42,7 @@ try {
     Check 'with the service all is well' ($said -match 'service: Watching, also when this window is closed') $true
     Check 'the old history came over, and new things are there' ($said -match 'old app here True, service itself here True') $true
     Check 'a click reaches it' ($said -match 'keeps 92 days') $true
+    Check 'the My data page gets what it saved' ($said -match 'my data read True') $true
     Check 'the original is untouched' ([IO.File]::ReadAllText("$mine\history.txt") -ceq $old) $true
     $theirs = (Get-ChildItem "$folder\data\people").FullName
     Check 'the service has the old app' ([IO.File]::ReadAllText("$theirs\history.txt").Contains('old app')) $true
@@ -65,7 +66,9 @@ try {
 } finally {
     if ($service -and -not $service.HasExited) { $service.StandardInput.Close(); if (-not $service.WaitForExit(8000)) { $service.Kill() } }
     foreach ($name in 'ALEFWALL_TRIAL', 'ALEFWALL_TRIAL_DIR', 'ALEFWALL_TRIAL_SERVICE', 'ALEFWALL_TRIAL_LOOKS', 'ALEFWALL_TRIAL_KEEP', 'ALEFWALL_TRIAL_DAYS') { [Environment]::SetEnvironmentVariable($name, $null) }
-    if (Test-Path $folder) { [IO.Directory]::Delete($folder, $true) }
+    # A program that has just ended can keep its file for a moment.
+    for ($try = 0; (Test-Path $folder) -and $try -lt 20; $try++) { try { [IO.Directory]::Delete($folder, $true) } catch { Start-Sleep -Milliseconds 250 } }
+    if (Test-Path $folder) { "left behind: $folder"; $bad++ }
 }
 "$bad wrong"
 exit [int]($bad -gt 0)

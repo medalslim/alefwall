@@ -16,6 +16,8 @@ export global Theme {
     // For words. The light in the tubes is #4C9BFF, too dark for small letters.
     out property <color> around: #62A8FF;
     out property <color> unknown: #A9A9AE;
+    // A connection that is over. Its words say so too.
+    out property <color> ended: #8C8C92;
     out property <color> look: #F2BE5C;
     out property <color> blocked: #FF7A70;
     // Off when Windows' "Animation effects" is off.
@@ -40,12 +42,17 @@ export struct Edge { x: float, y: float, width: float, height: float, picture: i
 export global Glass {
     // Both come in a left part, 0, that opening the details never changes, and the rest, 1.
     pure callback backdrop(part: int, width: float, height: float, margin: float, menu: float, details: float, scale: float) -> Edge;
-    // The backdrop has half the detail, to save memory; these are its edges in full.
+    // The backdrop has fewer rows, to save memory; these are its edges in full.
     pure callback edges(part: int, width: float, height: float, margin: float, menu: float, details: float, scale: float) -> [Edge];
     pure callback pane(width: float, height: float, radius: float, scale: float) -> image;
+    // The ring of the My data page. The turn changes when it has to be drawn again.
+    pure callback ring(turn: int, size: float, scale: float) -> image;
+    pure callback dot(shade: int, size: float, scale: float) -> image;
     pure callback switch(on: float, over: bool, scale: float) -> image;
     // Asked only for icons on screen. The number goes up when another one has been read.
     pure callback icon(app: string, size: float, read: int) -> image;
+    // A small sign by its name, so many screen pixels wide and high.
+    pure callback sign(name: string, side: float) -> image;
     in property <int> icons-read;
     // One number for each app, which changes when its picture has to be drawn again.
     pure callback still-turn(app: int) -> [int];
@@ -72,6 +79,7 @@ export component Pane inherits Rectangle {
     x: 0;
     y: 0;
     Image {
+        accessible-role: none;
         x: 0;
         y: 0;
         width: root.width;
@@ -91,6 +99,8 @@ export component Press inherits Rectangle {
     in property <color> over: Theme.hover;
     in property <bool> behind: true;
     in property <length> radius: 14px;
+    // Of a few choices only the chosen one, and the arrows go to the others.
+    in property <bool> by-tab: true;
     callback activated();
     callback move(int);
     // Left and Right, for a row with more than one thing to press.
@@ -126,6 +136,7 @@ export component Press inherits Rectangle {
     }
     keys := FocusScope {
         focus-on-click: false;
+        focus-on-tab-navigation: root.by-tab;
         enabled: !(root.behind && Theme.asking);
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == Key.Space) {
@@ -158,6 +169,24 @@ export component Soft inherits Label {
     font-size: 13px;
 }
 
+// The same for words inside something that says them itself, so that a screen reader doesn't
+// say them twice. Every use has to say `none` again, or Slint takes them for words of their own.
+export component QuietText inherits Text { accessible-role: none; }
+export component Quiet inherits Text {
+    accessible-role: none;
+    color: Theme.text;
+    font-size: 14px;
+    overflow: elide;
+    vertical-alignment: center;
+}
+export component QuietSoft inherits Text {
+    accessible-role: none;
+    color: Theme.soft;
+    font-size: 13px;
+    overflow: elide;
+    vertical-alignment: center;
+}
+
 // The program's own icon on a piece of glass, or a plain window when there is none.
 export component AppIcon inherits Rectangle {
     in property <string> app;
@@ -166,30 +195,36 @@ export component AppIcon inherits Rectangle {
     width: root.size;
     height: root.size;
     if root.icon.width > 0: Image {
+        accessible-role: none;
         source: root.icon;
         width: root.icon.width * 1phx;
         height: root.icon.height * 1phx;
     }
     if root.icon.width == 0: Pane { width: root.size; height: root.size; radius: root.size * 0.3; }
     if root.icon.width == 0: Image {
+        accessible-role: none;
         width: root.size * 0.6;
         height: root.size * 0.6;
-        source: @image-url("program.svg");
+        source: Glass.sign("program", self.width / 1phx);
     }
 }
 
 // On or off. Always neutral, never green: allowed does not mean safe.
 export component Switch inherits Rectangle {
     in property <bool> on;
+    // In the middle: chosen, but not in force yet.
+    in property <bool> waiting;
     in property <string> label;
+    in property <string> hint;
     callback flip();
     width: 48px;
     height: 44px;
     accessible-role: switch;
     accessible-label: root.label;
+    accessible-description: root.hint;
     accessible-checkable: true;
-    accessible-checked: root.on;
-    accessible-action-default => { root.flip(); }
+    accessible-checked: root.on || root.waiting;
+    accessible-action-default => { root.press(); }
     if keys.has-focus: Rectangle {
         x: -4px;
         y: 5px;
@@ -199,21 +234,26 @@ export component Switch inherits Rectangle {
         border-width: 2px;
         border-color: #FFFFFF;
     }
-    property <float> knob: root.on ? 1 : 0;
-    animate knob { duration: Theme.motion ? 380ms : 0ms; easing: cubic-bezier(0.3, 1.4, 0.5, 1); }
+    // It glides when it was pressed, not when the row now belongs to another app.
+    in property <int> app;
+    property <int> pressed: -1;
+    function press() { root.pressed = root.app; root.flip(); }
+    property <float> knob: root.waiting ? 0.5 : root.on ? 1 : 0;
+    animate knob { duration: Theme.motion && root.pressed == root.app ? 380ms : 0ms; easing: cubic-bezier(0.3, 1.4, 0.5, 1); }
     Image {
+        accessible-role: none;
         y: 9px;
         width: 48px;
         height: 26px;
         source: Glass.switch(root.knob, touch.has-hover, 1px / 1phx);
     }
-    touch := TouchArea { clicked => { root.flip(); } }
+    touch := TouchArea { clicked => { root.press(); } }
     keys := FocusScope {
         focus-on-click: false;
         enabled: !Theme.asking;
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == Key.Space) {
-                root.flip();
+                root.press();
                 return accept;
             }
             reject
@@ -224,6 +264,7 @@ export component Switch inherits Rectangle {
 // The shield. Its mark changes with its colour.
 export enum Shield { on, look, off, blocked }
 export component ShieldMark inherits Image {
+    accessible-role: none;
     in property <Shield> state;
     width: 20px;
     height: 20px;
@@ -248,8 +289,8 @@ export component Pill inherits Press {
         padding-left: 16px;
         padding-right: 16px;
         spacing: 4px;
-        Label { text: root.text; font-weight: 600; color: root.on ? Theme.text : Theme.soft; overflow: clip; }
-        if root.count != "": Label { text: root.count; font-weight: 600; color: Theme.soft; overflow: clip; }
+        Quiet { accessible-role: none; text: root.text; font-weight: 600; color: root.on ? Theme.text : Theme.soft; overflow: clip; }
+        if root.count != "": Quiet { accessible-role: none; text: root.count; font-weight: 600; color: Theme.soft; overflow: clip; }
     }
 }
 
@@ -266,7 +307,8 @@ export component Button inherits Press {
     HorizontalLayout {
         padding-left: 18px;
         padding-right: 18px;
-        Label {
+        Quiet {
+            accessible-role: none;
             text: root.text;
             horizontal-alignment: center;
             font-weight: 600;

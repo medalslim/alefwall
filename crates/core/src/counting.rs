@@ -30,8 +30,11 @@ impl Piece {
     }
 }
 
+/// Every event that is read here. Windows leaves out the others, if it is told these.
+pub const WANTED: [u16; 16] = [10, 11, 12, 13, 14, 15, 26, 27, 28, 29, 30, 31, 42, 43, 58, 59];
+
 /// Reads an event, or `None` for any other kind and for one that is too short. Resent
-/// data (14 and 30) and copies (18 and 34) are left out: they were counted already.
+/// data (14 and 30, see `read_repeated`) and copies (18 and 34) are left out: they were counted already.
 pub fn read(id: u16, data: &[u8]) -> Option<Piece> {
     let udp = matches!(id, 42 | 43 | 58 | 59);
     let (down, six) = match id {
@@ -43,6 +46,19 @@ pub fn read(id: u16, data: &[u8]) -> Option<Piece> {
     };
     let (pid, bytes, ends) = body(data, six)?;
     Some(Piece { pid, bytes, down, udp, ends, ports: ports(data, six) })
+}
+
+/// Data that Windows sent once more because it didn't arrive: the program and how many bytes.
+/// `None` for other kinds, and for what stays on this PC.
+pub fn read_repeated(id: u16, data: &[u8]) -> Option<(u32, u32)> {
+    let six = match id {
+        14 => false,
+        30 => true,
+        _ => return None,
+    };
+    let (pid, bytes, ends) = body(data, six)?;
+    let stays = ends.iter().any(IpAddr::is_loopback) || ends[0] == ends[1];
+    (!stays).then_some((pid, bytes))
 }
 
 /// The two ports behind the addresses, in the same order. 0 if the event ends before them.
@@ -154,6 +170,10 @@ impl Counter {
         if !piece.stays_here() {
             self.by_program.entry(piece.pid).or_default().add(piece.bytes.into(), piece.down);
         }
+    }
+
+    pub fn join(&mut self, pid: u32, amount: Amount) {
+        self.by_program.entry(pid).or_default().join(amount);
     }
 
     pub fn take(&mut self) -> HashMap<u32, Amount> {

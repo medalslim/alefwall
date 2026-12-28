@@ -147,6 +147,7 @@ fn world(kb: &[f64]) -> World {
             many: false,
             left_alone: false,
             odd: false,
+            doubt: None,
             tool: false,
             vpn: (app.name == "Mullvad VPN").then_some(true),
             ports: &ports,
@@ -179,9 +180,12 @@ fn world(kb: &[f64]) -> World {
             power: [down, up].map(|bytes| power(bytes / 1000.0)),
             hour: hour(app),
             file: app.file.into(),
+            path: String::new(),
             program: app.file.split(" (").next().unwrap_or(app.file).into(),
             says: String::new(),
             signature,
+            paper: None,
+            unchecked: "",
             odd: false,
             tool: None,
             reaches_out: true,
@@ -190,6 +194,7 @@ fn world(kb: &[f64]) -> World {
             last: (kb < LEAST).then(|| local_minute() - app.name.len() as u64 * 7),
             print: String::new(),
             skips_vpn: app.skips_vpn,
+            listed: false,
             route: match app.name {
                 MULLVAD => Route::Itself,
                 _ if app.skips_vpn => Route::Around,
@@ -209,7 +214,9 @@ fn world(kb: &[f64]) -> World {
         title: "New, maker not known".into(),
         words: "It has no signature, so nobody can say who made it. It was online for the first time today and has sent 9.4\u{a0}MB.".into(),
     });
-    World { order: (0..apps.len()).collect(), notes: new.into_iter().collect(), apps, lines, ports, minute: local_minute(), ..World::default() }
+    let mut world = World { order: (0..apps.len()).collect(), notes: new.into_iter().collect(), apps, lines, ports, minute: local_minute(), ..World::default() };
+    world.moved = Some(Arc::new(crate::my_data::made_up(&world)));
+    world
 }
 
 /// Made-up open ports of the same apps.
@@ -229,7 +236,7 @@ fn ports() -> Arc<Ports> {
             ..Port::default()
         }
     };
-    let opener = |part: Part, name: &str, ports: &[(u16, bool)]| Opener { part, who: who(name), ports: ports.iter().map(|&(number, udp)| port(part, number, udp)).collect(), print: (name == HELPER).then(|| "c".repeat(64)) };
+    let opener = |part: Part, name: &str, ports: &[(u16, bool)]| Opener { part, who: who(name), ports: ports.iter().map(|&(number, udp)| port(part, number, udp)).collect(), used: false, print: (name == HELPER).then(|| "c".repeat(64)) };
     let many: Vec<_> = (0..14).map(|n| (51_200 + n * 7, true)).collect();
     Arc::new(Ports {
         openers: vec![
@@ -397,7 +404,6 @@ mod tests {
         assert_eq!(amount(48.0, 0), "48 KB/s");
         assert_eq!(amount(5_200_000.0, 1), "5.2 GB");
         assert_eq!(amount(1_173_000_000.0, 1), "1.2 TB");
-        assert_eq!(first().headline(7, &state()), "7 apps active, 1 blocked");
     }
 
     #[test]

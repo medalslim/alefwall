@@ -9,7 +9,7 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use crate::{
     LinkFact, LinkRow, MainWindow, Shared, Theme,
     book::{App, Route, State, World},
-    list::{self, Column, List, ROW},
+    list::{self, Column, List, Place, ROW},
     live::lines::{self, Line},
     report, visible,
 };
@@ -26,8 +26,8 @@ pub struct Connections {
     fade: Timer,
 }
 
-/// The place in the list, the connection and the minute.
-type Written = (usize, Arc<Line>, u64);
+/// Where in the list, what stands there, and the minute.
+type Written = (usize, Place, u64);
 type Mine = Rc<RefCell<Connections>>;
 
 impl Connections {
@@ -36,6 +36,12 @@ impl Connections {
         window.set_links(ModelRc::from(slots.clone()));
         window.set_link_facts(ModelRc::from(facts.clone()));
         Rc::new(RefCell::new(Self { list: List::default(), slots, facts, written: RefCell::default(), open: None, fade: Timer::default() }))
+    }
+
+    /// Forgets the words of its rows while something else is on screen.
+    pub fn leave(&self) {
+        self.slots.clear();
+        *self.written.borrow_mut() = Vec::new();
     }
 
     /// Brings the view up to date.
@@ -81,8 +87,10 @@ impl Connections {
     /// Puts the rows in view into words. A row stays in the same slot while it is in view, so
     /// that scrolling changes only what comes in.
     fn rows(&self, window: &MainWindow) {
-        let shown = self.list.shown();
-        window.set_link_count(shown.len() as i32);
+        window.set_link_count(self.list.count() as i32);
+        let [first, second] = self.list.headings();
+        window.set_link_heading(first);
+        window.set_link_heading_2(second);
         let count = (window.get_link_seen() / ROW).ceil().max(0.0) as usize + 4;
         while self.slots.row_count() < count {
             self.slots.push(LinkRow { index: -1, id: -1, ..LinkRow::default() });
@@ -96,15 +104,23 @@ impl Connections {
         written.resize(count, None);
         for index in first..first + count {
             let was = &mut written[index % count];
-            let same = was.as_ref().zip(shown.get(index)).is_some_and(|(was, line)| was.0 == index && Arc::ptr_eq(&was.1, line) && was.2 == now);
+            let place = self.list.place(index);
+            let same = was.as_ref().zip(place.as_ref()).is_some_and(|(was, place)| was.0 == index && was.1.same(place) && was.2 == now);
             if same {
                 continue;
             }
-            *was = shown.get(index).map(|line| (index, line.clone(), now));
-            let row = match shown.get(index) {
-                Some(line) => row(line, index, now, &theme),
+            let row = match &place {
+                Some(Place::Line(line)) => row(line, index, now, &theme),
+                Some(Place::Heading(name, many)) => LinkRow {
+                    index: index as i32,
+                    id: -1,
+                    heading: format!("{name}  {many}").into(),
+                    spoken: format!("{name}, {many}").into(),
+                    ..LinkRow::default()
+                },
                 None => LinkRow { index: -1, id: -1, ..LinkRow::default() },
             };
+            *was = place.map(|place| (index, place, now));
             let slot = index % count;
             if self.slots.row_data(slot).as_ref() != Some(&row) {
                 self.slots.set_row_data(slot, row);
@@ -186,16 +202,18 @@ fn row(line: &Line, index: usize, now: u64, theme: &Theme) -> LinkRow {
         state: list::state(line).into(),
         ended: line.ended(),
         unknown: !line.known(),
-        spoken: list::spoken(line).into(),
+        spoken: list::spoken(line, now).into(),
+        heading: "".into(),
     }
 }
 
 /// What "Copy details" gives for an app.
 fn app_text(app: &App, group: &str) -> String {
+    let signed = app.signature_text();
     let mut facts = vec![
         ("Program", app.name.as_str()),
         ("Publisher", &app.maker),
-        ("Signature", app.signature_text()),
+        ("Signature", &signed),
         ("File", &app.file),
         ("Group", group),
         ("Probably", &app.explained.what),
@@ -317,8 +335,8 @@ pub fn answer(window: &MainWindow, mine: &Mine, traffic: &Shared, group: impl Fn
     });
     window.on_hold_links(move |on| hold(i32::from(on)));
     let choose = turn(|mine, window, index| {
-        let line = usize::try_from(index).ok().and_then(|at| mine.list.shown().get(at));
-        let id = line.map_or(-1, |line| line.id as i32);
+        let Some(Place::Line(line)) = usize::try_from(index).ok().and_then(|at| mine.list.place(at)) else { return };
+        let id = line.id as i32;
         window.set_link_open(if window.get_link_open() == id { -1 } else { id });
     });
     let again = refresh.clone();
@@ -328,11 +346,11 @@ pub fn answer(window: &MainWindow, mine: &Mine, traffic: &Shared, group: impl Fn
     });
     window.on_copy_link(turn(|mine, window, index| {
         let line = match usize::try_from(index) {
-            Ok(at) => mine.list.shown().get(at),
-            Err(_) => mine.open.as_ref(),
+            Ok(at) => mine.list.place(at).and_then(|place| place.line().cloned()),
+            Err(_) => mine.open.clone(),
         };
         if let Some(line) = line {
-            let facts = list::facts(line, local_minute());
+            let facts = list::facts(&line, local_minute());
             mine.copy(window, list::text(facts.iter().map(|(name, value)| (*name, value.as_str()))));
         }
     }));

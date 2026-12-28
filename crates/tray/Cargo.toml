@@ -8,10 +8,12 @@ publish.workspace = true
 
 [features]
 # Test builds only: a practice service, and nothing of the person's own settings.
-trial = ["alefwall-service/trial"]
+trial = ["alefwall-service/trial", "alefwall-guard/trial"]
 
 [dependencies]
 alefwall-core = { path = "../core" }
+alefwall-guard = { path = "../guard" }
+alefwall-rules = { path = "../rules" }
 alefwall-service = { path = "../service" }
 alefwall-watch = { path = "../watch" }
 windows = { version = "0.101", features = [

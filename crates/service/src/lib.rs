@@ -1,9 +1,12 @@
 //! What the service and the programs that talk to it have in common: the messages, the pipe,
 //! and the checks of who is at the other end. No message can allow, block or pause anything.
 
+pub mod asker;
 pub mod end;
+pub mod fence;
 pub mod home;
 pub mod link;
+pub mod manage;
 pub mod wire;
 pub mod who;
 

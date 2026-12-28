@@ -189,17 +189,19 @@ const CORNER: f32 = 22.0;
 const SHADOW: (f32, f32) = (40.0, 18.0);
 
 /// The window's background with its panels: the menu, the main part and, if open,
-/// the details. `region` is the part to draw. The whole is drawn at
-/// half the detail, which saves megabytes, and only the edges in full.
+/// the details. `region` is the part to draw, and `detail` how many dots it has across and
+/// down. The whole has a quarter of the rows, which saves megabytes, and only the edges come
+/// in full. Across it always has every dot: a picture that has to be stretched sideways takes
+/// several times as long to draw, and this one lies behind all that moves.
 pub fn backdrop(
     size: (f32, f32),
     panels: &[Rounded],
     region: (f32, f32, f32, f32),
-    detail: f32,
+    (detail, down): (f32, f32),
 ) -> SharedPixelBuffer<Rgb8Pixel> {
     let (w, h) = size;
-    let (left, top) = ((region.0 * detail).round(), (region.1 * detail).round());
-    let (pw, ph) = (pixels(region.2, detail), pixels(region.3, detail));
+    let (left, top) = ((region.0 * detail).round(), (region.1 * down).round());
+    let (pw, ph) = (pixels(region.2, detail), pixels(region.3, down));
     let xs: Vec<f32> = (0..pw).map(|x| (left + x as f32 + 0.5) / detail).collect();
     let column = |x: f32| ((x * detail - left).max(0.0) as usize).min(pw);
 
@@ -220,7 +222,7 @@ pub fn backdrop(
     let (mut grey, mut blue) = (vec![0.0f32; pw], vec![0.0f32; pw]);
     let (mut white, mut shade) = (vec![0.0f32; pw], vec![1.0f32; pw]);
     for (py, line) in out.make_mut_slice().chunks_exact_mut(pw).enumerate() {
-        let y = (top + py as f32 + 0.5) / detail;
+        let y = (top + py as f32 + 0.5) / down;
         grey.fill(7.0);
         blue.fill(8.0);
         for (across, &(_, cy, _, ry, g, b)) in across.iter().zip(&lights) {
@@ -414,7 +416,9 @@ pub struct Tube {
 pub const SPLIT: f32 = 0.7;
 /// A blocked app's tries: how often they come, how long one runs before it hits the
 /// red rim, and when the rim is calm again.
-pub const TRY: (f32, f32, f32) = (5.0, 1.0, 2.6);
+pub const TRY: (f32, f32, f32) = (15.0, 1.0, 2.6);
+/// Pictures a second of the rim while it slowly goes dark. More of them look the same.
+const GLOWS: f32 = 12.0;
 
 impl Tube {
     /// 0 is open, 1 is fully blocked.
@@ -428,6 +432,10 @@ impl Tube {
     /// Whether a blocked tube has something moving in it.
     pub fn trying(&self) -> bool {
         self.blocked && !self.calm && self.time < TRY.2
+    }
+    /// Which picture of a try this is. None if every moment has its own.
+    pub fn glow(&self) -> Option<u32> {
+        (self.trying() && !self.changing() && self.time > TRY.1).then(|| ((self.time - TRY.1) * GLOWS) as u32)
     }
     /// One or two parts: from and to.
     fn parts(&self, w: f32) -> [(f32, f32); 2] {
@@ -739,7 +747,7 @@ mod tests {
                 let brightest = |part: usize, from: f32, extra: f32| {
                     let p = panels[part];
                     let region = (p.x + 16.0, from, p.w - 32.0, h - 30.0 - from);
-                    let all = backdrop((w, h), &panels, region, 1.0);
+                    let all = backdrop((w, h), &panels, region, (1.0, 1.0));
                     let most = all.as_slice().iter().max_by_key(|p| (p.g, p.b)).unwrap();
                     [most.r, most.g, most.b].map(|v| mix(f32::from(v), 255.0, extra))
                 };
@@ -871,7 +879,7 @@ mod tests {
         let start = std::time::Instant::now();
         for _ in 0..10 {
             let panels = crate::panels(1200.0, 760.0, 12.0, 196.0, 0.0);
-            std::hint::black_box(backdrop((1200.0, 760.0), &panels, (0.0, 0.0, 1200.0, 760.0), 1.0));
+            std::hint::black_box(backdrop((1200.0, 760.0), &panels, (0.0, 0.0, 1200.0, 760.0), (1.0, 1.0)));
         }
         println!("one backdrop takes {:?}", start.elapsed() / 10);
     }

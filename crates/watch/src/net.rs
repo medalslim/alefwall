@@ -10,15 +10,17 @@ use std::{
 };
 
 use windows::{
-    Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS},
+    Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS, SystemProcessInformation},
     Win32::{
-        Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE, UNICODE_STRING},
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING},
         NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp},
         Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC},
-        Storage::FileSystem::QueryDosDeviceW,
+        System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION,
     },
-    core::{HSTRING, PWSTR},
+    core::PWSTR,
 };
+
+use alefwall_core::exact::device;
 
 use crate::flows::{Ends, Listed, State, Unread};
 
@@ -208,6 +210,51 @@ pub fn is_nearby(address: IpAddr) -> bool {
     }
 }
 
+/// A running program, as Windows lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Running {
+    pub session: u32,
+    /// When it started. Windows uses process numbers again, but not together with this.
+    pub start: i64,
+    /// Windows still lists a program that has ended while another one holds on to it.
+    pub ended: bool,
+}
+
+/// Every running program, from Windows' own list. Empty if Windows doesn't say.
+pub fn running() -> HashMap<u32, Running> {
+    /// Where the start is, which the public description of this entry only calls reserved.
+    const START: usize = 32;
+    let mut size = 512 * 1024u32;
+    for _ in 0..5 {
+        let mut buffer = vec![0u64; size as usize / 8];
+        // SAFETY: the buffer is as long as stated.
+        let answer = unsafe { NtQuerySystemInformation(SystemProcessInformation, buffer.as_mut_ptr().cast(), size, &mut size) };
+        if answer == STATUS_INFO_LENGTH_MISMATCH {
+            size += 64 * 1024;
+            continue;
+        }
+        if answer.is_err() {
+            break;
+        }
+        let bytes = buffer.len() * 8;
+        let (mut all, mut at) = (HashMap::new(), 0);
+        while at + size_of::<SYSTEM_PROCESS_INFORMATION>() <= bytes {
+            // SAFETY: both lie inside the buffer, and Windows aligns each entry.
+            let (one, start) = unsafe {
+                let entry = buffer.as_ptr().byte_add(at);
+                (&*entry.cast::<SYSTEM_PROCESS_INFORMATION>(), *entry.byte_add(START).cast::<i64>())
+            };
+            all.insert(one.UniqueProcessId.0 as usize as u32, Running { session: one.SessionId, start, ended: one.NumberOfThreads == 0 });
+            match one.NextEntryOffset as usize {
+                0 => break,
+                next => at += next,
+            }
+        }
+        return all;
+    }
+    HashMap::new()
+}
+
 /// One program's file.
 pub fn program(pid: u32) -> Option<PathBuf> {
     Paths::new().of(pid)
@@ -221,15 +268,12 @@ pub struct Paths {
 
 impl Paths {
     pub fn new() -> Self {
-        let device = |letter: char| {
+        let drive = |letter: char| {
             let drive = format!("{letter}:");
-            let mut name = [0u16; 512];
-            // SAFETY: the buffer is as long as stated.
-            let length = unsafe { QueryDosDeviceW(&HSTRING::from(&drive), Some(&mut name)) };
-            let end = name.iter().position(|&c| c == 0)?;
-            (length > 0).then(|| ([&name[..end], &[u16::from(b'\\')]].concat(), drive + "\\"))
+            let name = device(&drive)? + "\\";
+            Some((name.encode_utf16().collect(), drive + "\\"))
         };
-        Self { drives: ('A'..='Z').filter_map(device).collect() }
+        Self { drives: ('A'..='Z').filter_map(drive).collect() }
     }
 
     pub fn of(&self, pid: u32) -> Option<PathBuf> {
@@ -351,7 +395,7 @@ mod tests {
     /// Windows itself opens another file for these two paths, but it says rightly what runs.
     #[test]
     fn a_running_program_keeps_its_exact_path() {
-        use alefwall_core::exact::{is_odd, open_as, text};
+        use alefwall_core::exact::{is_exact, is_odd, open, text};
         let folder = std::env::temp_dir().join(format!("alefwall-runs-{}", std::process::id()));
         let just = |name: &str| PathBuf::from(format!("\\\\?\\{}{name}", folder.display()));
         std::fs::create_dir_all(just("\\app.")).unwrap();
@@ -359,11 +403,12 @@ mod tests {
             std::fs::copy(std::env::current_exe().unwrap(), just(name)).unwrap();
             let mut runs = std::process::Command::new(just(name)).args(["--exact", "net::tests::waits", "--ignored"]).stdout(std::process::Stdio::null()).spawn().unwrap();
             let path = program(runs.id());
+            let size = path.as_deref().and_then(open).and_then(|file| file.metadata().ok()).map(|about| about.len());
             runs.kill().unwrap();
             runs.wait().unwrap();
             let path = path.unwrap();
             assert!(text(&path).to_lowercase().ends_with(name), "{path:?}");
-            assert_eq!((is_odd(&text(&path)), open_as(&path).is_none()), (name != "\\test.exe", name != "\\test.exe"));
+            assert_eq!((is_odd(&text(&path)), is_exact(&path), size.is_some()), (name != "\\test.exe", name == "\\test.exe", name == "\\test.exe"));
         }
         for name in ["\\test.exe", "\\test.exe.", "\\app.\\test.exe"] {
             // It takes a moment until Windows lets go of a program that has ended.

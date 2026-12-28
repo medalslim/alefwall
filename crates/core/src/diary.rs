@@ -2,7 +2,7 @@
 //! small file on this PC. No addresses or sites are kept. Older days leave only totals for
 //! each app, for as long as the person chooses: see `years.rs`.
 
-use crate::{hours, programs, years};
+use crate::{hours, places::{self, Places}, programs, ways, years};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -161,6 +161,12 @@ pub struct Diary {
     keep: Option<u32>,
     /// The last minute in which different apps could share a row, if any did.
     shared: Option<u64>,
+    /// Which way the data of each hour went, for the whole PC.
+    pub(crate) ways: BTreeMap<u32, crate::ways::Ways>,
+    /// Bytes that Windows sent once more on each day, for all apps together.
+    pub(crate) repeated: BTreeMap<u32, u64>,
+    /// Whose networks it went to and came from.
+    pub(crate) places: Places,
 }
 
 /// Days before a company can be called new for an app.
@@ -239,6 +245,7 @@ impl Diary {
             return false;
         }
         let Some(old) = self.pages.remove(part) else { return false };
+        self.places.rename(part, main);
         let (companies, accepted) = (old.companies.clone(), old.accepted);
         let page = self.pages.get_mut(main).expect("looked at above");
         let mut packed = years::days(&page.old).collect();
@@ -261,6 +268,7 @@ impl Diary {
         self.shared = self.shared.or_else(|| moves.iter().map(|(old, _)| self.pages[old].last).max());
         for (old, new) in &moves {
             if !self.unite(old, new) {
+                self.places.rename(old, new);
                 let page = self.pages.remove(old).expect("listed above");
                 self.pages.insert(new.clone(), page);
             }
@@ -487,6 +495,9 @@ impl Diary {
             stays
         });
         self.shorten(oldest, now);
+        self.ways = self.ways.split_off(&oldest);
+        self.repeated = self.repeated.split_off(&(oldest / 24));
+        self.places.trim(recent);
         self.shorten_loads(hours::MOST);
         let mut size = self.size();
         // First programs that were there on one day only make room, the newest first: there
@@ -666,6 +677,9 @@ impl Diary {
         Self {
             pages: self.pages.iter().filter(|(_, page)| page.last >= minute).map(|(key, page)| (key.clone(), recent(page))).collect(),
             open: self.open.range(day(minute)..).map(|(&day, &counted)| (day, counted)).collect(),
+            ways: self.ways.range(hour(minute)..).map(|(&hour, &ways)| (hour, ways)).collect(),
+            repeated: self.repeated.range(day(minute)..).map(|(&day, &bytes)| (day, bytes)).collect(),
+            places: Places::default(),
             ..*self
         }
     }
@@ -675,6 +689,9 @@ impl Diary {
     fn add(&mut self, recent: Self) {
         self.began = self.began.into_iter().chain(recent.began).min();
         self.shared = self.shared.or(recent.shared);
+        self.join_ways(&recent.ways);
+        recent.repeated.iter().for_each(|(&day, &bytes)| self.larger_repeated(day, bytes));
+        self.places.join(&recent.places);
         for (day, new) in recent.open {
             let counted = self.open.entry(day).or_default();
             counted.minutes = counted.minutes.max(new.minutes);
@@ -729,6 +746,9 @@ impl Diary {
     pub fn forget_future(&mut self, now: u64) {
         let end = day(now) + 2;
         self.open.retain(|&day, _| day < end);
+        self.ways.retain(|&hour, _| hour < end * 24);
+        self.repeated.retain(|&day, _| day < end);
+        self.places.forget_future(end, now);
         for page in self.pages.values_mut() {
             page.hours.retain(|&hour, _| hour < end * 24);
             page.days.retain(|&day, _| day < end);
@@ -782,7 +802,19 @@ impl Diary {
         if let Some(loads) = read(&file.with_extension("hours"), hours::MOST_BYTES) {
             diary.unpack_hours(&loads);
         }
+        if let Some(ways) = read(&file.with_extension("ways"), ways::MOST_BYTES).and_then(|ways| String::from_utf8(ways).ok()) {
+            diary.read_ways(&ways);
+        }
+        diary.load_places(file);
         diary.renamed()
+    }
+
+    /// Takes in only the places of a newer file.
+    pub fn load_places(&mut self, file: &Path) {
+        let file = file.with_extension("places");
+        if fs::metadata(&file).is_ok_and(|about| about.len() <= places::MOST_BYTES as u64) {
+            if let Ok(places) = fs::read_to_string(file) { self.read_places(&places); }
+        }
     }
 
     /// What was kept, or an empty one and whether a damaged file was set aside.
@@ -817,6 +849,10 @@ impl Diary {
         if fs::metadata(file.with_extension("hours")).is_ok_and(|about| about.len() <= hours::MOST_BYTES as u64) {
             if let Ok(loads) = fs::read(file.with_extension("hours")) { diary.unpack_hours(&loads); }
         }
+        if fs::metadata(file.with_extension("ways")).is_ok_and(|about| about.len() <= ways::MOST_BYTES as u64) {
+            if let Ok(ways) = fs::read_to_string(file.with_extension("ways")) { diary.read_ways(&ways); }
+        }
+        diary.load_places(file);
         (diary, damaged || !fine)
     }
 
@@ -840,6 +876,8 @@ impl Diary {
     /// Writes a new file completely before it replaces the old one.
     pub fn save(&self, file: &Path) -> io::Result<()> {
         replace(&file.with_extension("hours"), &self.packed_hours(), "hours-new")?;
+        replace(&file.with_extension("ways"), self.ways_text().as_bytes(), "ways-new")?;
+        replace(&file.with_extension("places"), self.places.text().as_bytes(), "places-new")?;
         replace(file, self.written(false).as_bytes(), "new")?;
         // All of it is in the files now.
         let _ = fs::remove_file(file.with_extension("recent"));
@@ -864,7 +902,7 @@ impl Diary {
     /// Deletes everything, in memory and on disk, with every older copy.
     pub fn delete(&mut self, file: &Path) -> io::Result<()> {
         self.clear();
-        for old in ["recent", "recent-new", "txt", "new", "damaged", "days", "days-new", "days-damaged", "before-new", "hours", "hours-new"].into_iter().chain(BACKUP) {
+        for old in ["recent", "recent-new", "txt", "new", "damaged", "days", "days-new", "days-damaged", "before-new", "hours", "hours-new", "ways", "ways-new", "places", "places-new"].into_iter().chain(BACKUP) {
             match fs::remove_file(file.with_extension(old)) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}

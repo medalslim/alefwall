@@ -1,14 +1,18 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Hover, Glass, Edge, Pane, Press, Label, Soft, AppIcon, Switch, Shield, ShieldMark, SettingRow, Pill, Button, Fact } from "parts.slint";
+import { Theme, Hover, Glass, Edge, Pane, Press, Label, Soft, AppIcon, Switch, Shield, ShieldMark, SettingRow, Pill, Button, Fact, Quiet, QuietText } from "parts.slint";
 import { LinkList, LinkDetails, LinkRow, LinkFact } from "list.slint";
 import { PortList, PortRow, PortNumber, PortDetails } from "ports.slint";
-import { AppRow, Item, Columns, Bar, Row, GroupIcons, GroupHeading, ShortRow, ShareRow, LookCard, FoldLine, Chart } from "apps.slint";
-export { Theme, Hover, Glass, Edge, Shield, LinkRow, LinkFact, AppRow, Item, Bar, PortRow, PortNumber }
+import { DataPage, DataRow } from "data.slint";
+import { AppRow, Item, Columns, Bar, BarPart, BarKey, Row, GroupIcons, GroupHeading, ShortRow, ShareRow, LookCard, FoldLine, Chart } from "apps.slint";
+export { Theme, Hover, Glass, Edge, Shield, LinkRow, LinkFact, AppRow, Item, Bar, BarPart, BarKey, PortRow, PortNumber, DataRow }
 
 // Why an app is worth a look, and what it sent on the days before if that is why.
 export struct Worry { title: string, words: string, uploads: bool, can: bool, days: [float] }
 
 export struct Place { what: string, where: string, share: float, port: string, address: string }
+
+// What is known about the signature of a file. The mark is 0 for a check, 1 for a question mark, 2 for something to look at.
+export struct Proof { title: string, words: string, mark: int, facts: [LinkFact], note: string, certificate: bool, folder: bool }
 
 // One problem with another program. An empty title means there is none.
 export struct Problem { title: string, sentence: string, main: string, later: string }
@@ -32,6 +36,121 @@ component Heading inherits Text {
     vertical-alignment: center;
     min-height: 44px;
     accessible-role: text;
+}
+
+component Mode inherits Press {
+    in property <string> name;
+    in property <string> note;
+    label: root.name;
+    hint: root.note;
+    behind: false;
+    radius: 16px;
+    by-tab: root.chosen;
+    over: Theme.selected;
+    rest: root.chosen ? Theme.selected : transparent;
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+    if !root.focused: Rectangle { border-radius: 16px; border-width: 1px; border-color: root.chosen ? #FFFFFF66 : Theme.line; }
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 14px;
+        VerticalLayout {
+            padding-top: 2px;
+            alignment: start;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                border-width: root.chosen ? 5px : 1.5px;
+                border-color: root.chosen ? Theme.text : Theme.dim;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Quiet { accessible-role: none; text: root.name; font-size: 15px; font-weight: 600; color: Theme.text; }
+            Text { accessible-role: none; text: root.note; font-size: 13px; color: Theme.soft; wrap: word-wrap; }
+        }
+    }
+}
+
+component Welcome inherits Rectangle {
+    in-out property <bool> block;
+    callback begin(block: bool);
+    background: Theme.background;
+    TouchArea { }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.begin(false); return accept; }
+            reject
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                VerticalLayout {
+                    width: 440px;
+                    HorizontalLayout { alignment: start; Image { accessible-role: none; width: 40px; height: 42px; source: Glass.sign("mark", 40px / 1phx); image-fit: contain; } }
+                    Rectangle { height: 22px; }
+                    Text { text: "See what your apps do online"; font-size: 26px; font-weight: 600; letter-spacing: -0.5px; color: Theme.text; wrap: word-wrap; accessible-role: text; }
+                    Rectangle { height: 6px; }
+                    Text { text: "And block the ones you don't want online. You can change this at any time."; font-size: 15px; color: Theme.soft; wrap: word-wrap; accessible-role: text; }
+                    Rectangle { height: 24px; }
+                    VerticalLayout {
+                        spacing: 8px;
+                        accessible-role: radio-group;
+                        accessible-label: "How to start";
+                        off := Mode {
+                            name: "Off";
+                            note: "Shows everything, blocks nothing. A good way to start.";
+                            chosen: !root.block;
+                            activated => { root.block = false; off.take-focus(); }
+                            move(by) => { if (by > 0) { root.block = true; on.take-focus(); } }
+                        }
+                        on := Mode {
+                            name: "Block chosen apps";
+                            note: "Everything works as usual, except the apps you block.";
+                            chosen: root.block;
+                            activated => { root.block = true; on.take-focus(); }
+                            move(by) => { if (by < 0) { root.block = false; off.take-focus(); } }
+                        }
+                    }
+                    Rectangle { height: 20px; }
+                    Text { text: "Keep Windows Firewall on. Alefwall sends nothing about you to anyone."; font-size: 13px; color: Theme.dim; wrap: word-wrap; accessible-role: text; }
+                    Rectangle { height: 20px; }
+                    HorizontalLayout { alignment: start; Button { text: "Start"; solid: true; behind: false; min-width: 132px; activated => { root.begin(root.block); } } }
+                }
+            }
+        }
+    }
+    init => { off.take-focus(); }
+}
+
+component StatusTitle inherits HorizontalLayout {
+    in property <string> text;
+    in property <int> kind;
+    spacing: 8px;
+    if root.kind > 1: VerticalLayout {
+        padding-top: 14px;
+        alignment: start;
+        Image { accessible-role: none; width: 18px; height: 18px; source: Glass.sign(root.kind == 3 ? "bad" : "look", 18px / 1phx); }
+    }
+    Heading { text: root.text; font-size: 22px; letter-spacing: -0.3px; horizontal-stretch: 1; }
+}
+
+component StatusButton inherits Press {
+    in property <string> text;
+    label: root.text;
+    height: 36px;
+    radius: 18px;
+    rest: Theme.selected;
+    over: #FFFFFF26;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        Quiet { accessible-role: none; text: root.text; font-weight: 600; font-size: 14px; color: Theme.text; overflow: clip; }
+    }
 }
 
 component ProblemWords inherits VerticalLayout {
@@ -66,7 +185,7 @@ component ProblemCard inherits Rectangle {
         if !root.stacked: HorizontalLayout {
             padding: 20px;
             spacing: 16px;
-            VerticalLayout { alignment: center; ShieldMark { state: Shield.look; } }
+            VerticalLayout { alignment: center; ShieldMark { accessible-role: none; state: Shield.look; } }
             ProblemWords { problem: root.problem; horizontal-stretch: 1; }
             ProblemChoices { problem: root.problem; answered(main) => { root.answered(main); } }
         }
@@ -76,7 +195,7 @@ component ProblemCard inherits Rectangle {
             spacing: 16px;
             HorizontalLayout {
                 spacing: 12px;
-                VerticalLayout { alignment: center; ShieldMark { state: Shield.look; } }
+                VerticalLayout { alignment: center; ShieldMark { accessible-role: none; state: Shield.look; } }
                 ProblemWords { problem: root.problem; horizontal-stretch: 1; }
             }
             ProblemChoices { problem: root.problem; answered(main) => { root.answered(main); } }
@@ -92,14 +211,37 @@ component SearchButton inherits VerticalLayout {
     Text { text: root.app.search; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
 }
 
+// A line of the panel. Its text can be selected and copied.
+component ProofFact inherits VerticalLayout {
+    in property <LinkFact> fact;
+    spacing: 2px;
+    Soft { text: root.fact.name; font-size: 12px; color: Theme.dim; }
+    TextInput {
+        text: root.fact.value;
+        read-only: true;
+        single-line: false;
+        // A path has no spaces to break at.
+        wrap: root.fact.name == "File" ? char-wrap : word-wrap;
+        font-size: 14px;
+        color: Theme.text;
+        selection-background-color: #FFFFFF40;
+        accessible-label: root.fact.name;
+    }
+}
+
 component Details inherits Rectangle {
+    // Goes up when the panel about the signature was closed.
+    in property <int> proof-closed;
+    changed proof-closed => { signature.take-focus(); }
+    callback ask-proof();
     // Kept free under the panel for the Undo message, so that it never covers a button.
     in property <length> room;
     in property <AppRow> app;
     in property <[Place]> places;
     in-out property <bool> tech;
-    // The real app: no way to block.
     in property <bool> live;
+    // Without a guard there is no way to block.
+    in property <bool> can-block;
     // What about it is worth a look.
     in property <[Worry]> worries;
     // The person knows this exact file.
@@ -114,6 +256,11 @@ component Details inherits Rectangle {
     callback flip();
     callback copy();
     callback search();
+    // Alefwall knows which program the VPN's app is.
+    in property <bool> vpn-opens;
+    callback skip();
+    callback use-again();
+    callback open-vpn();
     accessible-role: groupbox;
     accessible-label: root.app.name + " details";
 
@@ -144,7 +291,7 @@ component Details inherits Rectangle {
                     label: "Close details";
                     over: Theme.selected;
                     activated => { root.close(); }
-                    Text { text: "\u{E711}"; font-family: "Segoe Fluent Icons"; font-size: 14px; color: Theme.soft; }
+                    QuietText { accessible-role: none; text: "\u{E711}"; font-family: "Segoe Fluent Icons"; font-size: 14px; color: Theme.soft; }
                 }
             }
             Rectangle { height: 20px; }
@@ -194,6 +341,7 @@ component Details inherits Rectangle {
                 accessible-role: image;
                 accessible-label: (root.live ? "When it was online in the last hour" : "Sample traffic over the last hour") + (root.app.blocked ? ". Blocked now" : "");
                 Image {
+                    accessible-role: none;
                     x: 0;
                     y: 0;
                     width: graph.width;
@@ -216,9 +364,29 @@ component Details inherits Rectangle {
                 if root.app.today != "": Fact { name: "Today"; value: root.app.today; }
                 if root.app.mixed: Text { text: "Today may include other apps that once shared this row."; color: Theme.dim; font-size: 12px; wrap: word-wrap; accessible-role: text; }
             }
-            Fact { name: "Signature"; value: root.app.signature; }
-            Rectangle { height: 8px; }
+            signature := Press {
+                height: 36px;
+                label: "Signature: " + root.app.signature + ". More about it";
+                over: transparent;
+                radius: 8px;
+                activated => { root.ask-proof(); }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Label { text: "Signature"; font-weight: 600; }
+                    Soft { text: root.app.signature; font-size: 14px; horizontal-alignment: right; horizontal-stretch: 1; }
+                    VerticalLayout { alignment: center; Image { accessible-role: none; width: 12px; height: 12px; source: @image-url("groups/folded.svg"); } }
+                }
+            }
             Fact { name: "VPN"; value: root.app.vpn; ink: root.app.route != "" ? root.app.route-ink : Theme.soft; }
+            if root.app.skip != 0: VerticalLayout {
+                padding-top: 10px;
+                padding-bottom: 6px;
+                spacing: 8px;
+                if root.app.skip == 3: Text { text: root.app.skip-why; color: Theme.dim; font-size: 12px; wrap: word-wrap; accessible-role: text; }
+                if root.app.skip == 1: Button { text: "Skip the VPN for this app"; hint: "Asks first."; activated => { root.skip(); } }
+                if root.app.skip == 2: Button { text: "Use the VPN again"; activated => { root.use-again(); } }
+                if root.vpn-opens: Button { text: "Open your VPN app"; activated => { root.open-vpn(); } }
+            }
             Rectangle { height: 4px; }
             Press {
                 height: 36px;
@@ -232,7 +400,7 @@ component Details inherits Rectangle {
                     spacing: 8px;
                     Label { text: "Group"; font-weight: 600; }
                     Soft { text: root.group-names[root.app.group]; font-size: 14px; horizontal-alignment: right; horizontal-stretch: 1; }
-                    VerticalLayout { alignment: center; Image { width: 12px; height: 12px; source: root.moving ? @image-url("groups/open.svg") : @image-url("groups/folded.svg"); } }
+                    VerticalLayout { alignment: center; Image { accessible-role: none; width: 12px; height: 12px; source: root.moving ? @image-url("groups/open.svg") : @image-url("groups/folded.svg"); } }
                 }
             }
             if root.moving: VerticalLayout {
@@ -248,7 +416,7 @@ component Details inherits Rectangle {
                         HorizontalLayout {
                             padding-left: 10px;
                             spacing: 10px;
-                            VerticalLayout { alignment: center; Image { width: 16px; height: 16px; source: GroupIcons.all[i]; } }
+                            VerticalLayout { alignment: center; Image { accessible-role: none; width: 16px; height: 16px; source: GroupIcons.all[i]; } }
                             Label { text: name; horizontal-stretch: 1; }
                         }
                     }
@@ -291,8 +459,9 @@ component Details inherits Rectangle {
                 }
             }
             Rectangle { height: 16px; }
-            if !root.live: Button {
-                text: (root.app.blocked ? "Allow " : "Block ") + root.app.name;
+            if root.can-block && root.app.cannot != "": Text { text: root.app.cannot; color: Theme.dim; font-size: 13px; wrap: word-wrap; accessible-role: text; }
+            if root.can-block && root.app.cannot == "": Button {
+                text: (root.app.marked ? "Unmark " : root.app.blocked || root.app.chosen ? "Allow " : "Block ") + root.app.name;
                 solid: true;
                 activated => { root.flip(); }
             }
@@ -308,6 +477,9 @@ component Details inherits Rectangle {
         }
     }
 }
+
+// An extra part of the privacy shield. Loose: it isn't on this PC, or can't be blocked.
+export struct Part { on: bool, loose: bool }
 
 export component MainWindow inherits Window {
     in property <bool> live;
@@ -333,6 +505,7 @@ export component MainWindow inherits Window {
     callback not-known();
     // The chart on top of the list.
     in property <[Bar]> bars;
+    in property <[BarKey]> bars-key;
     in property <int> bar-chosen: -1;
     in property <string> bars-total;
     in property <float> bars-base: 0.7;
@@ -349,6 +522,11 @@ export component MainWindow inherits Window {
     // Someone points at the list, or is in it with the keyboard, so nothing in it may move.
     out property <bool> list-held;
     in-out property <bool> list-keyed;
+    // The one button beside the title, or below it when there is little room.
+    property <string> act: root.listing || root.status-kind < 0 ? "" : root.status-helped && root.status-help != "" ? "Hide" : root.status-button;
+    property <bool> act-below: root.act != "" && root.main < 860px;
+    property <length> act-width;
+    function do-act() { if (root.status-help != "") { root.status-helped = !root.status-helped; } else if (root.status-turns) { root.turn-on(); } else { root.show-look(); } }
     // Goes up for the row with the keyboard to say so again.
     in property <int> list-ask;
     // Little room beside the words.
@@ -358,6 +536,20 @@ export component MainWindow inherits Window {
     in property <string> headline;
     // One plain line under the headline.
     in property <string> subline;
+    // Whether anything needs attention: 0 not known yet, 1 nothing, 2 look, 3 bad. -1 is another title.
+    in property <int> status-kind: -1;
+    in property <string> status-button;
+    in property <string> status-help;
+    in-out property <bool> status-helped;
+    // The button turns blocking on.
+    in property <bool> status-turns;
+    callback show-look();
+    public function to-the-top() { root.scrolled = 0px; }
+    // The one screen at the very first start.
+    in property <bool> welcome;
+    in-out property <bool> welcome-block;
+    // With which mode it goes on. Off also when it is only closed.
+    callback begin(block: bool);
     // What came of deleting the history.
     in-out property <string> history-note;
     // What the numbers on the right are.
@@ -367,6 +559,42 @@ export component MainWindow inherits Window {
     in-out property <int> shorter;
     callback keep-for(days: int);
     // "Count data per app": whether it can start here, and what it is doing.
+    // The guard: how it is, and its one button. Without a guard nothing can be blocked.
+    in property <bool> guard-there;
+    in property <bool> guard-answers;
+    in property <bool> guard-asks;
+    /// Not an administrator's account.
+    in property <bool> guard-always-asks;
+    in property <string> guard-title: "Alefwall is off";
+    in property <string> guard-note;
+    in property <string> guard-button;
+    // Blocking can be turned off now.
+    in property <bool> guard-stoppable;
+    in property <string> guard-wait;
+    // 0 off, 1 problem, 2 on, 3 paused
+    in property <int> guard-light;
+    in property <int> guard-rules;
+    // The privacy shield, and whether any part of it is on.
+    in property <bool> shield-on;
+    in property <bool> shield-any;
+    in property <bool> shield-loose;
+    in property <Part> shield-search;
+    in property <Part> shield-widgets;
+    in property <Part> shield-feedback;
+    in property <string> import-summary;
+    in-out property <bool> importing;
+    callback guard-act();
+    // Only ever turns it on.
+    callback turn-on();
+    callback guard-spoke();
+    callback turn-off();
+    callback long-pause();
+    callback export-rules();
+    callback import-rules();
+    callback add-rules();
+    callback forget-rules();
+    // 0 is the shield itself, which goes off with all its parts.
+    callback flip-shield(part: int, on: bool);
     // How the service is doing. Empty without one.
     in property <string> service-note;
     in property <bool> has-tray;
@@ -376,7 +604,13 @@ export component MainWindow inherits Window {
     callback start-tray(on: bool);
     // The icon can also be hidden from its own menu.
     callback look-at-tray();
-    changed view => { root.look-at-tray(); root.read-ports(root.view == 1); }
+    // Something else is on screen now, so what was there before can go back to Windows.
+    callback turned();
+    changed listing => { root.turned(); }
+    changed details => { root.turned(); }
+    // Cards are higher in a narrow window.
+    changed narrow => { root.refresh(); }
+    changed view => { root.turned(); Hover.text = ""; root.look-at-tray(); root.read-ports(root.view == 1); root.read-data(root.view == 3); }
     in property <bool> can-count;
     in property <bool> count-on;
     in property <bool> counting-now;
@@ -390,7 +624,9 @@ export component MainWindow inherits Window {
     in property <string> notice;
     // Something is wrong right now, which matters more than the notice.
     in property <string> trouble;
-    property <string> message: root.trouble != "" ? root.trouble : root.notice;
+    // The top of the Apps page says it already.
+    property <bool> said-above: root.view == 0 && !root.listing && root.status-kind > 1 && !(root.small && root.details);
+    property <string> message: root.trouble != "" && !root.said-above ? root.trouble : root.notice;
     in property <Problem> problem;
     in property <string> vpn-name;
     in property <string> vpn-note;
@@ -406,6 +642,15 @@ export component MainWindow inherits Window {
     in-out property <bool> toast-undo: true;
     callback undo();
     callback flip(id: int);
+    // Someone blocks an app while blocking is off: whether to turn it on too.
+    in-out property <bool> block-asking;
+    in property <string> block-name;
+    in property <string> block-text;
+    callback block-answered(on: bool);
+    // Blocking was just turned on, and turns itself off if nobody says that all is well.
+    in-out property <bool> confirming;
+    in property <string> confirm-text;
+    callback confirmed(yes: bool);
     // Blocking the VPN needs a second yes.
     callback block-vpn();
     in property <[int]> counts: [0, 0, 0];
@@ -425,6 +670,8 @@ export component MainWindow inherits Window {
     callback show-list(on: bool);
     in property <[LinkRow]> links;
     in property <int> link-count;
+    in property <int> link-heading: -1;
+    in property <int> link-heading-2: -1;
     in property <string> link-empty;
     in-out property <int> link-sort: 1;
     in-out property <bool> link-down;
@@ -467,8 +714,34 @@ export component MainWindow inherits Window {
     in property <bool> port-known;
     in property <bool> port-can-know;
     in property <bool> port-has-app;
+    in property <int> port-offer;
+    in property <string> port-offer-note;
+    callback change-devices(on: bool);
+    callback allow-all-devices();
+    callback devices-changed(words: string);
+    // Apps that Alefwall stopped other devices connecting to.
+    in property <string> stopped-devices;
     in property <[LinkFact]> port-facts;
     callback read-ports(on: bool);
+    // The My data page.
+    callback read-data(on: bool);
+    in property <string> data-waits;
+    in property <[DataRow]> data-rows;
+    in property <string> data-when;
+    in property <string> data-amount;
+    in property <string> data-whom;
+    in property <string> data-inside;
+    in property <string> data-notes;
+    in-out property <int> data-turn;
+    in-out property <bool> data-received;
+    in-out property <bool> data-by-app;
+    in-out property <bool> data-today;
+    property <int> data-focus: -1;
+    callback open-data(row: int);
+    callback data-back();
+    // What the menu of an app can do.
+    callback app-choices(app: int) -> AppRow;
+    property <AppRow> choices;
     callback see-ports();
     callback choose-port(index: int, pick: int);
     callback know-port(yes: bool);
@@ -487,13 +760,54 @@ export component MainWindow inherits Window {
     callback search-failed(why: string);
     in property <string> search-note;
     in-out property <bool> search-asking;
+    // The panel about a signature.
+    in property <Proof> proof;
+    in-out property <bool> proving;
+    property <int> proof-closed;
+    callback ask-proof(app: int);
+    callback show-proof(certificate: bool);
+    function close-proof() { root.close-question(); root.proof-closed += 1; }
     // The menu of a row: for which app, where, and which row gets the keyboard back.
     in-out property <int> menu-app: -1;
     property <bool> menu-search;
+    // Opened from the words about the VPN, so it is only about that.
+    property <bool> menu-way;
+    property <int> menu-skip;
+    property <string> menu-why;
+    // Which of its lines has the keyboard.
+    property <int> menu-at: -1;
+    pure function menu-has(line: int) -> bool {
+        return line == 0 ? !root.menu-way : line == 1 ? !root.menu-way && root.menu-search : line == 2 ? (root.menu-skip == 1 || root.menu-skip == 2) : line == 3 ? root.vpn-opens && root.menu-skip != 0 : root.menu-block != "";
+    }
+    function menu-step(from: int, by: int) {
+        root.menu-at = root.menu-has(mod(from + by, 5)) ? mod(from + by, 5) : root.menu-has(mod(from + 2 * by, 5)) ? mod(from + 2 * by, 5) : root.menu-has(mod(from + 3 * by, 5)) ? mod(from + 3 * by, 5) : root.menu-has(mod(from + 4 * by, 5)) ? mod(from + 4 * by, 5) : from;
+    }
+    // Skipping the VPN for one app, and the question before it.
+    in property <bool> vpn-opens;
+    callback skip-vpn(app: int);
+    callback use-vpn(app: int);
+    callback open-vpn();
+    callback skip-anyway();
+    callback skip-answered();
+    // The apps that skip the VPN because of Alefwall.
+    in property <string> skipping;
+    // They were set in one VPN, and another one is on.
+    in property <bool> skips-other;
+    callback use-vpn-for-all();
+    in property <string> skip-title;
+    in property <string> skip-text;
+    in-out property <bool> skip-asking;
     property <int> menu-row: -1;
+    property <string> menu-block;
     property <length> menu-x;
     property <length> menu-y;
-    function open-menu(app: AppRow, row: int, x: length, y: length) {
+    function open-menu(app: AppRow, row: int, way: bool, x: length, y: length) {
+        root.menu-at = -1;
+        root.menu-way = way;
+        root.menu-skip = app.skip;
+        // The rows of the other pages have a switch for this.
+        root.menu-block = root.view != 3 || app.cannot != "" || (root.live && !root.guard-there) ? "" : app.marked ? "Unmark this app" : app.blocked || app.chosen ? "Allow this app" : "Block this app";
+        root.menu-why = app.skip-why;
         Hover.text = "";
         root.menu-app = app.id;
         root.menu-search = app.search != "";
@@ -505,13 +819,31 @@ export component MainWindow inherits Window {
     public function close-question() {
         Theme.asking = false;
         root.saving = false;
+        root.importing = false;
         root.search-asking = false;
+        root.proving = false;
+        root.skip-asking = false;
+        root.block-asking = false;
+        root.confirming = false;
         root.menu-app = -1;
+    }
+    function menu-choose-block() {
+        root.searching = root.menu-app;
+        root.menu-at = root.menu-row;
+        root.back-to-row();
+        root.flip(root.searching);
+        // The question goes back to the row, too.
+        if (root.block-asking) { root.menu-row = root.menu-at; }
+    }
+    function menu-choose-vpn() {
+        root.menu-at = root.menu-app;
+        root.back-to-row();
+        if (root.menu-skip == 2) { root.use-vpn(root.menu-at); } else { root.skip-vpn(root.menu-at); }
     }
     // After a menu, or the question it led to, the keyboard goes on where it was.
     function back-to-row() {
         root.close-question();
-        root.focus-row = root.menu-row;
+        if (root.view == 3) { root.data-focus = root.menu-row; } else { root.focus-row = root.menu-row; }
         root.menu-row = -1;
     }
     public function put-on-clipboard(text: string) {
@@ -537,6 +869,8 @@ export component MainWindow inherits Window {
     callback see-apps();
     // Which part of the list is in view.
     out property <length> scrolled;
+    // What the label belongs to moves away.
+    changed scrolled => { Hover.text = ""; }
     out property <length> list-seen;
     // Brings a part of the list into view.
     function reveal(y: length, height: length) {
@@ -563,15 +897,15 @@ export component MainWindow inherits Window {
     property <length> pad: root.inset + root.cell;
     // Where the tubes are, on whole screen pixels so that they stay sharp.
     property <length> lane-x: round((root.cell + 34px + 14px + root.columns.name + 14px) / 1phx) * 1phx;
-    property <length> lane-width: floor((root.main - 2 * root.inset - root.cell - (root.live ? 0px : 48px + 14px) - 84px - 14px - (root.columns.place > 0px ? root.columns.place + 14px : 0px) - (root.columns.route > 0px ? root.columns.route + 14px : 0px) - root.lane-x) / 1phx) * 1phx;
+    property <length> lane-width: floor((root.main - 2 * root.inset - root.cell - (root.columns.switch > 0px ? 48px + 14px : 0px) - 84px - 14px - (root.columns.place > 0px ? root.columns.place + 14px : 0px) - (root.columns.route > 0px ? root.columns.route + 14px : 0px) - root.lane-x) / 1phx) * 1phx;
     // The tip goes first when there is little height.
-    property <bool> tip-fits: root.height > (root.message != "" ? 640px : 548px) + (root.tiny ? 36px : 0px);
+    property <bool> tip-fits: root.height > (root.message != "" ? 640px : 548px) + (root.guard-there ? 64px : 0px) + (root.guard-stoppable ? 52px : 0px) + (root.tiny ? 36px : 0px);
     property <Columns> columns: {
         // More for the names, as long as the tubes keep most of it.
         name: root.tight ? 132px : clamp(root.main * 0.22, 164px, 240px),
         place: root.small || root.details ? 0px : 112px,
-        route: !root.small && !root.details ? 92px : 0px,
-        switch: root.live ? 0px : 48px,
+        route: !root.small && !root.details ? 100px : 0px,
+        switch: root.live && !root.guard-there ? 0px : 48px,
     };
     // The moving lines are on screen, so there is a reason to redraw them.
     out property <bool> lively: root.view == 0 && !root.listing && !root.earlier && !(root.small && root.details);
@@ -590,6 +924,7 @@ export component MainWindow inherits Window {
         width: root.width;
         height: root.height;
         Image {
+            accessible-role: none;
             x: whole.x * 1px;
             y: 0;
             width: whole.width * 1px;
@@ -598,6 +933,7 @@ export component MainWindow inherits Window {
             source: whole.picture;
         }
         for edge in Glass.edges(part, root.width / 1px, root.height / 1px, root.margin / 1px, root.menu / 1px, self.aside / 1px, 1px / 1phx): Image {
+            accessible-role: none;
             x: edge.x * 1px;
             y: edge.y * 1px;
             width: edge.width * 1px;
@@ -622,6 +958,7 @@ export component MainWindow inherits Window {
                     alignment: start;
                     spacing: 10px;
                     Image {
+                        accessible-role: none;
                         // The mark has bolder gaps for 32 screen pixels or less.
                         source: self.height / 1phx <= 32 ? @image-url("mark-small.svg") : @image-url("mark.svg");
                         width: self.height * 656 / 692;
@@ -630,31 +967,32 @@ export component MainWindow inherits Window {
                     Label { text: "Alefwall"; font-size: 16px; font-weight: 600; height: 20px; }
                 }
                 Rectangle {
-                    height: 132px;
+                    height: 176px;
                     Pane {
-                        y: root.view * 44px;
+                        y: [0, 2, 3, 1][root.view] * 44px;
                         width: parent.width;
                         height: 44px;
                         animate y { duration: Theme.motion ? 420ms : 0ms; easing: cubic-bezier(0.3, 1.35, 0.5, 1); }
                     }
-                    for name[i] in ["Activity", "Ports", "Settings"]: Press {
-                        y: i * 44px;
+                    for i[at] in [0, 3, 1, 2]: Press {
+                        property <string> name: ["Activity", "Ports", "Settings", "My data"][i];
+                        y: at * 44px;
                         height: 44px;
-                        label: name;
+                        label: self.name;
                         accessible-role: tab;
                         chosen: root.view == i;
                         over: root.view == i ? transparent : Theme.hover;
                         activated => { root.view = i; root.sure = false; root.count-sure = false; root.shorter = 0; root.history-note = ""; root.count-words(); }
-                        Label { x: 14px; text: name; font-weight: 600; color: root.view == i ? Theme.text : Theme.soft; }
+                        Quiet { accessible-role: none; x: 14px; text: parent.name; font-weight: 600; color: root.view == i ? Theme.text : Theme.soft; }
                     }
                 }
                 Press {
                     height: 44px;
                     label: "Save report";
                     activated => { root.saving = true; Theme.asking = true; }
-                    Label { x: 14px; text: "Save report"; font-weight: 600; color: Theme.soft; }
+                    Quiet { accessible-role: none; x: 14px; text: "Save report"; font-weight: 600; color: Theme.soft; }
                 }
-                Rectangle { vertical-stretch: 1; }
+                Rectangle { vertical-stretch: 1000; }
                 if root.message != "": HorizontalLayout {
                     padding: 14px;
                     Text { text: root.message; wrap: word-wrap; color: Theme.text; font-size: 13px; }
@@ -680,7 +1018,7 @@ export component MainWindow inherits Window {
                     spacing: 10px;
                     VerticalLayout {
                         alignment: center;
-                        ShieldMark { state: root.vpn; }
+                        ShieldMark { accessible-role: none; state: root.vpn; }
                     }
                     VerticalLayout {
                         alignment: center;
@@ -694,7 +1032,35 @@ export component MainWindow inherits Window {
                     padding-top: 4px;
                     padding-bottom: 6px;
                     if !root.live: Text { text: "Sample data. Nothing here is real."; wrap: word-wrap; color: Theme.dim; font-size: 12px; }
-                    if root.live: VerticalLayout {
+                    if root.live && root.guard-there: VerticalLayout {
+                        alignment: start;
+                        HorizontalLayout {
+                            height: 20px;
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: 4px;
+                                    background: [#85858A, #FF6B61, #3ECF8E, #F2B63C][root.guard-light];
+                                }
+                            }
+                            Label { text: root.guard-title; font-weight: 600; horizontal-stretch: 1; }
+                        }
+                        Rectangle { height: 2px; }
+                        if root.guard-note != "": Text { text: root.guard-note; wrap: word-wrap; color: Theme.dim; font-size: 12px; accessible-role: text; }
+                        if root.guard-button != "": VerticalLayout {
+                            padding-top: 10px;
+                            Button { text: root.guard-button == "Pause for 5 minutes" ? "Pause 5 min" : root.guard-button; label: root.guard-button; solid: root.guard-light != 2; activated => { root.guard-act(); } }
+                        }
+                        if root.guard-wait != "": Text { text: root.guard-wait; wrap: word-wrap; color: Theme.dim; font-size: 12px; accessible-role: text; }
+                        if root.guard-stoppable: VerticalLayout {
+                            padding-top: 8px;
+                            Button { text: "Turn off"; activated => { root.turn-off(); } }
+                        }
+                    }
+                    if root.live && !root.guard-there: VerticalLayout {
                         Text { text: "Alefwall is off"; color: Theme.soft; font-size: 12px; font-weight: 600; }
                         Text { text: "Shows activity, blocks nothing"; wrap: word-wrap; color: Theme.dim; font-size: 12px; }
                     }
@@ -704,25 +1070,47 @@ export component MainWindow inherits Window {
 
         if root.view == 0 && !(root.small && root.details): Rectangle {
             horizontal-stretch: 1;
+            // One button for both places, so that the keyboard stays on it when it moves.
+            if root.act != "": StatusButton {
+                x: root.act-below ? root.pad : beside.x;
+                y: root.act-below ? head.y + head.height - self.height : head.y + (head.height - self.height) / 2;
+                width: self.preferred-width;
+                text: root.act;
+                init => { root.act-width = self.width; }
+                changed width => { root.act-width = self.width; }
+                activated => { root.do-act(); }
+            }
             VerticalLayout {
                 padding-top: 16px;
-                HorizontalLayout {
+                head := HorizontalLayout {
                     padding-left: root.pad;
                     padding-right: root.pad;
                     spacing: root.tight ? 12px : 24px;
                     VerticalLayout {
                         horizontal-stretch: 1;
-                        Heading { text: root.headline; }
+                        padding-bottom: root.act-below ? 44px : 0px;
+                        if root.listing || root.status-kind < 0: Heading { text: root.headline; }
+                        if !root.listing && root.status-kind >= 0: StatusTitle { text: root.headline; kind: root.status-kind; }
                         if root.subline != "": Text {
                             text: root.subline;
                             color: Theme.soft;
                             font-size: 13px;
+                            // What is wrong is always there in full.
+                            wrap: root.status-kind > 1 && !root.listing ? word-wrap : no-wrap;
                             overflow: elide;
                             accessible-role: text;
                         }
+                        if root.status-helped && root.status-help != "" && !root.listing: Text {
+                            text: root.status-help;
+                            color: Theme.text;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                            accessible-role: text;
+                        }
                     }
-                    VerticalLayout {
+                    beside := VerticalLayout {
                         alignment: center;
+                        padding-left: root.act == "" || root.act-below ? 0px : root.act-width + (root.tight ? 12px : 24px);
                         HorizontalLayout {
                             height: 44px;
                             accessible-role: groupbox;
@@ -738,7 +1126,7 @@ export component MainWindow inherits Window {
                                 HorizontalLayout {
                                     padding-left: root.tight ? 11px : 16px;
                                     padding-right: self.padding-left;
-                                    Label { text: name; font-weight: 600; color: root.listing == (i == 1) ? Theme.text : Theme.dim; overflow: clip; }
+                                    Quiet { accessible-role: none; text: name; font-weight: 600; color: root.listing == (i == 1) ? Theme.text : Theme.dim; overflow: clip; }
                                 }
                             }
                         }
@@ -810,8 +1198,8 @@ export component MainWindow inherits Window {
                                 on: root.unknown-only == on;
                                 activated => { root.unknown-only = on; root.refresh(); }
                             }
-                            for i in root.listing ? [] : root.live ? [0, 2] : [0, 1, 2]: Pill {
-                                text: ["All", "Blocked", "Hidden"][i];
+                            for i in root.listing ? [] : root.live && !root.guard-there ? [0, 2] : [0, 1, 2]: Pill {
+                                text: ["All", root.guard-there && root.guard-light == 0 ? "Marked" : "Blocked", "Hidden"][i];
                                 count: root.counts[i];
                                 on: root.filter == i;
                                 activated => { root.filter = i; root.refresh(); }
@@ -843,7 +1231,7 @@ export component MainWindow inherits Window {
                                 HorizontalLayout {
                                     padding-left: choices.width < 700px ? 10px : 14px;
                                     padding-right: self.padding-left;
-                                    Label { text: name; font-weight: 600; color: root.order == i ? Theme.text : Theme.dim; overflow: clip; }
+                                    Quiet { accessible-role: none; text: name; font-weight: 600; color: root.order == i ? Theme.text : Theme.dim; overflow: clip; }
                                 }
                             }
                         }
@@ -859,6 +1247,8 @@ export component MainWindow inherits Window {
                         space: root.main - 2 * root.inset;
                         rows: root.links;
                         count: root.link-count;
+                        heading: root.link-heading;
+                        heading-2: root.link-heading-2;
                         sorted: root.link-sort;
                         down: root.link-down;
                         open: root.link-open;
@@ -911,6 +1301,7 @@ export component MainWindow inherits Window {
                                     width: parent.width;
                                     height: parent.height;
                                     bars: root.bars;
+                                    key: root.bars-key;
                                     kind: root.bars-kind;
                                     chosen: root.bar-chosen;
                                     total: root.bars-total;
@@ -954,8 +1345,9 @@ export component MainWindow inherits Window {
                                     list-bottom: list.absolute-position.y + list.visible-height;
                                     chosen: root.open == item.app.id;
                                     activated => { place.open(); }
-                                    flip => { root.flip(item.app.id); }
-                                    menu(x, y) => { root.open-menu(item.app, item.index, x, y); }
+                                    flip => { root.flip(item.app.id); if (root.block-asking) { root.menu-row = item.index; } }
+                                    way(x, y) => { root.open-menu(item.app, item.index, true, x, y); }
+                                    menu(x, y) => { root.open-menu(item.app, item.index, false, x, y); }
                                     move(by) => { place.step(by); }
                                     changed focused => { if (self.focused) { place.show(); } }
                                     property <int> ask: root.list-ask;
@@ -993,7 +1385,7 @@ export component MainWindow inherits Window {
                                         padding-bottom: 6px;
                                         Soft { text: root.measure; font-size: 12px; color: Theme.dim; horizontal-alignment: right; }
                                     }
-                                    if item.look && !root.live: Rectangle { width: 48px; }
+                                    if item.look && root.columns.switch > 0px: Rectangle { width: 48px; }
                                     if !item.look: Rectangle { horizontal-stretch: 1; }
                                     if root.earlier: Button { height: 36px; text: "Back to now"; activated => { root.choose-bar(-1); } }
                                 }
@@ -1015,7 +1407,7 @@ export component MainWindow inherits Window {
                                     pad: root.cell;
                                     chosen: root.open == item.app.id;
                                     activated => { place.open(); }
-                                    menu(x, y) => { root.open-menu(item.app, item.index, x, y); }
+                                    menu(x, y) => { root.open-menu(item.app, item.index, false, x, y); }
                                     move(by) => { place.step(by); }
                                     changed focused => { if (self.focused) { place.show(); } }
                                     property <int> ask: root.list-ask;
@@ -1032,7 +1424,7 @@ export component MainWindow inherits Window {
                                     pad: root.cell;
                                     chosen: root.open == item.app.id;
                                     activated => { place.open(); }
-                                    menu(x, y) => { root.open-menu(item.app, item.index, x, y); }
+                                    menu(x, y) => { root.open-menu(item.app, item.index, false, x, y); }
                                     move(by) => { place.step(by); }
                                     changed focused => { if (self.focused) { place.show(); } }
                                     property <int> ask: root.list-ask;
@@ -1103,6 +1495,27 @@ export component MainWindow inherits Window {
                 choose(index, pick) => { root.choose-port(index, pick); }
             }
         }
+        if root.view == 3: DataPage {
+            horizontal-stretch: 1;
+            tiny: root.tiny;
+            pad: root.pad;
+            waits: root.data-waits;
+            rows: root.data-rows;
+            when: root.data-when;
+            amount: root.data-amount;
+            whom: root.data-whom;
+            inside: root.data-inside;
+            notes: root.data-notes;
+            turn: root.data-turn;
+            focus-row: root.data-focus;
+            received <=> root.data-received;
+            by-app <=> root.data-by-app;
+            today <=> root.data-today;
+            look => { root.refresh(); }
+            open(row) => { root.data-focus = -1; root.open-data(row); }
+            back => { root.data-back(); }
+            menu-for(row, app, x, y) => { root.data-focus = -1; root.choices = root.app-choices(app); root.choices.id = app; root.open-menu(root.choices, row, false, x, y); }
+        }
         if root.view == 2: ScrollView {
             horizontal-stretch: 1;
             horizontal-scrollbar-policy: always-off;
@@ -1118,10 +1531,71 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         width: min(680px, root.main - 2 * root.pad);
                         VerticalLayout {
+                            if root.guard-answers: SettingRow {
+                                name: "Blocking";
+                                note: root.guard-asks ? "Windows is asking you" : root.guard-light == 0 ? "Off. Shows activity, blocks nothing" : root.guard-always-asks ? "Every change needs an administrator" : "To turn it off, Windows asks you first";
+                                ready: true;
+                                action: root.guard-light == 0 ? "Turn on" : "Turn off";
+                                flip => { if (root.guard-light == 0) { root.turn-on(); } else { root.turn-off(); } }
+                            }
+                            if root.guard-answers && root.guard-light == 2: SettingRow {
+                                name: "Longer pause";
+                                note: "Blocks again by itself. Windows asks you first";
+                                ready: true;
+                                action: "Pause for 1 hour";
+                                flip => { root.long-pause(); }
+                            }
+                            if root.guard-answers: Rectangle {
+                                height: 76px;
+                                accessible-role: groupbox;
+                                accessible-label: "Your rules";
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        Label { text: "Your rules"; font-size: 15px; font-weight: 600; }
+                                        Soft { text: root.guard-rules == 0 ? "None yet" : root.guard-rules == 1 ? "1 app" : root.guard-rules + " apps"; font-size: 14px; }
+                                    }
+                                    if root.guard-rules > 0: VerticalLayout { alignment: center; Button { text: "Save a copy"; hint: "Windows asks you first."; activated => { root.export-rules(); } } }
+                                    VerticalLayout { alignment: center; Button { text: "Load a copy"; hint: "Shows you what is in it, then Windows asks."; activated => { root.import-rules(); } } }
+                                    if root.guard-rules > 0: VerticalLayout { alignment: center; Button { text: "Forget all"; hint: "Windows asks you first."; activated => { root.forget-rules(); } } }
+                                }
+                                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                            }
+                            if root.guard-answers: SettingRow {
+                                name: "Privacy shield";
+                                note: root.guard-asks && root.shield-any ? "Windows is asking you" : root.shield-loose ? "Some of it can't be blocked on this PC" : root.shield-on && root.guard-light != 2 ? "Works again once blocking is on" : root.guard-light == 0 ? "Blocks Windows' diagnostic data and error reports. Turns blocking on too" : "Blocks Windows' diagnostic data and error reports";
+                                ready: true;
+                                on: root.shield-on;
+                                flip => { root.flip-shield(0, !root.shield-on); }
+                            }
+                            if root.guard-answers && root.shield-any: VerticalLayout {
+                                padding-left: 24px;
+                                for part[i] in [root.shield-search, root.shield-widgets, root.shield-feedback]: SettingRow {
+                                    name: ["Block web results in Start search", "Block Widgets", "Block Feedback Hub"][i];
+                                    note: part.loose ? "Not found on this PC, or can't be blocked" : ["Search then finds what is on this PC. Some web results may still show", "News and weather stop updating. Some of it may still load", "You can't send feedback to Microsoft with it"][i];
+                                    ready: true;
+                                    on: part.on;
+                                    flip => { root.flip-shield(i + 1, !part.on); }
+                                }
+                                Rectangle { height: 12px; }
+                                Text {
+                                    text: "Windows can still send some data before Alefwall starts, or in other ways. Office has its own privacy settings.";
+                                    color: Theme.dim;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                    accessible-role: text;
+                                }
+                                Rectangle { height: 14px; }
+                                Rectangle { height: 1px; background: Theme.line; }
+                            }
+                            if root.skipping != "": SettingRow { name: root.skips-other ? "Apps set to skip your other VPN" : "Apps that skip the VPN"; note: root.skipping; ready: true; action: root.tiny ? "Use VPN again" : "Use the VPN again for all"; flip => { root.use-vpn-for-all(); } }
+                            if root.stopped-devices != "": SettingRow { name: "Apps you closed to other devices"; note: root.stopped-devices; ready: true; action: root.tiny ? "Allow again" : "Allow all again"; flip => { root.allow-all-devices(); } }
                             SettingRow { name: "Tips"; note: "A new one each time you open Alefwall"; ready: true; on: root.tips; flip => { root.tips = !root.tips; root.refresh(); } }
                             if root.live: SettingRow {
                                 name: "History";
-                                note: root.history-note != "" ? root.history-note : root.sure ? "This can't be undone" : root.tiny ? "Only on this PC" : "Companies, times and hourly amounts for 8 days, then totals. Only on this PC";
+                                note: root.history-note != "" ? root.history-note : root.sure ? "This can't be undone" : root.tiny ? "Only on this PC" : "Times, companies, amounts, VPN use and data sent again for 8 days, then totals. Only on this PC";
                                 ready: true;
                                 action: root.sure ? "Yes, delete it" : "Delete history";
                                 flip => {
@@ -1179,7 +1653,7 @@ export component MainWindow inherits Window {
                                     Button { text: "Start counting"; solid: true; activated => { root.count-sure = false; root.count-data(true); } }
                                 }
                             }
-                            SettingRow { name: "Internet not working?"; note: "Run Reset-Alefwall.cmd"; }
+                            SettingRow { name: "Internet not working?"; note: "Open \"Reset Alefwall\" in the Start menu"; }
                         }
                     }
                 }
@@ -1204,6 +1678,9 @@ export component MainWindow inherits Window {
             search => { root.search-port(); }
             facts: root.port-facts;
             has-app: root.port-has-app;
+            offer: root.port-offer;
+            offer-note: root.port-offer-note;
+            change-devices(on) => { root.change-devices(on); }
             close => { root.close-port(); }
             copy => { root.copy-port(); }
             show-app => { root.show-app-of-port(); }
@@ -1230,6 +1707,7 @@ export component MainWindow inherits Window {
             places: root.places;
             tech <=> root.tech;
             live: root.live;
+            can-block: !root.live || root.guard-there;
             moving <=> root.moving-app;
             worries: root.worries;
             known: root.current-known;
@@ -1241,7 +1719,13 @@ export component MainWindow inherits Window {
             room: root.small && root.toast != "" ? 76px : 0px;
             copy => { root.copy-app(); }
             search => { root.search-web(root.open); }
+            ask-proof => { root.ask-proof(root.open); root.proving = true; Theme.asking = true; }
+            proof-closed: root.proof-closed;
             hide => { root.hide-current(); }
+            vpn-opens: root.vpn-opens;
+            skip => { root.skip-vpn(root.open); }
+            use-again => { root.use-vpn(root.open); }
+            open-vpn => { root.open-vpn(); }
             flip => { root.flip(root.open); }
         }
     }
@@ -1266,6 +1750,15 @@ export component MainWindow inherits Window {
             Label { text: root.toast; accessible-role: text; overflow: clip; }
             if root.toast-undo: Button { text: "Undo"; solid: true; label: "Undo: " + root.toast; activated => { root.undo(); } }
         }
+    }
+
+    if root.welcome: Welcome {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        block <=> root.welcome-block;
+        begin(block) => { root.begin(block); }
     }
 
     if Theme.asking && root.saving: Rectangle {
@@ -1304,6 +1797,42 @@ export component MainWindow inherits Window {
         }
     }
 
+    if Theme.asking && root.importing: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #000000B0;
+        TouchArea { clicked => { root.close-question(); } }
+        FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.close-question(); return accept; }
+                reject
+            }
+            Rectangle {
+                width: 340px;
+                height: rules.preferred-height;
+                border-radius: 22px;
+                background: Theme.raised;
+                accessible-role: groupbox;
+                accessible-label: "Add these rules? " + root.import-summary;
+                TouchArea { }
+                Pane { width: parent.width; height: parent.height; radius: 22px; }
+                rules := VerticalLayout {
+                    padding: 24px;
+                    Text { text: "Add these rules?"; font-size: 17px; font-weight: 600; color: Theme.text; horizontal-alignment: center; }
+                    Rectangle { height: 6px; }
+                    Text { text: root.import-summary; font-size: 14px; color: Theme.soft; wrap: word-wrap; horizontal-alignment: center; }
+                    Rectangle { height: 20px; }
+                    add := Button { text: "Add them"; hint: "Windows asks you first."; solid: true; behind: false; activated => { root.close-question(); root.add-rules(); } }
+                    Rectangle { height: 8px; }
+                    Button { text: "Cancel"; behind: false; activated => { root.close-question(); } }
+                }
+                init => { add.take-focus(); }
+            }
+        }
+    }
+
     if Theme.asking && root.search-asking: Rectangle {
         x: 0;
         y: 0;
@@ -1338,6 +1867,116 @@ export component MainWindow inherits Window {
         }
     }
 
+    if Theme.asking && root.skip-asking: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #000000B0;
+        TouchArea { clicked => { root.close-question(); } }
+        FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.close-question(); return accept; }
+                reject
+            }
+            Rectangle {
+                width: 340px;
+                height: skipping.preferred-height;
+                border-radius: 22px;
+                background: Theme.raised;
+                accessible-role: groupbox;
+                accessible-label: root.skip-title + " " + root.skip-text;
+                TouchArea { }
+                Pane { width: parent.width; height: parent.height; radius: 22px; }
+                skipping := VerticalLayout {
+                    padding: 24px;
+                    Text { text: root.skip-title; font-size: 17px; font-weight: 600; color: Theme.text; wrap: word-wrap; horizontal-alignment: center; }
+                    Rectangle { height: 8px; }
+                    Text { text: root.skip-text; font-size: 14px; color: Theme.soft; wrap: word-wrap; }
+                    Rectangle { height: 20px; }
+                    // The careful answer has the keyboard.
+                    leave := Button { text: "Cancel"; solid: true; behind: false; move(by) => { go.take-focus(); } activated => { root.close-question(); } }
+                    Rectangle { height: 8px; }
+                    go := Button { text: "Skip the VPN"; behind: false; move(by) => { leave.take-focus(); } activated => { root.close-question(); root.skip-anyway(); } }
+                }
+                init => { leave.take-focus(); }
+            }
+        }
+    }
+
+    if Theme.asking && root.block-asking: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #000000B0;
+        // Leaving it changes nothing.
+        TouchArea { clicked => { root.back-to-row(); } }
+        FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.back-to-row(); return accept; }
+                reject
+            }
+            Rectangle {
+                width: 340px;
+                height: turning.preferred-height;
+                border-radius: 22px;
+                background: Theme.raised;
+                accessible-role: groupbox;
+                accessible-label: "Blocking is off. Turn it on now? " + root.block-text;
+                TouchArea { }
+                Pane { width: parent.width; height: parent.height; radius: 22px; }
+                turning := VerticalLayout {
+                    padding: 24px;
+                    Text { text: "Blocking is off. Turn it on now?"; font-size: 17px; font-weight: 600; color: Theme.text; wrap: word-wrap; horizontal-alignment: center; }
+                    Rectangle { height: 8px; }
+                    Text { text: root.block-text; font-size: 14px; color: Theme.soft; wrap: word-wrap; horizontal-alignment: center; }
+                    Rectangle { height: 20px; }
+                    both := Button { text: "Block " + root.block-name + " and turn on"; solid: true; behind: false; move(by) => { later.take-focus(); } activated => { root.back-to-row(); root.block-answered(true); } }
+                    Rectangle { height: 8px; }
+                    later := Button { text: "Only mark it for later"; behind: false; move(by) => { both.take-focus(); } activated => { root.back-to-row(); root.block-answered(false); } }
+                }
+                init => { both.take-focus(); }
+            }
+        }
+    }
+
+    if Theme.asking && root.confirming: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #000000B0;
+        TouchArea { }
+        FocusScope {
+            panel := Rectangle {
+                // The click or key that turned blocking on must not answer this too.
+                property <bool> ready;
+                Timer { interval: 1.5s; running: !panel.ready; triggered => { panel.ready = true; } }
+                width: 340px;
+                height: working.preferred-height;
+                border-radius: 22px;
+                background: Theme.raised;
+                accessible-role: groupbox;
+                // Without the seconds, or a screen reader would say it anew each time.
+                accessible-label: "Is everything still working? Try a website and anything else you need. Without an answer, blocking turns itself off within a minute.";
+                TouchArea { }
+                Pane { width: parent.width; height: parent.height; radius: 22px; }
+                working := VerticalLayout {
+                    padding: 24px;
+                    Text { accessible-role: none; text: "Is everything still working?"; font-size: 17px; font-weight: 600; color: Theme.text; wrap: word-wrap; horizontal-alignment: center; }
+                    Rectangle { height: 8px; }
+                    Text { accessible-role: none; text: root.confirm-text; font-size: 14px; color: Theme.soft; wrap: word-wrap; horizontal-alignment: center; }
+                    Rectangle { height: 20px; }
+                    yes := Button { text: "Yes, keep blocking"; solid: true; behind: false; move(by) => { no.take-focus(); } activated => { if (panel.ready) { root.close-question(); root.confirmed(true); } } }
+                    Rectangle { height: 8px; }
+                    no := Button { text: "Turn it off now"; behind: false; move(by) => { yes.take-focus(); } activated => { if (panel.ready) { root.close-question(); root.confirmed(false); } } }
+                }
+                init => { yes.take-focus(); }
+            }
+        }
+    }
+
     if Theme.asking && root.menu-app >= 0: Rectangle {
         x: 0;
         y: 0;
@@ -1355,7 +1994,7 @@ export component MainWindow inherits Window {
             Rectangle {
                 x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
                 y: clamp(root.menu-y, 8px, root.height - self.height - 8px);
-                width: 200px;
+                width: 220px;
                 height: menu-lines.preferred-height;
                 border-radius: 14px;
                 background: Theme.raised;
@@ -1365,20 +2004,51 @@ export component MainWindow inherits Window {
                 Pane { width: parent.width; height: parent.height; radius: 14px; }
                 menu-lines := VerticalLayout {
                     padding: 6px;
-                    first := MenuLine {
-                        text: "Details";
-                        activated => { root.tech = false; root.moving-app = false; root.open = root.menu-app; root.back-to-row(); root.refresh(); }
-                        move(by) => { if (root.menu-search) { second.take-focus(); } }
+                    if root.menu-has(0): MenuLine {
+                        text: root.view == 3 ? "See what it did" : "Details";
+                        activated => { if (root.view == 3) { root.view = 0; root.query = ""; root.show-list(false); } root.tech = false; root.moving-app = false; root.open = root.menu-app; root.back-to-row(); root.refresh(); }
+                        move(by) => { root.menu-step(0, by); }
+                        property <bool> mine: root.menu-at == 0;
+                        changed mine => { if (self.mine) { self.take-focus(); } }
+                        init => { if (self.mine) { self.take-focus(); } }
                     }
-                    second := MenuLine {
-                        visible: root.menu-search;
-                        height: root.menu-search ? 36px : 0px;
+                    if root.menu-has(1): MenuLine {
                         text: "Search the web";
                         activated => { root.search-now(); }
-                        move(by) => { first.take-focus(); }
+                        move(by) => { root.menu-step(1, by); }
+                        property <bool> mine: root.menu-at == 1;
+                        changed mine => { if (self.mine) { self.take-focus(); } }
+                    }
+                    if root.menu-way && root.menu-skip == 3: HorizontalLayout {
+                        padding: 10px;
+                        padding-left: 12px;
+                        Text { text: root.menu-why; color: Theme.soft; font-size: 13px; wrap: word-wrap; accessible-role: text; }
+                    }
+                    if root.menu-has(2): MenuLine {
+                        text: root.menu-skip == 2 ? "Use the VPN again" : "Skip the VPN for this app";
+                        activated => { root.menu-choose-vpn(); }
+                        move(by) => { root.menu-step(2, by); }
+                        property <bool> mine: root.menu-at == 2;
+                        changed mine => { if (self.mine) { self.take-focus(); } }
+                        init => { if (self.mine) { self.take-focus(); } }
+                    }
+                    if root.menu-has(3): MenuLine {
+                        text: "Open your VPN app";
+                        activated => { root.back-to-row(); root.open-vpn(); }
+                        move(by) => { root.menu-step(3, by); }
+                        property <bool> mine: root.menu-at == 3;
+                        changed mine => { if (self.mine) { self.take-focus(); } }
+                        init => { if (self.mine) { self.take-focus(); } }
+                    }
+                    if root.menu-has(4): MenuLine {
+                        text: root.menu-block;
+                        activated => { root.menu-choose-block(); }
+                        move(by) => { root.menu-step(4, by); }
+                        property <bool> mine: root.menu-at == 4;
+                        changed mine => { if (self.mine) { self.take-focus(); } }
                     }
                 }
-                init => { first.take-focus(); }
+                init => { root.menu-step(4, 1); }
             }
         }
     }
@@ -1397,7 +2067,7 @@ export component MainWindow inherits Window {
         border-color: #FFFFFF2E;
         opacity: self.shown ? 1 : 0;
         animate opacity { delay: 350ms; duration: 120ms; }
-        words := Text { visible: false; text: Hover.text; font-size: 13px; }
+        words := Text { accessible-role: none; visible: false; text: Hover.text; font-size: 13px; }
         words-in := VerticalLayout {
             width: parent.width;
             padding: 8px;
@@ -1407,7 +2077,84 @@ export component MainWindow inherits Window {
         }
     }
 
-    if Theme.asking && !root.saving && !root.search-asking && root.menu-app < 0: Rectangle {
+    if Theme.asking && root.proving: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #000000B0;
+        TouchArea { clicked => { root.close-proof(); } }
+        FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.close-proof(); return accept; }
+                reject
+            }
+            Rectangle {
+                width: 420px;
+                height: min(about.preferred-height, root.height - 48px);
+                border-radius: 22px;
+                background: Theme.raised;
+                accessible-role: groupbox;
+                accessible-label: root.proof.title + ". " + root.proof.words + " " + root.proof.note;
+                TouchArea { }
+                Pane { width: parent.width; height: parent.height; radius: 22px; }
+                ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    content-width: self.visible-width;
+                    content-height: about.preferred-height;
+                    horizontal-scrollbar-policy: always-off;
+                    about := VerticalLayout {
+                        width: parent.width;
+                        padding: 24px;
+                        alignment: start;
+                        if root.proof.mark != 3: HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 40px;
+                                height: 40px;
+                                border-radius: 20px;
+                                border-width: 1.5px;
+                                border-color: mark.color;
+                                mark := Text {
+                                    accessible-role: none;
+                                    text: root.proof.mark == 0 ? "\u{E73E}" : root.proof.mark == 1 ? "?" : "!";
+                                    font-family: root.proof.mark == 0 ? "Segoe Fluent Icons" : "Segoe UI Variable";
+                                    font-size: 18px;
+                                    font-weight: root.proof.mark == 0 ? 400 : 600;
+                                    color: root.proof.mark == 0 ? Theme.text : root.proof.mark == 1 ? Theme.soft : Theme.look;
+                                }
+                            }
+                        }
+                        Rectangle { height: 12px; }
+                        Text { text: root.proof.title; font-size: 17px; font-weight: 600; color: Theme.text; horizontal-alignment: center; wrap: word-wrap; }
+                        Rectangle { height: 6px; }
+                        Text { text: root.proof.words; font-size: 14px; color: Theme.soft; wrap: word-wrap; horizontal-alignment: center; }
+                        Rectangle { height: 18px; }
+                        VerticalLayout {
+                            spacing: 12px;
+                            for fact in root.proof.facts: ProofFact { fact: fact; }
+                        }
+                        if root.proof.note != "": Rectangle { height: 16px; }
+                        if root.proof.note != "": Text { text: root.proof.note; font-size: 13px; color: Theme.soft; wrap: word-wrap; }
+                        Rectangle { height: 20px; }
+                        if root.proof.certificate: VerticalLayout {
+                            padding-bottom: 8px;
+                            Button { text: "Show certificate"; behind: false; activated => { root.show-proof(true); } }
+                        }
+                        if root.proof.folder: VerticalLayout {
+                            padding-bottom: 8px;
+                            Button { text: "Open file location"; behind: false; activated => { root.show-proof(false); } }
+                        }
+                        done := Button { text: "Done"; solid: true; behind: false; activated => { root.close-proof(); } }
+                    }
+                }
+                init => { done.take-focus(); }
+            }
+        }
+    }
+
+    if Theme.asking && !root.saving && !root.importing && !root.search-asking && !root.proving && !root.skip-asking && !root.block-asking && !root.confirming && root.menu-app < 0 && !root.welcome: Rectangle {
         x: 0;
         y: 0;
         width: root.width;
@@ -1430,7 +2177,7 @@ export component MainWindow inherits Window {
                 Pane { width: parent.width; height: parent.height; radius: 22px; }
                 question := VerticalLayout {
                     padding: 24px;
-                    HorizontalLayout { alignment: center; ShieldMark { state: Shield.blocked; width: 32px; height: 32px; } }
+                    HorizontalLayout { alignment: center; ShieldMark { accessible-role: none; state: Shield.blocked; width: 32px; height: 32px; } }
                     Rectangle { height: 12px; }
                     Text { text: "This turns off your VPN"; font-size: 17px; font-weight: 600; color: Theme.text; horizontal-alignment: center; }
                     Rectangle { height: 4px; }

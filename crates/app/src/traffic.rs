@@ -44,6 +44,8 @@ struct Flow {
     since: Option<f64>,
     /// The last picture showed something that has to be cleared up.
     unsettled: bool,
+    /// The last picture of a rim that goes dark.
+    glow: Option<u32>,
     tone: Tone,
     still: Turn,
     light: Turn,
@@ -61,6 +63,7 @@ impl Flow {
             target: app.power,
             since: None,
             unsettled: false,
+            glow: None,
             tone: Tone::default(),
             still: Turn::new(),
             light: Turn::new(),
@@ -84,7 +87,7 @@ pub struct Traffic {
     /// Nothing moves.
     calm: bool,
     /// An open tube looks the same in every row. For one size.
-    tube: RefCell<Option<((u32, u32), Image)>>,
+    tube: [RefCell<Option<((u32, u32), Image)>>; 2],
     /// The streams for each colour and amount, for one size.
     streams: RefCell<HashMap<(u8, usize, u32), Stream>>,
     /// All lanes without light share a picture. For one size.
@@ -103,7 +106,7 @@ impl Traffic {
             feed,
             fresh: false,
             calm: false,
-            tube: RefCell::default(),
+            tube: Default::default(),
             streams: RefCell::default(),
             dark: RefCell::default(),
         }
@@ -176,17 +179,24 @@ impl Traffic {
         }
     }
 
+    /// Forgets the empty tubes, which only the Apps view shows. They are drawn again in a moment.
+    pub fn leave(&self) {
+        self.tube.iter().for_each(|kept| _ = kept.take());
+    }
+
     /// The still part of a row: the empty tube.
     pub fn still(&self, app: usize, w: f32, s: f32) -> Image {
         if app >= self.world.apps.len() {
             return Image::default();
         }
         let tube = self.tube(app);
-        if tube.blocked || tube.changing() {
+        if tube.changing() {
             return tube.still(w, s);
         }
+        // As it is when it has come to rest.
+        let tube = Tube { since: f32::MAX, ..tube };
         let size = (w.to_bits(), s.to_bits());
-        let mut kept = self.tube.borrow_mut();
+        let mut kept = self.tube[usize::from(tube.blocked)].borrow_mut();
         if kept.as_ref().is_none_or(|(was, _)| *was != size) {
             *kept = Some((size, tube.still(w, s)));
         }
@@ -321,15 +331,17 @@ impl Traffic {
             flow.since = since.map(|s| s + seconds).filter(|&s| s < f64::from(SPLIT));
             let tube = self.tube(app);
             let busy = tube.changing() || tube.trying();
+            let glow = tube.glow();
             let streaming = [false, true].map(|up| self.streams(app, up)).contains(&true);
             let flow = &mut self.flows[app];
             // Once more after it has split or joined, for the last picture.
             if since.is_some() {
                 flow.still.again();
             }
-            if busy || flow.unsettled || since.is_some() {
+            if (busy || flow.unsettled || since.is_some()) && (glow.is_none() || glow != flow.glow) {
                 flow.light.again();
             }
+            flow.glow = glow;
             flow.unsettled = busy;
             moving |= busy || since.is_some() || streaming || flow.power != flow.target;
         }

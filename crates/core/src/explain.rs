@@ -1,7 +1,7 @@
 //! One or two plain sentences on what an app's traffic probably is, and why. Simple rules
 //! on this PC only. A guess always says "probably", and nothing is ever called safe.
 
-use crate::{exact::ODD, groups::Group, ports, verified::Signature};
+use crate::{exact::ODD, groups::Group, ports, verified::{Doubt, Signature}};
 
 /// What is known. Amounts are bytes each second, and None until they are counted.
 #[derive(Clone, Debug)]
@@ -18,6 +18,8 @@ pub struct Facts<'a> {
     pub left_alone: bool,
     /// Its path is made to look like another one, so its file is never read.
     pub odd: bool,
+    /// Why the signature of its file says nothing about it.
+    pub doubt: Option<Doubt>,
     /// One of the tools in `misused.rs`, or named like one.
     pub tool: bool,
     /// This is the VPN itself, and whether it is connected.
@@ -96,6 +98,7 @@ fn guess(facts: &Facts) -> Explanation {
     if !matches!(facts.signature, Signature::Valid(_)) && facts.group == Group::Unsure {
         let why = match facts.signature {
             _ if facts.odd => ODD,
+            _ if facts.doubt.is_some() => facts.doubt.map_or("", Doubt::words),
             Signature::Bad => "Its signature isn't valid, so the file may have been changed.",
             Signature::None => "Its file isn't signed, so there is no proof of who made it.",
             _ => "Its file couldn't be checked.",
@@ -123,6 +126,13 @@ fn guess(facts: &Facts) -> Explanation {
 
     if facts.tool {
         return say(UNKNOWN, "Purpose unknown.", format!("It does whatever a person or another program tells it to. {}", seen()));
+    }
+
+    // Its maker has little else, and people should know what it can do.
+    if let Signature::Valid(maker) = facts.signature
+        && ["teamviewer", "anydesk"].iter().any(|name| maker.to_lowercase().starts_with(name))
+    {
+        return say("Probably remote control", "Lets someone control this PC, if you allow it.", seen());
     }
 
     // Amounts say more than connections, when they are known.
@@ -178,7 +188,7 @@ mod tests {
 
     fn facts(group: Group, ports: &'static [u16]) -> Facts<'static> {
         static SIGNED: std::sync::LazyLock<Signature> = std::sync::LazyLock::new(|| Signature::Valid("X".into()));
-        Facts { group, signature: &SIGNED, services: false, lost: false, many: false, left_alone: false, odd: false, tool: false, vpn: None, ports, nearby: &[], minutes: 5, down: None, up: None }
+        Facts { group, signature: &SIGNED, services: false, lost: false, many: false, left_alone: false, odd: false, doubt: None, tool: false, vpn: None, ports, nearby: &[], minutes: 5, down: None, up: None }
     }
 
     #[test]
@@ -217,6 +227,8 @@ mod tests {
         assert_eq!((&*e.what, &*e.why), ("Probably the web pages you have open, and any music or video in them.", "It's a web browser. It has 9 connections, all of the kind that websites use."));
         assert_eq!(explain(&facts(Group::Games, &[443, 27020])).why, "It's a game app. It has 2 connections, including port 27020 for Steam.");
         assert_eq!(explain(&facts(Group::Other, &[443; 5])).what, "Purpose unknown.");
+        let remote = explain(&Facts { signature: &Signature::Valid("AnyDesk Software GmbH".into()), ..facts(Group::Work, &[443]) });
+        assert_eq!((remote.short, &*remote.what), ("Probably remote control", "Lets someone control this PC, if you allow it."));
         assert_eq!(explain(&Facts { minutes: 58, ..facts(Group::Other, &[443]) }).short, "Probably just waiting");
         let call = Facts { down: Some(12_000.0), up: Some(9_000.0), ..facts(Group::Chat, &[50_004]) };
         assert_eq!(explain(&call).short, "Probably a call");

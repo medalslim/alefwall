@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use alefwall_core::programs::small;
 use alefwall_watch::apps::program_files;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -23,14 +24,28 @@ use crate::vpn::Vpn;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
     pub vpn: Vpn,
-    /// Programs that Mullvad lets go around the VPN, in small letters.
-    pub skipping: Vec<String>,
+    /// Which programs it lets go around the VPN. None if it didn't say.
+    pub split: Option<Split>,
+}
+
+/// Its split tunneling: the programs on its list skip the VPN while it is on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Split {
+    pub on: bool,
+    pub apps: Vec<String>,
+}
+
+impl Split {
+    pub fn has(&self, path: &str) -> bool {
+        let path = small(path);
+        self.apps.iter().any(|app| small(app) == path)
+    }
 }
 
 /// How long it may stay "connecting" before that counts as blocking.
 const PATIENCE: Duration = Duration::from_secs(15);
 
-fn tool() -> Option<PathBuf> {
+pub fn tool() -> Option<PathBuf> {
     let tool = program_files()?.join("Mullvad VPN/resources/mullvad.exe");
     tool.is_file().then_some(tool)
 }
@@ -89,10 +104,15 @@ fn read_status(json: &str) -> Vpn {
     }
 }
 
-fn read_skipping(text: &str) -> Vec<String> {
-    let on = text.lines().any(|line| line.to_lowercase().replace(' ', "").ends_with("state:on"));
+/// None if it isn't the answer to `split-tunnel get`.
+pub fn read_split(text: &str) -> Option<Split> {
+    let state = |line: &str| match line.to_lowercase().replace(' ', "").rsplit_once("state:")?.1 {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    };
     let paths = text.lines().map(str::trim).filter(|line| line.get(1..3) == Some(":\\"));
-    if on { paths.map(str::to_lowercase).collect() } else { Vec::new() }
+    Some(Split { on: text.lines().find_map(state)?, apps: paths.map(String::from).collect() })
 }
 
 /// Keeps the newest answer. The questions run on their own thread.
@@ -105,7 +125,7 @@ fn ask_all() -> Status {
     let mut status = Status { vpn: Vpn::Missing, ..Status::default() };
     if tool().is_some() {
         status.vpn = ask(&["status", "--json"]).map_or_else(Default::default, |json| read_status(&json));
-        status.skipping = ask(&["split-tunnel", "get"]).map_or_else(Vec::new, |text| read_skipping(&text));
+        status.split = ask(&["split-tunnel", "get"]).and_then(|text| read_split(&text));
     }
     status
 }
@@ -177,11 +197,17 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_list_only_when_it_is_on() {
-        let list = |state| format!("Split tunneling state: {state}\nExcluded applications:\n    C:\\Games\\A b.exe\nother\n");
-        assert_eq!(read_skipping(&list("on")), ["c:\\games\\a b.exe"]);
-        assert!(read_skipping(&list("off")).is_empty());
-        assert!(read_skipping("ä:\\").is_empty());
+    fn reads_the_list_and_whether_it_is_on() {
+        let list = |state| read_split(&format!("Split tunneling state: {state}\nExcluded applications:\n    C:\\Games\\A b.exe\nother\n"));
+        for on in [true, false] {
+            let split = list(if on { "on" } else { "off" }).unwrap();
+            assert_eq!(split, Split { on, apps: vec!["C:\\Games\\A b.exe".into()] });
+            assert!(split.has("c:\\games\\a B.exe") && !split.has("c:\\games\\b.exe"));
+        }
+        for odd in ["", "ä:\\", "C:\\a.exe"] {
+            assert_eq!(read_split(odd), None);
+        }
+        assert_eq!(list("maybe"), None);
     }
 
     /// The rule for this file, checked on its own text.

@@ -22,7 +22,13 @@ use windows::{
     core::{GUID, HSTRING},
 };
 
-use alefwall_core::counting::Amount;
+use alefwall_core::{
+    companies,
+    counting::Amount,
+    diary::Day,
+    places,
+    ways::{self, Ways as Went},
+};
 
 use crate::{
     flows::{Ends, Heard},
@@ -51,6 +57,10 @@ pub struct Ways {
     pub new: [Option<u32>; 2],
     /// Cards with a way out of their own.
     pub out: Vec<u32>,
+    /// Cards with ways to all of the internet, old-style or new-style, in one piece or in many.
+    pub whole: Vec<u32>,
+    /// The same for old-style alone, and for new-style alone.
+    pub each: [Vec<u32>; 2],
     /// Single addresses with a way of their own, and its card.
     pub single: Vec<(IpAddr, u32)>,
 }
@@ -60,7 +70,7 @@ pub struct Ways {
 pub enum Carries {
     #[default]
     Unknown,
-    /// No VPN has a card that is up.
+    /// No VPN for the internet has a card that is up.
     Nothing,
     Some,
     All,
@@ -71,12 +81,18 @@ pub struct Found {
     pub carries: Carries,
     /// This PC's addresses inside VPNs.
     pub addresses: Vec<IpAddr>,
+    /// The same in tunnels that lead only to some networks, such as a person's own devices or
+    /// an office. Nothing goes around those.
+    pub private: Vec<IpAddr>,
     /// WireGuard's driver sends the packets itself, so they count as Windows'.
     pub in_windows: bool,
     /// VPNs whose packets are sent by some program.
     pub by_programs: usize,
     /// Where those programs send them, if there is a way made just for that.
     pub servers: Vec<IpAddr>,
+    /// Two of them want all of the internet of the same style. Windows gives it to one, and
+    /// many VPNs let nothing pass that doesn't go through themselves.
+    pub two: bool,
 }
 
 const ETHERNET: u32 = 6;
@@ -100,9 +116,18 @@ impl Card {
 
 /// Puts the cards and the ways together.
 pub fn find(cards: &[Card], ways: &Ways) -> Found {
-    let vpns: Vec<_> = cards.iter().filter(|card| card.is_vpn(ways)).collect();
-    if vpns.is_empty() {
+    let tunnels: Vec<_> = cards.iter().filter(|card| card.is_vpn(ways)).collect();
+    if tunnels.is_empty() {
         return Found { carries: Carries::Nothing, ..Found::default() };
+    }
+    let (vpns, others): (Vec<_>, Vec<_>) = tunnels.iter().partition(|card| ways.whole.contains(&card.index));
+    let addresses = |cards: &[&Card]| cards.iter().flat_map(|card| card.addresses.iter().copied()).collect();
+    let private = addresses(&others);
+    if vpns.is_empty() {
+        // It leads to a part of the internet, or there is none. Then nobody can tell.
+        let mut taken = ways.old.iter().chain(&ways.new).flatten().peekable();
+        let unclear = taken.peek().is_none() || taken.any(|card| others.iter().any(|other| other.index == *card));
+        return Found { carries: if unclear { Carries::Unknown } else { Carries::Nothing }, private, ..Found::default() };
     }
     let inside = |card: &u32| vpns.iter().any(|vpn| vpn.index == *card);
     // Addresses that lead nowhere can't go around the VPN either.
@@ -114,14 +139,32 @@ pub fn find(cards: &[Card], ways: &Ways) -> Found {
         _ => Carries::Some,
     };
     let in_windows = vpns.iter().filter(|vpn| vpn.driver == "wireguard").count();
-    let servers = ways.single.iter().filter(|(address, card)| !inside(card) && !is_nearby(*address) && !address.is_loopback());
+    let two = ways.each.iter().any(|whole| vpns.iter().filter(|vpn| whole.contains(&vpn.index)).count() > 1);
+    let servers = ways.single.iter().filter(|(address, card)| !tunnels.iter().any(|one| one.index == *card) && !is_nearby(*address) && !address.is_loopback());
     Found {
         carries,
-        addresses: vpns.iter().flat_map(|vpn| vpn.addresses.iter().copied()).collect(),
+        addresses: addresses(&vpns),
+        private,
         in_windows: in_windows > 0,
         by_programs: vpns.len() - in_windows,
         servers: servers.map(|(address, _)| *address).collect(),
+        two,
     }
+}
+
+/// Addresses that a mesh network gives to a person's own devices. Internet lines can have such
+/// a first kind too, so by itself it proves nothing.
+pub fn is_mesh(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(a) => a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64,
+        IpAddr::V6(a) => a.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    }
+}
+
+/// Between a person's own devices in a mesh network, also while that is the way to the internet.
+/// `tunnel` are this PC's addresses inside VPNs.
+pub fn among_own(tunnel: &[IpAddr], local: IpAddr, remote: IpAddr) -> bool {
+    is_mesh(remote) && is_mesh(local) && tunnel.contains(&local)
 }
 
 /// The programs that send what the VPN carries. Their amounts were counted already, for the
@@ -141,22 +184,75 @@ pub struct Search {
     to: HashMap<IpAddr, HashMap<u32, PathBuf>>,
     /// Servers that one of the VPN's programs was seen with.
     reached: HashSet<IpAddr>,
+    /// Connections of the last look that carried a VPN.
+    carried: HashSet<Ends>,
+    /// Seconds for which to say that data went through a private network. It lasts a while, so
+    /// that the words don't come and go.
+    private_for: u8,
+    /// The VPN's programs at the last look.
+    pids: HashSet<u32>,
+    /// The programs of a mesh network, known for certain.
+    mesh: Vec<u32>,
+    /// What they may still have sent and got for others, and the most of that in a second.
+    wrapping: Wrapping,
+    /// How it was until just now, for the second in which it changed.
+    before: Option<(Found, HashSet<u32>)>,
+}
+
+/// Down and up. Below nothing if the tunnel's own packets were seen before what is in them.
+#[derive(Clone, Copy, Default)]
+struct Wrapping {
+    left: [i64; 2],
+    most: [i64; 2],
+}
+
+impl Wrapping {
+    /// Windows tells of both within a few seconds.
+    const SECONDS: i64 = 3;
+    /// What each packet gets: its own cover, and the addresses and numbers that were in none
+    /// of the amounts before.
+    const COVER: i64 = 84;
+
+    /// `inside` is what went through the tunnel, in so many `pieces`, and `own` what its program moved outside of
+    /// it. Returns how much of that was only the wrapping. The rest is the program's own.
+    fn take(&mut self, inside: Amount, pieces: [u32; 2], own: Amount) -> Amount {
+        let bytes = |all: u64| i64::try_from(all).unwrap_or(i64::MAX) / 64;
+        let inside = [bytes(inside.down) * 64, bytes(inside.up) * 64];
+        let mut take = [0, 0];
+        for (way, own) in [own.down, own.up].into_iter().enumerate() {
+            // Most packets ask for an answer, which has a cover too. A large piece is many packets.
+            let may = inside[way] + (inside[way] / 8).max(i64::from(pieces[way]) * Self::COVER) + inside[1 - way] / 16;
+            self.most[way] = may.max(self.most[way] / 2);
+            let room = self.most[way] * Self::SECONDS;
+            let left = (self.left[way] + may).min(room);
+            take[way] = i64::try_from(own).unwrap_or(i64::MAX).min(left + room).max(0);
+            self.left[way] = left - take[way];
+        }
+        Amount { down: take[0] as u64, up: take[1] as u64 }
+    }
 }
 
 impl Search {
+    /// Running programs that belong to a mesh network for certain. They wrap what others send
+    /// to the person's own devices, or to everywhere.
+    pub fn know_mesh(&mut self, pids: Vec<u32>) {
+        self.mesh = pids;
+    }
+
     /// `seen` is what programs sent: their number, this PC's address and the other one.
     /// `known` are running programs that belong to a VPN for certain. `path` tells which
     /// program has a number now, because Windows uses numbers again.
     pub fn look(&mut self, found: &Found, seen: impl Iterator<Item = (u32, IpAddr, IpAddr)>, known: &[u32], path: impl Fn(u32) -> Option<PathBuf>) -> Carriers {
         if self.of != *found {
-            *self = Self { of: found.clone(), ..Self::default() };
+            let old = std::mem::take(self);
+            *self = Self { of: found.clone(), before: Some((old.of, old.pids)), mesh: old.mesh, wrapping: old.wrapping, ..Self::default() };
         }
         if found.by_programs > 0 && !found.servers.is_empty() {
             for all in self.to.values_mut() {
                 all.retain(|pid, program| path(*pid).as_ref() == Some(program));
             }
             for (pid, local, remote) in seen {
-                if found.servers.contains(&remote) && !found.addresses.contains(&local) && let Some(program) = path(pid) {
+                if found.servers.contains(&remote) && !found.addresses.contains(&local) && !self.mesh.contains(&pid) && let Some(program) = path(pid) {
                     self.to.entry(remote).or_default().insert(pid, program);
                 }
             }
@@ -175,12 +271,17 @@ impl Search {
             doubt = true;
         }
         // The known one can be the VPN whose packets Windows sends itself.
-        let sure = pids.len() + usize::from(!known.is_empty() && !found.in_windows);
+        let meshed = !self.mesh.is_empty() && found.addresses.iter().any(|address| is_mesh(*address));
+        let sure = pids.len() + usize::from(!known.is_empty() && !found.in_windows) + usize::from(meshed);
         let unsure = doubt || found.by_programs > sure;
         pids.extend(known);
+        if meshed {
+            pids.extend(&self.mesh);
+        }
         if found.in_windows {
             pids.insert(4);
         }
+        self.pids.clone_from(&pids);
         Carriers { pids, unsure }
     }
 
@@ -189,8 +290,14 @@ impl Search {
     /// moved in the same time. Returns whether some of it was in no connection. That is left out
     /// too, because nobody can tell what it was.
     pub fn leave_out(&mut self, carriers: &Carriers, amounts: &mut HashMap<u32, Amount>, flows: &HashMap<Ends, Heard>) -> bool {
+        // Such a tunnel's own greetings are smaller than this.
+        const WORTH: u64 = 10_000;
+        let sure = |local: IpAddr| !self.mesh.is_empty() && is_mesh(local);
+        let private = flows.iter().filter(|(ends, _)| self.of.private.contains(&ends.local) && !sure(ends.local));
+        let moved: u64 = private.map(|(_, heard)| heard.amount.down.saturating_add(heard.amount.up)).fold(0, u64::saturating_add);
+        self.private_for = if moved >= WORTH { 60 } else { self.private_for.saturating_sub(1) };
         let of = &self.of;
-        let outside = |ends: &Ends| carriers.pids.contains(&ends.pid) && !of.addresses.contains(&ends.local);
+        let outside = |ends: &Ends| carriers.pids.contains(&ends.pid) && !self.mesh.contains(&ends.pid) && !of.addresses.contains(&ends.local);
         let servers = flows.keys().filter(|ends| outside(ends) && of.servers.contains(&ends.remote));
         self.reached.extend(servers.map(|ends| ends.remote));
         // Some VPNs send their packets without telling Windows of a way to the server. Then
@@ -201,13 +308,61 @@ impl Search {
             // WireGuard in Windows uses only UDP.
             outside(ends) && there && (ends.pid != 4 || ends.udp)
         };
+        // The amounts of the second in which the VPN changed are partly from before.
+        let before = self.before.take();
+        let carried = |ends: &Ends| {
+            let old = before.as_ref().is_some_and(|(of, pids)| {
+                let there = of.servers.contains(&ends.remote) || of.servers.is_empty() && !is_nearby(ends.remote);
+                pids.contains(&ends.pid) && ends.udp && there && !of.addresses.contains(&ends.local)
+            });
+            old || carried(ends)
+        };
         let mut unclear = false;
-        for pid in &carriers.pids {
+        let mut carrying = HashSet::new();
+        // The same data counts for the app inside the tunnel and for the program that wraps it.
+        // Only as much as was inside is left out, so that nothing can hide behind it.
+        let tunnel = |address: IpAddr| {
+            let now = [Some(of), before.as_ref().map(|(of, _)| of)];
+            is_mesh(address) && now.into_iter().flatten().any(|of| of.addresses.contains(&address) || of.private.contains(&address))
+        };
+        let mut own = Amount::default();
+        let mut wrappers = Vec::new();
+        for pid in &self.mesh {
+            let Some(all) = amounts.get(pid) else { continue };
+            let mut within = Amount::default();
+            for (ends, heard) in flows.iter().filter(|(ends, _)| ends.pid == *pid) {
+                if tunnel(ends.local) { within.join(heard.amount) } else { _ = carrying.insert(*ends) }
+            }
+            let without = Amount { down: all.down.saturating_sub(within.down), up: all.up.saturating_sub(within.up) };
+            own.join(without);
+            wrappers.push((*pid, without));
+        }
+        if !self.mesh.is_empty() {
+            let mut all = Heard::default();
+            for (_, heard) in flows.iter().filter(|(ends, _)| tunnel(ends.local)) {
+                all.amount.join(heard.amount);
+                all.join_pieces(heard.pieces);
+            }
+            let mut take = self.wrapping.take(all.amount, all.pieces, own);
+            for (pid, without) in wrappers {
+                let part = Amount { down: without.down.min(take.down), up: without.up.min(take.up) };
+                (take.down, take.up) = (take.down - part.down, take.up - part.up);
+                let all = amounts.get_mut(&pid).expect("it was there");
+                (all.down, all.up) = (all.down - part.down, all.up - part.up);
+                if *all == Amount::default() {
+                    amounts.remove(&pid);
+                }
+            }
+        }
+        let all: HashSet<u32> = carriers.pids.iter().chain(before.iter().flat_map(|(_, pids)| pids)).copied().filter(|pid| !self.mesh.contains(pid)).collect();
+        for pid in &all {
             let Some(all) = amounts.remove(pid) else { continue };
             let (mut told, mut own) = (Amount::default(), Amount::default());
             for (ends, heard) in flows.iter().filter(|(ends, _)| ends.pid == *pid) {
                 told.join(heard.amount);
-                if !carried(ends) {
+                if carried(ends) {
+                    carrying.insert(*ends);
+                } else {
                     own.join(heard.amount);
                 }
             }
@@ -216,7 +371,80 @@ impl Search {
                 amounts.insert(*pid, own);
             }
         }
+        self.carried = carrying;
         unclear
+    }
+
+    /// Whether data went through a private network lately. The app that sent it and the program
+    /// that runs the tunnel both count it, and nobody can tell for certain which program that is.
+    pub fn in_private(&self) -> bool {
+        self.private_for > 0
+    }
+
+    /// Which way each program's data went, to be asked after `leave_out` with the same amounts.
+    pub fn ways(&self, carriers: &Carriers, amounts: &HashMap<u32, Amount>, flows: &HashMap<Ends, Heard>) -> HashMap<u32, Went> {
+        let of = &self.of;
+        let moved = |amount: Amount| Day { sent: amount.up, received: amount.down, ..Day::default() };
+        let only = |way: usize, amount: Amount| { let mut ways = Went::default(); ways[way] = moved(amount); ways };
+        if matches!(of.carries, Carries::Nothing) {
+            return amounts.iter().map(|(&pid, &amount)| (pid, only(ways::OPEN, amount))).collect();
+        }
+        let known = !matches!(of.carries, Carries::Unknown) && !of.addresses.is_empty();
+        // Only behind a mesh program that is known for certain. Any other tunnel to a part of the
+        // network could lead anywhere.
+        let meshed = |local: IpAddr| if self.mesh.is_empty() || !is_mesh(local) { ways::UNCLEAR } else { ways::PRIVATE };
+        let mut all: HashMap<u32, Went> = HashMap::new();
+        for (ends, heard) in flows.iter().filter(|(ends, _)| known && !self.carried.contains(ends)) {
+            let way = match () {
+                () if among_own(&of.addresses, ends.local, ends.remote) => meshed(ends.local),
+                () if of.addresses.contains(&ends.local) => ways::THROUGH,
+                () if of.private.contains(&ends.local) => meshed(ends.local),
+                () if is_nearby(ends.remote) => ways::HOME,
+                // It may be the VPN itself, whose data counts for the apps already.
+                () if carriers.unsure => ways::UNCLEAR,
+                () => ways::AROUND,
+            };
+            all.entry(ends.pid).or_default()[way].add(moved(heard.amount));
+        }
+        let split = |(&pid, &amount): (&u32, &Amount)| {
+            let mut ways = all.remove(&pid).unwrap_or_default();
+            let (told, whole) = (ways::sum(&ways), moved(amount));
+            // The connections can't have moved more than their program.
+            if told.sent > whole.sent || told.received > whole.received {
+                return (pid, only(ways::UNCLEAR, amount));
+            }
+            ways[ways::UNCLEAR].add(Day { sent: whole.sent - told.sent, received: whole.received - told.received, ..whole });
+            (pid, ways)
+        };
+        amounts.iter().map(split).collect()
+    }
+
+    /// Between which program and place data went, in the words of `places.rs`. To be asked
+    /// after `leave_out` too. What can't be told for certain is left out.
+    pub fn places(&self, carriers: &Carriers, amounts: &HashMap<u32, Amount>, flows: &HashMap<Ends, Heard>) -> Vec<(u32, &'static str, Amount)> {
+        let of = &self.of;
+        let some_vpn = !matches!(of.carries, Carries::Nothing);
+        if some_vpn && (matches!(of.carries, Carries::Unknown) || of.addresses.is_empty()) {
+            return Vec::new();
+        }
+        let mut all: HashMap<(u32, &'static str), Amount> = HashMap::new();
+        let mut told: HashMap<u32, Amount> = HashMap::new();
+        for (ends, heard) in flows.iter().filter(|(ends, heard)| heard.amount != Amount::default() && !self.carried.contains(ends)) {
+            let within = of.private.contains(&ends.local) || some_vpn && of.addresses.contains(&ends.local);
+            let place = match companies::of(ends.remote) {
+                // The far end of a tunnel is no device at home, whatever its address.
+                _ if is_nearby(ends.remote) => if within { places::UNKNOWN } else { places::HOME },
+                // It may be the VPN itself, whose data counts for the apps already.
+                _ if some_vpn && !within && carriers.unsure => continue,
+                Some(company) => company.name,
+                None => places::UNKNOWN,
+            };
+            all.entry((ends.pid, place)).or_default().join(heard.amount);
+            told.entry(ends.pid).or_default().join(heard.amount);
+        }
+        // The connections can't have moved more than their program.
+        let fits = |pid: &u32| amounts.get(pid).is_some_and(|whole| told[pid].up <= whole.up && told[pid].down <= whole.down);
+        all.into_iter().filter(|((pid, _), _)| fits(pid)).map(|((pid, place), amount)| (pid, place, amount)).collect()
     }
 }
 
@@ -352,6 +580,30 @@ fn plain(address: &SOCKADDR_INET) -> Option<IpAddr> {
 const OLD: [Ipv4Addr; 2] = [Ipv4Addr::new(23, 1, 1, 1), Ipv4Addr::new(185, 1, 1, 1)];
 const NEW: [Ipv6Addr; 2] = [Ipv6Addr::new(0x2600, 0, 0, 0, 0, 0, 0, 1), Ipv6Addr::new(0x2a00, 0, 0, 0, 0, 0, 0, 1)];
 
+/// Public addresses all over the internet, to see how much of it a card leads to. Some VPNs
+/// have one way for everything, others two halves or dozens of pieces without the home networks.
+fn probes(old: bool) -> impl Iterator<Item = IpAddr> {
+    let public = |first: &u8| ![10, 100, 127, 169, 172, 192, 198].contains(first);
+    let four = (1..=223u8).filter(public).map(|first| IpAddr::from([first, 1, 1, 1]));
+    let six = [0x2001, 0x2400, 0x2600, 0x2800, 0x2a00, 0x2c00].map(|first| IpAddr::from([first, 0x4000, 0, 0, 0, 0, 0, 1]));
+    four.filter(move |_| old).chain(six.into_iter().filter(move |_| !old))
+}
+
+/// A few pieces may be missing, because some are left out on purpose.
+fn is_whole(there: usize, old: bool) -> bool {
+    there * 10 >= probes(old).count() * 9
+}
+
+/// Whether an address belongs to a network that is written as its start and a length.
+fn holds(start: IpAddr, length: u8, address: IpAddr) -> bool {
+    let same = |a: u128, b: u128, bits: u32| length == 0 || u32::from(length) <= bits && (a ^ b) >> (bits - u32::from(length)) == 0;
+    match (start, address) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => same(u32::from(a).into(), u32::from(b).into(), 32),
+        (IpAddr::V6(a), IpAddr::V6(b)) => same(a.into(), b.into(), 128),
+        _ => false,
+    }
+}
+
 fn way(to: IpAddr) -> Option<u32> {
     let mut address = SOCKADDR_INET::default();
     match to {
@@ -371,6 +623,7 @@ fn way(to: IpAddr) -> Option<u32> {
 }
 
 fn ways() -> Option<Ways> {
+    let mut covered: HashMap<(u32, bool), HashSet<usize>> = HashMap::new();
     let mut ways = Ways { old: OLD.map(|to| way(to.into())), new: NEW.map(|to| way(to.into())), ..Ways::default() };
     let mut table = std::ptr::null_mut();
     // SAFETY: Windows makes the table, and it is read before it is freed.
@@ -379,7 +632,10 @@ fn ways() -> Option<Ways> {
         for row in std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize) {
             let (Some(to), Some(next)) = (plain(&row.DestinationPrefix.Prefix), plain(&row.NextHop)) else { continue };
             let whole = if to.is_ipv4() { 32 } else { 128 };
-            match row.DestinationPrefix.PrefixLength {
+            let length = row.DestinationPrefix.PrefixLength;
+            let there = covered.entry((row.InterfaceIndex, to.is_ipv4())).or_default();
+            there.extend(probes(to.is_ipv4()).enumerate().filter(|(_, probe)| holds(to, length, *probe)).map(|(at, _)| at));
+            match length {
                 0 => ways.out.push(row.InterfaceIndex),
                 // Without a next stop it is only this PC's own address.
                 length if length == whole && !next.is_unspecified() => ways.single.push((to, row.InterfaceIndex)),
@@ -388,6 +644,8 @@ fn ways() -> Option<Ways> {
         }
         FreeMibTable(table.cast());
     }
+    ways.each = [true, false].map(|style| covered.iter().filter(|((_, old), there)| *old == style && is_whole(there.len(), style)).map(|((card, _), _)| *card).collect());
+    ways.whole = covered.iter().filter(|((_, old), there)| is_whole(there.len(), *old)).map(|((card, _), _)| *card).collect();
     Some(ways)
 }
 
@@ -407,7 +665,8 @@ mod tests {
     }
     /// Old-style and new-style traffic by these cards. The home card always has a way out.
     fn by(old: u32, new: Option<u32>) -> Ways {
-        Ways { old: [Some(old); 2], new: [new; 2], out: vec![LAN], single: Vec::new() }
+        // A card that takes everything has a way to everything.
+        Ways { old: [Some(old); 2], new: [new; 2], out: vec![LAN], whole: [Some(old), new].into_iter().flatten().collect(), each: [vec![old], new.into_iter().collect()], single: Vec::new() }
     }
     fn carries(vpn: Card, ways: &Ways) -> Carries {
         find(&[lan(), vpn], ways).carries
@@ -432,22 +691,88 @@ mod tests {
             assert_eq!(carries(vpn.clone(), &by(VPN, Some(VPN))), Carries::All, "{vpn:?}");
             assert_eq!(carries(vpn.clone(), &by(VPN, None)), Carries::All, "no new-style internet at all: {vpn:?}");
             assert_eq!(carries(vpn.clone(), &by(VPN, Some(LAN))), Carries::Some, "new-style goes around it: {vpn:?}");
-            assert_eq!(carries(vpn, &by(LAN, Some(LAN))), Carries::Some);
+            let beaten = Ways { whole: vec![LAN, VPN], ..by(LAN, Some(LAN)) };
+            assert_eq!(carries(vpn.clone(), &beaten), Carries::Some, "it has a way out that only chosen apps take: {vpn:?}");
+            assert_eq!(carries(vpn, &by(LAN, Some(LAN))), Carries::Nothing, "it leads only to some networks");
         }
     }
 
     #[test]
-    fn a_shared_network_is_only_some_until_it_is_the_way_out() {
+    fn a_private_network_is_no_vpn_until_it_is_the_way_out() {
         let shared = || card(VPN, VIRTUAL, "wintun", "Tailscale Tunnel");
-        assert_eq!(carries(shared(), &by(LAN, None)), Carries::Some);
+        assert_eq!(carries(shared(), &by(LAN, None)), Carries::Nothing);
+        let found = find(&[lan(), shared()], &by(LAN, None));
+        assert_eq!((found.addresses.len(), found.private, found.by_programs), (0, shared().addresses, 0));
+        // Together with a VPN for everything, only that one counts.
+        let both = find(&[lan(), shared(), card(12, VIRTUAL, "wireguard", "")], &by(12, Some(12)));
+        assert_eq!((both.carries, both.addresses.len(), both.private, both.by_programs), (Carries::All, 1, shared().addresses, 0));
         assert_eq!(carries(shared(), &by(VPN, Some(VPN))), Carries::All);
     }
 
     #[test]
     fn half_of_the_addresses_is_not_all() {
-        let ways = Ways { old: [Some(VPN), Some(LAN)], ..by(VPN, None) };
-        assert_eq!(carries(card(VPN, VIRTUAL, "wintun", ""), &ways), Carries::Some);
+        let ways = Ways { old: [Some(VPN), Some(LAN)], ..by(LAN, None) };
+        assert_eq!(carries(card(VPN, VIRTUAL, "wintun", ""), &ways), Carries::Unknown, "a part of the internet");
+        let six = Ways { new: [Some(VPN); 2], whole: vec![LAN, VPN], ..by(LAN, None) };
+        assert_eq!(carries(card(VPN, VIRTUAL, "wintun", ""), &six), Carries::Some, "new-style only");
         assert_eq!(carries(card(VPN, VIRTUAL, "wintun", ""), &Ways::default()), Carries::Unknown, "no internet at all");
+    }
+
+    /// The cards of a PC with a VPN that is off, a private network that is on, two ways out and
+    /// virtual PCs.
+    #[test]
+    fn a_vpn_that_is_off_is_off_although_a_private_network_is_on() {
+        let cards = [
+            lan(),
+            card(6, 71, "netwtw14", "Wi-Fi"),
+            card(7, ETHERNET, "vmnetadapter", "VMware Virtual Ethernet Adapter for VMnet1"),
+            card(8, ETHERNET, "vmnetadapter", "VMware Virtual Ethernet Adapter for VMnet8"),
+            card(VPN, VIRTUAL, "wintun", "Private Tunnel"),
+        ];
+        let off = Ways { out: vec![LAN, 6], whole: vec![LAN, 6], ..by(LAN, None) };
+        let found = find(&cards, &off);
+        assert_eq!((found.carries, found.addresses.len(), found.private.len()), (Carries::Nothing, 0, 1));
+        // And with the VPN on.
+        let with: Vec<_> = cards.into_iter().chain([card(12, VIRTUAL, "wireguard", "")]).collect();
+        let found = find(&with, &Ways { out: vec![LAN, 6, 12], whole: vec![LAN, 6, 12], ..by(12, None) });
+        assert_eq!((found.carries, found.addresses.len(), found.private.len()), (Carries::All, 1, 1));
+    }
+
+    #[test]
+    fn everything_can_come_in_pieces() {
+        let whole = |pieces: &[(&str, u8)], old: bool| {
+            let there = probes(old).filter(|probe| pieces.iter().any(|(start, length)| holds(start.parse().unwrap(), *length, *probe))).count();
+            is_whole(there, old)
+        };
+        assert!(whole(&[("0.0.0.0", 0)], true) && whole(&[("::", 0)], false));
+        assert!(whole(&[("0.0.0.0", 1), ("128.0.0.0", 1)], true) && whole(&[("::", 1), ("8000::", 1)], false));
+        assert!(whole(&[("2000::", 3)], false));
+        assert!(!whole(&[("0.0.0.0", 1)], true) && !whole(&[("128.0.0.0", 1)], true), "one half");
+        // All but the home networks.
+        let but = [("0.0.0.0", 5), ("8.0.0.0", 7), ("11.0.0.0", 8), ("12.0.0.0", 6), ("16.0.0.0", 4), ("32.0.0.0", 3), ("64.0.0.0", 2), ("128.0.0.0", 3), ("160.0.0.0", 5), ("168.0.0.0", 6), ("173.0.0.0", 8), ("174.0.0.0", 7), ("176.0.0.0", 4), ("193.0.0.0", 8), ("194.0.0.0", 7), ("196.0.0.0", 6), ("200.0.0.0", 5), ("208.0.0.0", 4)];
+        assert!(whole(&but, true));
+        assert!(!whole(&[("100.64.0.0", 10), ("10.0.0.0", 8), ("23.0.0.0", 8)], true) && !whole(&[("fd00::", 8)], false));
+        assert!(!whole(&[("0.0.0.0", 0)], false), "old-style says nothing about new-style");
+    }
+
+    #[test]
+    fn a_private_network_is_neither_through_nor_around() {
+        let [far, peer, home, own, inside]: [IpAddr; 5] = ["198.51.100.4", "100.64.0.9", "10.0.5.2", "100.64.0.2", "10.0.9.2"].map(|end| end.parse().unwrap());
+        let flow = |pid, local, remote| (Ends { pid, udp: true, local, local_port: 1, remote, port: 2 }, Heard { amount: Amount { down: 10, up: 1 }, ..Heard::default() });
+        let flows = HashMap::from([flow(60, own, peer), flow(61, home, far), flow(62, inside, far)]);
+        let ask = |found: Found| {
+            let mut amounts: HashMap<_, _> = flows.iter().map(|(ends, heard)| (ends.pid, heard.amount)).collect();
+            let mut search = Search::default();
+            let carriers = search.look(&found, std::iter::empty(), &[], program);
+            search.leave_out(&carriers, &mut amounts, &flows);
+            let ways = search.ways(&carriers, &amounts, &flows);
+            let place = search.places(&carriers, &amounts, &flows).into_iter().find(|(pid, ..)| *pid == 60).map(|(_, place, _)| place);
+            ([60, 61, 62].map(|pid| ways[&pid].iter().position(|way| way.received > 0).unwrap()), place)
+        };
+        let private = Found { carries: Carries::Nothing, private: vec![own], ..Found::default() };
+        assert_eq!(ask(private.clone()), ([ways::OPEN; 3], Some(places::UNKNOWN)), "no VPN");
+        let on = Found { carries: Carries::All, addresses: vec![inside], in_windows: true, ..private };
+        assert_eq!(ask(on), ([ways::UNCLEAR, ways::AROUND, ways::THROUGH], Some(places::UNKNOWN)));
     }
 
     #[test]
@@ -487,7 +812,9 @@ mod tests {
         let vpn = || card(VPN, VIRTUAL, "wireguard", "");
         assert!(left_out(&[lan()], &by(LAN, None)).is_empty(), "off: its program counts like any other");
         assert_eq!(left_out(&[lan(), vpn()], &by(VPN, None)), [4, 50], "on");
-        assert_eq!(left_out(&[lan(), vpn()], &by(LAN, None)), [4, 50], "for some traffic");
+        let some = Ways { whole: vec![LAN, VPN], ..by(LAN, None) };
+        assert_eq!(left_out(&[lan(), vpn()], &some), [4, 50], "for some traffic");
+        assert!(left_out(&[lan(), vpn()], &by(LAN, None)).is_empty(), "only to a private network");
         assert!(left_out(&[lan()], &by(LAN, None)).is_empty(), "its card is gone while it connects again");
         assert_eq!(left_out(&[lan(), vpn()], &by(VPN, None)), [4, 50], "and is back");
         let other = card(VPN, VIRTUAL, "vmsmp", "Hyper-V Virtual Ethernet Adapter");
@@ -499,6 +826,26 @@ mod tests {
         let cards = [lan(), card(VPN, VIRTUAL, "wireguard", ""), card(12, VIRTUAL, "wintun", "")];
         let found = find(&cards, &by(VPN, Some(12)));
         assert_eq!((found.carries, found.addresses.len(), found.in_windows, found.by_programs), (Carries::All, 2, true, 1));
+    }
+
+    /// A tunnel in many pieces took the old-style internet, and the exit of a private network,
+    /// which also wants it, only got the new-style one.
+    #[test]
+    fn two_that_want_the_same_internet_are_told_from_ordinary_pairs() {
+        let (wire, mesh) = (|| card(VPN, VIRTUAL, "wireguard", ""), || card(12, VIRTUAL, "wintun", "Tailscale Tunnel"));
+        let two = |cards: &[Card], each: [&[u32]; 2], old, new| {
+            let each = each.map(<[u32]>::to_vec);
+            find(cards, &Ways { whole: each.concat(), each, ..by(old, new) }).two
+        };
+        let both = [lan(), wire(), mesh()];
+        assert!(two(&both, [&[VPN, 12], &[12]], VPN, Some(12)));
+        assert!(!two(&both, [&[LAN, VPN], &[VPN]], VPN, Some(VPN)), "a private network without an exit");
+        assert!(!two(&both, [&[LAN, 12], &[12]], 12, Some(12)), "a tunnel to an office");
+        assert!(!two(&both, [&[VPN], &[12]], VPN, Some(12)), "one for each style, as some VPNs do it");
+        assert!(!two(&[lan(), wire()], [&[LAN, VPN], &[LAN, VPN]], VPN, Some(VPN)), "a VPN beside the ordinary line");
+        assert!(!two(&[lan(), mesh()], [&[LAN], &[]], LAN, None), "an unused one");
+        let pc = card(VPN, VIRTUAL, "vmsmp", "Hyper-V Virtual Ethernet Adapter");
+        assert!(!two(&[lan(), pc, mesh()], [&[LAN, VPN, 12], &[]], 12, None), "a virtual PC's card");
     }
 
     #[test]
@@ -541,7 +888,7 @@ mod tests {
             (left, unclear)
         };
         // WireGuard in Windows, and a shared folder by Windows itself.
-        let wire = Found { carries: Carries::All, addresses: vec![inside], in_windows: true, by_programs: 0, servers: vec![server] };
+        let wire = Found { carries: Carries::All, addresses: vec![inside], in_windows: true, by_programs: 0, servers: vec![server], ..Found::default() };
         let all = [flow(4, true, home, server, 700), flow(4, false, home, folder, 300), flow(60, false, inside, far, 650)];
         assert_eq!(amounts(&wire, &[], &all, 0), (vec![(4, 300), (60, 650)], false));
         assert_eq!(amounts(&Found { servers: Vec::new(), ..wire.clone() }, &[], &all, 0), (vec![(4, 300), (60, 650)], false), "the server is not known");
@@ -560,6 +907,264 @@ mod tests {
     }
 
     /// Any program can contact the VPN's server, so doing it alone for a second proves little.
+    #[test]
+    fn every_byte_goes_one_way() {
+        let [server, far, folder, home, inside]: [IpAddr; 5] = ["203.0.113.7", "198.51.100.4", "10.0.5.9", "10.0.5.2", "10.0.9.2"].map(|end| end.parse().unwrap());
+        let flow = |pid, local, remote, down| (Ends { pid, udp: true, local, local_port: 1, remote, port: 2 }, Heard { amount: Amount { down, up: down / 10 }, ..Heard::default() });
+        let flows = HashMap::from([flow(50, home, server, 9_000), flow(50, home, far, 20), flow(60, inside, far, 5_000), flow(60, home, folder, 700), flow(61, home, far, 300)]);
+        let on = Found { carries: Carries::All, addresses: vec![inside], in_windows: false, by_programs: 1, servers: vec![server], ..Found::default() };
+        let ask = |found: &Found, more: u64, unsure: bool| {
+            let mut amounts = HashMap::<u32, Amount>::new();
+            flows.iter().for_each(|(ends, heard)| amounts.entry(ends.pid).or_default().join(heard.amount));
+            // Something that no connection tells of.
+            amounts.insert(70, Amount { down: more, up: 0 });
+            let mut search = Search::default();
+            let mut carriers = search.look(found, flows.keys().map(|ends| (ends.pid, ends.local, ends.remote)), &[50], program);
+            search.leave_out(&carriers, &mut amounts, &flows);
+            carriers.unsure |= unsure;
+            let ways = search.ways(&carriers, &amounts, &flows);
+            for (pid, amount) in &amounts {
+                assert_eq!(ways::sum(&ways[pid]), Day { sent: amount.up, received: amount.down, ..Day::default() });
+            }
+            assert_eq!(ways.len(), amounts.len());
+            ways.into_iter().map(|(pid, ways)| (pid, ways.map(|one| one.received))).collect::<HashMap<_, _>>()
+        };
+        let got = ask(&on, 40, false);
+        assert_eq!((got[&60], got[&61], got[&70]), ([5_000, 0, 0, 700, 0, 0], [0, 300, 0, 0, 0, 0], [0, 0, 0, 0, 40, 0]));
+        assert_eq!(got[&50], [0, 20, 0, 0, 0, 0], "the tunnel itself isn't counted again");
+        assert_eq!(ask(&on, 0, true)[&61], [0, 0, 0, 0, 300, 0], "it may be a VPN");
+        assert_eq!(ask(&Found { carries: Carries::Nothing, ..Found::default() }, 40, false)[&60], [0, 0, 5_700, 0, 0, 0]);
+        assert_eq!(ask(&Found::default(), 40, false)[&60], [0, 0, 0, 0, 5_700, 0]);
+        assert_eq!(ask(&Found { addresses: Vec::new(), ..on }, 40, false)[&60], [0, 0, 0, 0, 5_700, 0]);
+    }
+
+    /// A download, second by second, while the VPN comes and goes beside a private network.
+    #[test]
+    fn a_download_counts_once_while_the_vpn_comes_and_goes() {
+        let [server, far, home, inside, private, peer]: [IpAddr; 6] = ["203.0.113.7", "198.51.100.4", "10.0.5.2", "10.0.9.2", "100.64.0.2", "100.64.0.9"].map(|end| end.parse().unwrap());
+        let flow = |pid, udp, local, remote, down| (Ends { pid, udp, local, local_port: 1, remote, port: 2 }, Heard { amount: Amount { down, up: 0 }, ..Heard::default() });
+        let off = Found { carries: Carries::Nothing, private: vec![private], ..Found::default() };
+        let on = Found { carries: Carries::All, addresses: vec![inside], in_windows: true, servers: vec![server], ..off.clone() };
+        let open = vec![flow(60, false, home, far, 1_000)];
+        let wrapped = vec![flow(60, false, inside, far, 1_000), flow(4, true, home, server, 1_050)];
+        let mut search = Search::default();
+        let mut second = |found: &Found, flows: &[(Ends, Heard)]| {
+            let flows: HashMap<_, _> = flows.iter().copied().collect();
+            let mut amounts = HashMap::<u32, Amount>::new();
+            flows.iter().for_each(|(ends, heard)| amounts.entry(ends.pid).or_default().join(heard.amount));
+            let carriers = search.look(found, flows.keys().map(|ends| (ends.pid, ends.local, ends.remote)), &[], program);
+            search.leave_out(&carriers, &mut amounts, &flows);
+            let ways = search.ways(&carriers, &amounts, &flows);
+            let told: u64 = ways.values().map(|ways| ways::sum(ways).received).sum();
+            let sum: u64 = amounts.values().map(|amount| amount.down).sum();
+            assert_eq!(told, sum, "the hours hold the same as the apps");
+            (sum, carriers.unsure)
+        };
+        assert_eq!(second(&off, &open), (1_000, false), "off");
+        assert_eq!(second(&on, &wrapped), (1_000, false), "the first second");
+        assert_eq!(second(&on, &wrapped), (1_000, false), "on");
+        // Windows says that it's gone at the end of a second in which it still carried data.
+        assert_eq!(second(&off, &wrapped), (1_000, false), "it drops");
+        assert_eq!(second(&off, &open), (1_000, false), "off again");
+        let other = Found { servers: vec![far], ..on.clone() };
+        let moved = vec![flow(60, false, inside, peer, 1_000), flow(4, true, home, server, 1_050)];
+        assert_eq!(second(&on, &wrapped), (1_000, false), "on again");
+        assert_eq!(second(&other, &moved), (1_000, false), "it goes to another server");
+    }
+
+    #[test]
+    fn it_says_so_only_while_a_private_network_carries_something() {
+        let [private, peer, home, far]: [IpAddr; 4] = ["100.64.0.2", "100.64.0.9", "10.0.5.2", "198.51.100.4"].map(|end| end.parse().unwrap());
+        let found = Found { carries: Carries::Nothing, private: vec![private], ..Found::default() };
+        let mut search = Search::default();
+        let mut second = |local, remote, down| {
+            let amount = Amount { down, up: 0 };
+            let flows = HashMap::from([(Ends { pid: 60, udp: false, local, local_port: 1, remote, port: 2 }, Heard { amount, ..Heard::default() })]);
+            let carriers = search.look(&found, std::iter::empty(), &[], program);
+            search.leave_out(&carriers, &mut HashMap::from([(60, amount)]), &flows);
+            search.in_private()
+        };
+        assert!(!second(home, far, 1 << 30), "beside it");
+        assert!(!second(private, peer, 900), "only a greeting");
+        assert!(second(private, peer, 50_000));
+        assert_eq!((0..100).filter(|_| second(home, far, 1 << 30)).count(), 59, "and a minute longer");
+    }
+
+    const OWN: [u8; 4] = [100, 64, 0, 2];
+
+    /// A mesh network, a VPN, the home network and a tunnel to an office, in all the ways they can meet.
+    #[test]
+    fn a_mesh_network_is_a_vpn_only_as_the_way_out() {
+        let mesh = || Card { addresses: vec![OWN.into(), "fd7a:115c:a1e0::2".parse().unwrap()], ..card(VPN, VIRTUAL, "wintun", "Mesh Tunnel") };
+        let vpn = || card(12, VIRTUAL, "wireguard", "");
+        let pieces = |whole: &[u32], ways: Ways| Ways { out: vec![LAN], whole: whole.to_vec(), ..ways };
+        let sum = |found: Found| (found.carries, found.addresses.len(), found.private.len(), found.by_programs, found.in_windows);
+        assert_eq!(sum(find(&[lan(), mesh()], &by(LAN, Some(LAN)))), (Carries::Nothing, 0, 2, 0, false), "without an exit");
+        assert_eq!(sum(find(&[lan(), mesh()], &by(VPN, Some(VPN)))), (Carries::All, 2, 0, 1, false), "with one");
+        // The home network keeps its own way, and the home card still leads out.
+        assert_eq!(sum(find(&[lan(), mesh()], &pieces(&[LAN, VPN], by(VPN, Some(VPN))))), (Carries::All, 2, 0, 1, false), "and the home network beside it");
+        assert_eq!(sum(find(&[lan(), mesh(), vpn()], &by(12, Some(12)))), (Carries::All, 1, 2, 0, true), "a VPN, and the mesh for own devices");
+        assert_eq!(sum(find(&[lan(), mesh(), vpn()], &pieces(&[LAN, VPN, 12], by(VPN, Some(VPN))))), (Carries::All, 3, 0, 1, true), "both for everything");
+        assert_eq!(sum(find(&[lan(), vpn()], &by(12, None))), (Carries::All, 1, 0, 0, true), "plain, for everything");
+        assert_eq!(sum(find(&[lan(), vpn()], &by(LAN, None))), (Carries::Nothing, 0, 1, 0, false), "plain, for some networks");
+        // The exit goes off and on while the card stays.
+        let mut search = Search::default();
+        search.know_mesh(vec![90]);
+        for (exit, wraps) in [(false, vec![]), (true, vec![90]), (false, vec![]), (true, vec![90])] {
+            let way = if exit { VPN } else { LAN };
+            let carriers = search.look(&find(&[lan(), mesh()], &by(way, Some(way))), std::iter::empty(), &[], program);
+            assert_eq!(carriers, Carriers { pids: wraps.into_iter().collect(), unsure: false });
+        }
+        // An unknown program behind the same card is still said to be unknown.
+        search.know_mesh(Vec::new());
+        assert!(search.look(&find(&[lan(), mesh()], &by(VPN, Some(VPN))), std::iter::empty(), &[], program).unsure);
+    }
+
+    #[test]
+    fn own_devices_are_told_from_the_internet_behind_an_exit() {
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let tunnel = [IpAddr::from(OWN), ip("fd7a:115c:a1e0::2")];
+        assert!(among_own(&tunnel, OWN.into(), ip("100.127.255.9")) && among_own(&tunnel, tunnel[1], ip("fd7a:115c:a1e0:ab::9")));
+        for (local, remote) in [("100.64.0.2", "198.51.100.4"), ("100.64.0.2", "100.128.0.1"), ("100.64.0.2", "100.63.0.1"), ("100.64.0.3", "100.64.0.9"), ("10.0.5.2", "100.64.0.9"), ("100.64.0.2", "fd00::9")] {
+            assert!(!among_own(&tunnel, ip(local), ip(remote)), "{local} {remote}");
+        }
+        let on = Found { carries: Carries::All, addresses: tunnel.to_vec(), by_programs: 1, ..Found::default() };
+        let flow = |pid, local: &str, remote: &str| (Ends { pid, udp: true, local: ip(local), local_port: 1, remote: ip(remote), port: 2 }, Heard { amount: Amount { down: 9, up: 0 }, ..Heard::default() });
+        let flows = HashMap::from([flow(60, "100.64.0.2", "198.51.100.4"), flow(61, "100.64.0.2", "100.64.0.9"), flow(62, "10.0.5.2", "10.0.5.9"), flow(63, "10.0.5.2", "198.51.100.4")]);
+        let amounts = flows.iter().map(|(ends, heard)| (ends.pid, heard.amount)).collect();
+        let mut search = Search::default();
+        search.know_mesh(vec![90]);
+        let carriers = search.look(&on, std::iter::empty(), &[], program);
+        let ways = search.ways(&carriers, &amounts, &flows);
+        assert_eq!([60, 61, 62, 63].map(|pid| ways[&pid].iter().position(|way| way.received > 0).unwrap()), [ways::THROUGH, ways::PRIVATE, ways::HOME, ways::AROUND]);
+        // Without the mesh's own program it could be any tunnel that only looks like one.
+        search.know_mesh(Vec::new());
+        assert!(search.ways(&carriers, &amounts, &flows)[&61][ways::UNCLEAR].received > 0);
+        // A mesh beside another VPN.
+        let beside = Found { carries: Carries::All, addresses: vec![ip("10.0.9.2")], private: tunnel.to_vec(), in_windows: true, ..Found::default() };
+        for (mesh, want) in [(vec![90], ways::PRIVATE), (vec![], ways::UNCLEAR)] {
+            search.know_mesh(mesh);
+            let carriers = search.look(&beside, std::iter::empty(), &[], program);
+            assert!(search.ways(&carriers, &amounts, &flows)[&61][want].received > 0);
+        }
+    }
+
+    /// Remote Desktop to this PC through a mesh, while that is the way to the internet too: many
+    /// small packets both ways, whose cover is large beside them.
+    #[test]
+    fn a_remote_desktop_through_a_mesh_is_never_unclear() {
+        let [peer, home, away]: [IpAddr; 3] = [[100, 64, 0, 9], [10, 0, 5, 2], [10, 0, 5, 9]].map(IpAddr::from);
+        let found = Found { carries: Carries::All, addresses: vec![OWN.into()], by_programs: 1, ..Found::default() };
+        let mut search = Search::default();
+        search.know_mesh(vec![90]);
+        let (mut all, mut counted) = (Went::default(), 0);
+        for turn in 0..120u32 {
+            // Now and then the picture changes.
+            let (count, size) = if turn % 10 == 0 { (400, 1_100) } else { (150, 140) };
+            let flow = |pid, udp, local: IpAddr, remote, many: [u32; 2], bytes: [u32; 2]| {
+                let amount = Amount { down: u64::from(many[0] * bytes[0]), up: u64::from(many[1] * bytes[1]) };
+                (Ends { pid, udp, local, local_port: 3389, remote, port: 2 }, Heard { amount, pieces: many, ..Heard::default() })
+            };
+            let flows = HashMap::from([
+                flow(60, true, OWN.into(), peer, [80, count], [60, size]),
+                flow(60, false, OWN.into(), peer, [5, 5], [50, 90]),
+                flow(90, true, home, away, [85, count + 5], [60 + 70, size + 70]),
+            ]);
+            let mut amounts = HashMap::new();
+            flows.iter().for_each(|(ends, heard)| amounts.entry(ends.pid).or_insert(Amount::default()).join(heard.amount));
+            counted += amounts[&60].down + amounts[&60].up;
+            let carriers = search.look(&found, flows.keys().map(|ends| (ends.pid, ends.local, ends.remote)), &[], program);
+            assert!(!search.leave_out(&carriers, &mut amounts, &flows));
+            search.ways(&carriers, &amounts, &flows).values().for_each(|ways| ways::join(&mut all, ways));
+        }
+        assert_eq!((all[ways::PRIVATE].bytes(), ways::sum(&all).bytes()), (counted, counted), "{all:?}");
+    }
+
+    /// A stream from another own device, second by second. Windows' events come in parcels, so what
+    /// was wrapped and its wrapping are often told in different seconds.
+    #[test]
+    fn a_stream_through_a_mesh_counts_once() {
+        let [peer, home, there, far]: [IpAddr; 4] = [[100, 64, 0, 9], [10, 0, 5, 2], [203, 0, 113, 8], [198, 51, 100, 4]].map(IpAddr::from);
+        const SECOND: u64 = 19_000_000;
+        // From another device to this PC, and from this PC to another device.
+        for (sends, exit, inside_of, outside_at) in [false, true].into_iter().flat_map(|sends| [(sends, false, peer, there), (sends, true, far, there), (sends, true, peer, [10, 0, 5, 9].into())]) {
+            let found = if exit { Found { carries: Carries::All, addresses: vec![OWN.into()], by_programs: 1, ..Found::default() } } else { Found { carries: Carries::Nothing, private: vec![OWN.into()], ..Found::default() } };
+            let mut search = Search::default();
+            search.know_mesh(vec![90]);
+            let flow = |pid, local: IpAddr, remote, much, little| {
+                let (down, up) = if sends { (little, much) } else { (much, little) };
+                (Ends { pid, udp: true, local, local_port: 1, remote, port: 2 }, Heard { amount: Amount { down, up }, ..Heard::default() })
+            };
+            let main = |amount: Amount| if sends { amount.up } else { amount.down };
+            let mut second = |app: u64, wrapped: u64, own: u64| {
+                let flows = HashMap::from([flow(60, OWN.into(), inside_of, app, app / 200), flow(90, home, outside_at, wrapped * 107 / 100 + own, wrapped / 100)]);
+                let mut amounts: HashMap<u32, Amount> = flows.iter().map(|(ends, heard)| (ends.pid, heard.amount)).collect();
+                let carriers = search.look(&found, flows.keys().map(|ends| (ends.pid, ends.local, ends.remote)), &[], program);
+                assert!(!search.leave_out(&carriers, &mut amounts, &flows) && !carriers.unsure && !search.in_private());
+                let ways = search.ways(&carriers, &amounts, &flows);
+                let told: u64 = ways.values().map(|ways| { let sum = ways::sum(ways); if sends { sum.sent } else { sum.received } }).sum();
+                assert_eq!(told, amounts.values().map(|amount| main(*amount)).sum::<u64>(), "the hours hold the same as the apps");
+                assert!(search.places(&carriers, &amounts, &flows).iter().all(|(pid, ..)| *pid != 90));
+                (amounts.get(&60).map_or(0, |amount| main(*amount)), amounts.get(&90).map_or(0, |amount| main(*amount)))
+            };
+            for turn in 0..60 {
+                // Up to a third comes a second early or late.
+                let shift = [0, SECOND / 3, 0, SECOND / 4][turn % 4];
+                let (app, wrapped) = if turn % 2 == 0 { (SECOND, SECOND) } else { (SECOND + shift, SECOND - shift) };
+                assert_eq!(second(app, wrapped, 0), (app, 0), "{turn}");
+            }
+            // More than went through the tunnel is the program's own, and it shows.
+            let more: u64 = (0..60).map(|_| second(SECOND, SECOND, SECOND).1).sum();
+            assert!(more > 50 * SECOND, "{more}");
+            // Nothing in the tunnel: soon nothing of it is left out any more.
+            let alone: u64 = (0..60).map(|_| second(0, 0, 1_000_000).1).sum();
+            assert!(alone > 55_000_000, "{alone}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_only_looks_like_a_mesh_hides_nothing() {
+        let found = Found { carries: Carries::Nothing, private: vec![OWN.into()], ..Found::default() };
+        let flow = |pid, local: [u8; 4], remote: [u8; 4]| (Ends { pid, udp: true, local: local.into(), local_port: 1, remote: remote.into(), port: 2 }, Heard { amount: Amount { down: 1_000_000, up: 0 }, ..Heard::default() });
+        let flows = HashMap::from([flow(60, OWN, [100, 64, 0, 9]), flow(91, [10, 0, 5, 2], [203, 0, 113, 8])]);
+        let mut amounts: HashMap<u32, Amount> = flows.iter().map(|(ends, heard)| (ends.pid, heard.amount)).collect();
+        let (mut search, all) = (Search::default(), amounts.clone());
+        let carriers = search.look(&found, std::iter::empty(), &[], program);
+        search.leave_out(&carriers, &mut amounts, &flows);
+        assert!(amounts == all && search.in_private(), "and the line that says so stays");
+    }
+
+    #[test]
+    fn places_never_count_a_tunnel_twice() {
+        let [server, far, folder, home, inside, resolver]: [IpAddr; 6] = ["203.0.113.7", "198.51.100.4", "10.0.5.9", "10.0.5.2", "10.0.9.2", "10.0.9.1"].map(|end| end.parse().unwrap());
+        let known: IpAddr = "8.8.8.8".parse().unwrap();
+        let name = companies::of(known).expect("in the list").name;
+        let flow = |pid, local, remote, down| (Ends { pid, udp: true, local, local_port: 1, remote, port: 2 }, Heard { amount: Amount { down, up: down / 10 }, ..Heard::default() });
+        let flows = HashMap::from([flow(50, home, server, 9_000), flow(60, inside, known, 5_000), flow(60, inside, resolver, 30), flow(60, home, folder, 700), flow(61, home, far, 300), flow(61, home, known, 40)]);
+        let on = Found { carries: Carries::All, addresses: vec![inside], in_windows: false, by_programs: 1, servers: vec![server], ..Found::default() };
+        let ask = |found: &Found, unsure: bool, less: u64| {
+            let mut amounts = HashMap::<u32, Amount>::new();
+            flows.iter().for_each(|(ends, heard)| amounts.entry(ends.pid).or_default().join(heard.amount));
+            amounts.get_mut(&61).unwrap().down -= less;
+            let mut search = Search::default();
+            let mut carriers = search.look(found, flows.keys().map(|ends| (ends.pid, ends.local, ends.remote)), &[50], program);
+            search.leave_out(&carriers, &mut amounts, &flows);
+            carriers.unsure |= unsure;
+            let mut places: Vec<_> = search.places(&carriers, &amounts, &flows).into_iter().map(|(pid, place, amount)| (pid, place, amount.down)).collect();
+            places.sort_unstable();
+            places
+        };
+        let sorted = |mut all: Vec<(u32, &'static str, u64)>| { all.sort_unstable(); all };
+        let within = [(60, places::HOME, 700), (60, places::UNKNOWN, 30), (60, name, 5_000)];
+        let around = [(61, places::UNKNOWN, 300), (61, name, 40)];
+        assert_eq!(ask(&on, false, 0), sorted([&within[..], &around[..]].concat()));
+        assert_eq!(ask(&on, true, 0), sorted(within.to_vec()), "it may be a VPN");
+        assert_eq!(ask(&on, false, 1), sorted(within.to_vec()), "more than the program moved");
+        assert!(ask(&Found::default(), false, 0).is_empty(), "nobody knows whether there is a VPN");
+        let off = ask(&Found { carries: Carries::Nothing, ..Found::default() }, false, 0);
+        assert!(off.contains(&(50, places::UNKNOWN, 9_000)) && off.contains(&(60, places::HOME, 730)));
+    }
+
     #[test]
     fn a_second_program_there_makes_it_unsure_for_good() {
         let server: IpAddr = [203, 0, 113, 7].into();
@@ -596,8 +1201,8 @@ mod tests {
         let mut looker = Looker::default();
         let first = looker.look();
         assert!(first.carries != Carries::Unknown || !first.addresses.is_empty());
-        assert_eq!(first.carries == Carries::Nothing, first.addresses.is_empty() && first.by_programs == 0 && !first.in_windows);
+        assert!(first.carries != Carries::Nothing || first.addresses.is_empty() && first.by_programs == 0 && !first.in_windows);
         assert!(TOLD.load(Ordering::Relaxed), "Windows says when something changes");
-        println!("a VPN carries {:?}; in Windows {}, by programs {}", first.carries, first.in_windows, first.by_programs);
+        println!("a VPN carries {:?}; in Windows {}, by programs {}; private networks {}", first.carries, first.in_windows, first.by_programs, first.private.len());
     }
 }

@@ -18,7 +18,7 @@ use std::{
 };
 
 use crate::safety::contained;
-use alefwall_core::exact::open_as;
+use alefwall_core::exact::{is_exact, open_as};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use windows::Win32::{
     Graphics::Gdi::{
@@ -156,7 +156,7 @@ fn read_answer(mut from: impl Read, size: u32) -> Option<Option<Pixels>> {
 /// of games are left alone, and so are paths that could lead to another file.
 fn path_of(app: &str) -> Option<PathBuf> {
     let path = if app.contains('\\') { PathBuf::from(app) } else { usual_path(app)? };
-    (!crate::live::hands_off(&path) && open_as(&path).is_some()).then_some(path)
+    (!crate::live::hands_off(&path) && is_exact(&path)).then_some(path)
 }
 
 fn folder(variable: &str) -> Option<PathBuf> {

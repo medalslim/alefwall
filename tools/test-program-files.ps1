@@ -116,36 +116,75 @@ try {
     # The service, played by a stand-in that writes down what is asked of it.
     $changers = ${function:Get-AllChangers}; function Get-AllChangers($Path) { }
     $asks = ${function:Invoke-Service}; $knows = ${function:Test-Service}
-    $script:asked = ''; $script:runs = $false; $script:answer = 0
-    function Test-Service($Path) { $script:runs }
-    function Invoke-Service($Path, $What) { $script:asked += "$What of $([IO.File]::ReadAllText("$Path\$Service").Split(' ')[0]); "; if (-not $script:answer) { $script:runs = $What -eq '--install' }; $script:answer }
+    $script:asked = ''; $script:runs = @{}; $script:answer = 0
+    function Test-Service($Path, $File) { [bool]$script:runs[$File] }
+    function Invoke-Service($Path, $File, $What) { $script:asked += "$(if ($File -eq $Guard) { 'guard ' })$What of $([IO.File]::ReadAllText("$Path\$File").Split(' ')[0]); "; if (-not $script:answer) { $script:runs[$File] = $What -eq '--install' }; $script:answer }
     function Try-Add { $script:asked = ''; $code = 0; try { Add-Copy $to $from (Get-Listed) $true } catch { $code = Get-Code $_ }; "$code $(Get-Text) $($script:asked)" }
     New-Source 'first'
-    Check 'the service is added last' (Try-Add) '0 first --install of first; '
+    Check 'the services are added last' (Try-Add) '0 first --install of first; guard --install of first; '
     New-Source 'next'
-    Check 'the old one goes before its file is replaced' (Try-Add) '0 next --remove of first; --install of next; '
+    Check 'the old ones go before their files are replaced, the guard first' (Try-Add) '0 next guard --remove of first; --remove of first; --install of next; guard --install of next; '
     New-Source 'later'; $script:count = 0
     function Copy-One($Source, $To) { if (++$script:count -eq 2) { throw [IO.IOException]::new('no') }; [IO.File]::Copy($Source, $To) }
     Check 'a failed copy does not stop it' (Try-Add) '6 next '
     ${function:Copy-One} = $copy
     $closed = ${function:Assert-Closed}
     function Assert-Closed($Path, $Names = $Files) { if ($script:asked -and $Names.Count -gt 1) { Stop-With 2 } }
-    Check 'if it was stopped and the rest fails, it is started again' (Try-Add) '2 next --remove of next; --install of next; '
+    Check 'if they were stopped and the rest fails, they are started again' (Try-Add) '2 next guard --remove of next; --remove of next; guard --install of next; --install of next; '
     ${function:Assert-Closed} = $closed
-    $script:answer = 5; $script:runs = $false
-    Check 'a service of others with our name is told' (Try-Add) '12 later --install of later; '
+    $script:answer = 5; $script:runs = @{}
+    Check 'a service of others with our name is told' (Try-Add) '12 later --install of later; guard --install of later; '
     $script:answer = 6
-    Check 'and one that does not start' (Try-Add) '11 later --install of later; '
+    Check 'and one that does not start' (Try-Add) '11 later --install of later; guard --install of later; '
+    $script:answer = 0
+    $rules = ${function:Get-RulesFile}; function Get-RulesFile { "$root\rules.json" }
+    New-Source 'older'
+    [IO.File]::WriteAllText("$root\rules.json", "{`n  `"alefwall_rules`": $($RulesKind + 1),`n  `"new`": 1 }")
+    Check 'it never goes back over rules that it can not read' (Try-Add) '13 later '
+    foreach ($text in "{`"alefwall_rules`":$RulesKind,`"rules`":[]}", 'nonsense', '') { [IO.File]::WriteAllText("$root\rules.json", $text); Check "but does over '$text'" (Try-Add).Split(' ')[0] 0 }
+    Check 'the number is that of the guard' ([IO.File]::ReadAllText("$PSScriptRoot\..\crates\rules\src\saved.rs").Contains("const VERSION: u32 = $RulesKind;")) $true
+    ${function:Get-RulesFile} = $rules
+    New-Source 'later'; [void](Try-Add)
     function Try-Remove($All) { $script:asked = ''; $code = 0; try { Remove-Copy $to $true $All } catch { $code = Get-Code $_ }; "$code $(Get-Text) $($script:asked)" }
     $script:answer = 7
-    Check 'nothing is deleted while it can not be stopped' (Try-Remove $false) '8 later --remove of later; '
+    Check 'nothing is deleted while it can not be stopped' (Try-Remove $false) '8 later guard --remove of later; '
     $script:answer = 0
-    Check 'removing keeps the history' (Try-Remove $false) '0 none --remove of later; '
+    Check 'removing keeps the history' (Try-Remove $false) '0 none guard --remove of later; --remove of later; '
     [void](Try-Add)
-    Check 'unless asked otherwise' (Try-Remove $true) '0 none --remove --with-history of later; '
+    Check 'unless asked otherwise' (Try-Remove $true) '0 none guard --remove of later; --remove --with-history of later; '
+    [void](Try-Add); $script:asked = ''
+    try { Remove-Copy $to $true $false $true } catch { }
+    Check 'rules of Windows Firewall go on again before anything is removed' "$(Get-Text) $($script:asked)" 'none guard --allow-all-devices of later; guard --remove of later; --remove of later; '
+    [void](Try-Add); $script:answer = 16; $script:asked = ''
+    $code = try { Remove-Copy $to $true $false $true; 0 } catch { Get-Code $_ }
+    Check 'and if that fails, nothing is' "$code $(Get-Text) $($script:asked)" '14 later guard --allow-all-devices of later; '
+    $script:answer = 0
     ${function:Set-Owner} = $own; ${function:Get-AllChangers} = $changers; ${function:Invoke-Service} = $asks; ${function:Test-Service} = $knows
     Check 'the history is only deleted when asked for' "$((Get-Order $script 'Remove' $to '' @('')).Length -lt (Get-Order $script 'Remove' $to '' @('') $true).Length)" 'True'
+    Check 'and those rules only when wanted' "$((Get-Order $script 'Remove' $to '' @('') $false $true).Length -gt (Get-Order $script 'Remove' $to '' @('')).Length)" 'True'
     New-Source 'three'
+
+    # Which apps it stopped other devices connecting to.
+    $trialGuard = Join-Path (Split-Path $PSScriptRoot) 'target\counter-trial\release\alefwall-guard.exe'
+    if (Test-There $trialGuard) {
+        $place = "$root\devices"; [void][IO.Directory]::CreateDirectory("$place\inward"); Copy-Item $trialGuard "$place\alefwall-guard.exe"
+        $where = ${function:Get-DevicesFile}; function Get-DevicesFile { "$place\inward\turned-off.txt" }
+        # The test build is told where it practices.
+        $reads = ${function:Read-Skips}; function Read-Skips([string]$Path, [string]$What, [string]$File) { & $reads $Path "$What `"$place`"" $File }
+        function Try-Devices($Answer) {
+            $script:reply = $Answer; $script:told = ''
+            function Read-Host($Text) { $script:told += 'ASKED '; $script:reply }
+            function Write-Host($Text) { $script:told += "$Text " }
+            Read-Devices $place
+        }
+        Check 'nothing was stopped, so nothing is asked' "$(Try-Devices '') $told" 'False '
+        [IO.File]::WriteAllText((Get-DevicesFile), "a`tv2.33|Action=Allow|Active=FALSE|Dir=In|Protocol=6|App=C:\Games\Ünï.exe|Name=A|`nend`n")
+        Check 'Enter allows it again' "$(Try-Devices '') $($told -like '*  C:\Games\Ünï.exe ASKED*')" 'True True'
+        Check 'no leaves it, and says what to do' "$(Try-Devices 'no') $($told -like '*still can*Windows Firewall.*')" 'False True'
+        [IO.File]::WriteAllText((Get-DevicesFile), 'nonsense')
+        Check 'a damaged list is told, and nothing is promised' "$(Try-Devices '') $($told -like '*couldn*check*' -and $told -notlike '*ASKED*')" 'False True'
+        ${function:Get-DevicesFile} = $where; ${function:Read-Skips} = $reads
+    } else { 'NOT TESTED: apps closed to other devices, because the test build is missing' }
 
     # The PC goes off halfway: what lies there then, and the next try.
     [void][IO.Directory]::CreateDirectory("$to.new"); [IO.File]::WriteAllText("$to.new\alefwall.exe", 'half')
@@ -161,13 +200,44 @@ try {
 
     # A copy from the installer.
     [void](Run Add); [IO.File]::WriteAllText("$to\unins000.exe", 'x')
-    Check 'an installed copy is not replaced' "$(Run Add) $(Part Add) $(@([IO.Directory]::GetFiles($to)).Count)" '10 10 8'
-    Check 'and not removed' "$(Run Remove) $(Part Remove) $(@([IO.Directory]::GetFiles($to)).Count)" '10 10 8'
+    Check 'an installed copy is not replaced' "$(Run Add) $(Part Add) $(@([IO.Directory]::GetFiles($to)).Count)" '10 10 9'
+    Check 'and not removed' "$(Run Remove) $(Part Remove) $(@([IO.Directory]::GetFiles($to)).Count)" '10 10 9'
     [IO.File]::Delete("$to\unins000.exe"); [void](Run Remove)
     $installer = [IO.File]::ReadAllText("$PSScriptRoot\installer.iss")
     Check 'the installer knows the same data files' ($installer.Contains("'$($DataFiles -join '|')'")) $true
     Check 'and all our programs' (@($Files | Where-Object { -not $installer.Contains("}\$_`"; DestDir: `"{app}`"") }).Count) 0
     Check 'and the same counting session' (@($Sessions | Where-Object { -not $installer.Contains("`"$_`" -ets") }).Count) 0
+
+    # Apps that skip the VPN because of Alefwall, with the made-up VPN tool of the test build.
+    $window = "$PSScriptRoot\..\target\trial\release\alefwall.exe"; $made = "$PSScriptRoot\..\target\debug\examples\made_up_vpn.exe"
+    if ((Test-Path $window) -and (Test-Path $made)) {
+        $vpn = "$root\vpn"; [void][IO.Directory]::CreateDirectory($vpn)
+        Copy-Item $window "$vpn\alefwall.exe"; Copy-Item $made "$vpn\tool.exe"
+        $env:ALEFWALL_TRIAL_DIR = $vpn; $env:ALEFWALL_TRIAL_VPN = "$vpn\tool.exe"
+        $admin = ${function:Test-Administrator}; function Test-Administrator { $false }
+        function Try-Undo($Answer, $Mood = '') {
+            $script:reply = $Answer; $script:told = ''
+            [IO.File]::WriteAllText("$vpn\state.txt", "on`nC:\mine.exe`nC:\Games\Ünï.exe`n"); [IO.File]::WriteAllText("$vpn\mood.txt", $Mood)
+            [IO.File]::WriteAllText("$vpn\skips.txt", "added`tC:\Games\Ünï.exe`n")
+            function Read-Host($Text) { $script:told += "ASKED "; $script:reply }
+            function Write-Host($Text) { $script:told += "$Text " }
+            Undo-Skips $vpn $vpn
+            [IO.File]::ReadAllText("$vpn\state.txt").Replace("`n", ' ').Trim()
+        }
+        Check 'Enter: only what Alefwall added goes back' (Try-Undo '') 'on C:\mine.exe'
+        Check 'and it was named and asked for' ($told -like "*  C:\Games\Ünï.exe ASKED Done.*") $true
+        Check 'no: they stay' (Try-Undo 'no') "on C:\mine.exe C:\Games\Ünï.exe"
+        Check 'and it says so' ($told -like '*They stay on your VPN*Split tunneling*') $true
+        Check 'a VPN that refuses' (Try-Undo '' 'stuck') "on C:\mine.exe C:\Games\Ünï.exe"
+        Check 'is told plainly' ($told -like '*did not take these off*They stay*' -and $told -notlike '*Done.*') $true
+        function Test-Administrator { $true }
+        Check 'never as administrator' (Try-Undo '') "on C:\mine.exe C:\Games\Ünï.exe"
+        Check 'and nothing is asked then' ($told -notlike '*ASKED*' -and $told -like '*They stay*') $true
+        [IO.File]::Delete("$vpn\skips.txt"); $script:told = ''; Undo-Skips $vpn $vpn
+        Check 'without the list nothing is started' $told ''
+        ${function:Test-Administrator} = $admin
+        $env:ALEFWALL_TRIAL_DIR = $null; $env:ALEFWALL_TRIAL_VPN = $null
+    } else { 'NOT TESTED: apps that skip the VPN, because the test build is missing' }
 
     # Still open.
     Check 'adding again' (Run Add) 0
@@ -175,8 +245,8 @@ try {
     $open = Start-Process "$to\alefwall-counter.exe" -ArgumentList '-n', '60', '127.0.0.1' -PassThru -WindowStyle Hidden
     try {
         Start-Sleep -Milliseconds 500
-        Check 'not removed while open' "$(Run Remove) $(@([IO.Directory]::GetFiles($to)).Count)" '2 7'
-        Check 'not replaced while open' "$(Run Add) $(@([IO.Directory]::GetFiles($to)).Count) $(Get-Rest)" '2 7 Alefwall'
+        Check 'not removed while open' "$(Run Remove) $(@([IO.Directory]::GetFiles($to)).Count)" '2 8'
+        Check 'not replaced while open' "$(Run Add) $(@([IO.Directory]::GetFiles($to)).Count) $(Get-Rest)" '2 8 Alefwall'
         Check 'and it was not ended' $open.HasExited $false
     } finally { if (-not $open.HasExited) { $open.Kill(); $open.WaitForExit() } }
     Check 'removed once closed' "$(Run Remove) $(Get-Rest)" '0 '
@@ -198,7 +268,7 @@ try {
         $place = [IO.Path]::GetFileName($where)
         Check "a link as $place is refused when adding" (Part Add) 3
         Check "a link as $place is refused when removing" (Run Remove) 3
-        Check "and nothing behind it changes" ((($Files | ForEach-Object { [IO.File]::ReadAllText("$else\$_") }) -join ',') + " $(@([IO.Directory]::GetFileSystemEntries($else)).Count)") (((@('keep') * 7) -join ',') + ' 7')
+        Check "and nothing behind it changes" ((($Files | ForEach-Object { [IO.File]::ReadAllText("$else\$_") }) -join ',') + " $(@([IO.Directory]::GetFileSystemEntries($else)).Count)") (((@('keep') * 8) -join ',') + ' 8')
         [IO.Directory]::Delete($where)
     }
     [IO.File]::WriteAllText($to, 'a file')
@@ -224,6 +294,14 @@ try {
     Check 'data: files of others stay' "$(Remove-Data $data) $(@([IO.Directory]::GetFileSystemEntries($data)).Count)" 'False 1'
     [IO.File]::Delete("$data\mine.txt")
     Check 'data: then the folder goes' "$(Remove-Data $data) $(Test-There $data)" 'True False'
+
+    # The way to the reset in the Start menu, here in a practice folder.
+    $link = "$root\Reset Alefwall.lnk"
+    Add-ResetLink $link "$root\one"; Check 'reset link: leads to the reset' (Get-LinkTarget $link) "$root\one\Reset-Alefwall.cmd"
+    Remove-ResetLink $link "$root\two"; Check 'reset link: that of another copy stays' (Test-There $link) $true
+    Add-ResetLink $link "$root\two"; Check 'reset link: and is not changed' (Get-LinkTarget $link) "$root\one\Reset-Alefwall.cmd"
+    Remove-ResetLink $link "$root\one"; Check 'reset link: goes with its copy' (Test-There $link) $false
+    Add-ResetLink "$root\no such folder\x.lnk" $root; Check 'reset link: a fault changes nothing else' (Test-There "$root\no such folder") $false
 
     Check 'other folders under Program Files are refused' (Invoke-Part 'Remove' (Join-Path $common 'Alefwall') '' @('')) 3
     Check 'the real folder is as it was' (Test-There $real) $before

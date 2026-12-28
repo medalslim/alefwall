@@ -1,18 +1,15 @@
 //! Who is signed in, and in whose session each program runs. Windows tells both from its own
 //! lists, so no program is opened.
 
-use std::{collections::HashMap, ffi::c_void};
+use std::collections::HashMap;
 
 use alefwall_service::who;
+use alefwall_watch::net::running;
 use windows::{
-    Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation},
     Win32::{
-        Foundation::{HANDLE, STATUS_INFO_LENGTH_MISMATCH},
-        Security::{GetTokenInformation, LookupAccountNameW, PSID, RevertToSelf, SID_NAME_USE, SidTypeUser, TOKEN_INFORMATION_CLASS, TOKEN_USER, TokenIsAppContainer, TokenSessionId, TokenUser},
+        Security::{LookupAccountNameW, PSID, SID_NAME_USE, SidTypeUser},
         System::{
-            Pipes::ImpersonateNamedPipeClient,
             RemoteDesktop::{WTS_CONNECTSTATE_CLASS, WTS_INFO_CLASS, WTS_SESSION_INFOW, WTSActive, WTSDisconnected, WTSDomainName, WTSEnumerateSessionsW, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName},
-            WindowsProgramming::SYSTEM_PROCESS_INFORMATION,
         },
     },
     core::{HSTRING, PWSTR},
@@ -20,32 +17,7 @@ use windows::{
 
 /// The session of every running program.
 pub fn sessions() -> HashMap<u32, u32> {
-    let mut size = 512 * 1024u32;
-    for _ in 0..5 {
-        let mut buffer = vec![0u64; size as usize / 8];
-        // SAFETY: the buffer is as long as stated.
-        let answer = unsafe { NtQuerySystemInformation(SystemProcessInformation, buffer.as_mut_ptr().cast(), size, &mut size) };
-        if answer == STATUS_INFO_LENGTH_MISMATCH {
-            size += 64 * 1024;
-            continue;
-        }
-        if answer.is_err() {
-            break;
-        }
-        let bytes = buffer.len() * 8;
-        let (mut all, mut at) = (HashMap::new(), 0);
-        while at + size_of::<SYSTEM_PROCESS_INFORMATION>() <= bytes {
-            // SAFETY: it lies inside the buffer, and Windows aligns each entry.
-            let one = unsafe { &*buffer.as_ptr().byte_add(at).cast::<SYSTEM_PROCESS_INFORMATION>() };
-            all.insert(one.UniqueProcessId.0 as usize as u32, one.SessionId);
-            match one.NextEntryOffset as usize {
-                0 => break,
-                next => at += next,
-            }
-        }
-        return all;
-    }
-    HashMap::new()
+    running().into_iter().map(|(pid, one)| (pid, one.session)).collect()
 }
 
 /// Who is signed in, by session. A session that Windows says nothing about is left out until
@@ -95,49 +67,12 @@ fn person(session: u32) -> Option<String> {
     }
 }
 
-/// The person at the other end of a pipe that has already sent something, and their session.
-/// Programs that Windows keeps in a box of their own are nobody.
-pub fn at_the_other_end(pipe: HANDLE) -> Option<(String, u32)> {
-    // SAFETY: plain calls about this thread.
-    unsafe {
-        ImpersonateNamedPipeClient(pipe).ok()?;
-        let answer = asked_as_them();
-        if RevertToSelf().is_err() {
-            // This thread must not go on as somebody else.
-            std::process::exit(71);
-        }
-        answer
-    }
-}
-
-/// How Windows names what a thread borrowed (GetCurrentThreadToken). It may always be asked
-/// about, and there is no answer if nothing was borrowed.
-const BORROWED: HANDLE = HANDLE(-5isize as *mut c_void);
-
-fn asked_as_them() -> Option<(String, u32)> {
-    let mut buffer = [0u64; 32];
-    // SAFETY: the buffer is as long as stated, and each answer is read before the next question.
-    unsafe {
-        let mut ask = |what: TOKEN_INFORMATION_CLASS| {
-            let to = buffer.as_mut_ptr().cast::<c_void>();
-            GetTokenInformation(BORROWED, what, Some(to), size_of_val(&buffer) as u32, &mut 0).ok().map(|()| to)
-        };
-        if *ask(TokenIsAppContainer)?.cast::<u32>() != 0 {
-            return None;
-        }
-        let session = *ask(TokenSessionId)?.cast::<u32>();
-        let person = who::text((*ask(TokenUser)?.cast::<TOKEN_USER>()).User.Sid)?;
-        Some((person, session))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn this_test_runs_in_the_session_of_its_person() {
-        assert_eq!(asked_as_them(), None, "this thread is only itself");
         let me = sessions()[&std::process::id()];
         assert_eq!(sessions().get(&4), Some(&0), "Windows itself");
         let sid = signed_in().get(&me).cloned();

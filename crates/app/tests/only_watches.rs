@@ -9,7 +9,7 @@ use std::{
 /// Windows' filtering library, its tracing, its service manager and its firewall tool.
 const NEVER: [&str; 12] = [
     "fwpuclnt", "FwpmEngineOpen", "FwpmFilterAdd", "WinDivert", "StartTrace", "EnableTraceEx",
-    "CreateServiceW", "OpenProcess", "ReadProcessMemory", "netsh", "advfirewall", "requireAdministrator",
+    "CreateServiceW", "ReadProcessMemory", "WriteProcessMemory", "netsh", "advfirewall", "requireAdministrator",
 ];
 
 #[test]
@@ -48,7 +48,7 @@ fn files(folder: &Path, all: &mut Vec<PathBuf>) {
 fn there_is_one_address_and_one_place_that_opens_it() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut all = Vec::new();
-    for folder in ["src", "ui", "../core/src", "../counter/src", "../service/src", "../tray/src", "../watch/src"] {
+    for folder in ["src", "ui", "../core/src", "../counter/src", "../guard/src", "../service/src", "../tray/src", "../watch/src"] {
         files(&root.join(folder), &mut all);
     }
     let (mut addresses, mut openers) = (Vec::new(), Vec::new());
@@ -73,7 +73,48 @@ fn there_is_one_address_and_one_place_that_opens_it() {
     addresses.retain(|address| address != "http://www.w3.org/2000/svg");
     openers.sort();
     assert_eq!(addresses, ["https://www.google.com/search?q="]);
-    assert_eq!(openers, ["data.rs", "search.rs"], "the question for administrator rights, and the search");
+    assert_eq!(openers, ["ask.rs", "search.rs"], "the question for administrator rights, and the search");
+}
+
+/// One place asks Windows about another program, with a right that reads no memory and
+/// changes nothing. Neither the service nor what it shares with the window does.
+#[test]
+fn one_place_opens_another_program_and_may_only_ask() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut all = Vec::new();
+    for folder in ["src", "../core/src", "../service/src", "../tray/src", "../watch/src"] {
+        files(&root.join(folder), &mut all);
+    }
+    let mut found = Vec::new();
+    for path in all {
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        for line in text.lines().filter(|line| line.contains("OpenProcess(")) {
+            found.push((path.file_name().unwrap().to_string_lossy().into_owned(), line.trim().to_string()));
+        }
+        for right in ["PROCESS_VM_", "PROCESS_ALL_ACCESS", "PROCESS_TERMINATE", "PROCESS_SET_", "PROCESS_DUP_HANDLE", "PROCESS_CREATE_", "PROCESS_SUSPEND_RESUME", "PROCESS_ACCESS_RIGHTS(", "NtOpenProcess", "OpenThread("] {
+            assert!(!text.contains(right), "{right} in {}", path.display());
+        }
+    }
+    // The counting helper and the guard's question look only at the program that started them.
+    let mut others = Vec::new();
+    for folder in ["../counter/src", "../guard/src"] {
+        files(&root.join(folder), &mut others);
+    }
+    let mut count = 0;
+    for path in others {
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        for line in text.lines().filter(|line| line.contains("OpenProcess(")) {
+            assert!(["(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false,", "(PROCESS_QUERY_LIMITED_INFORMATION, false,"].iter().any(|right| line.contains(&format!("OpenProcess{right}"))), "{line}");
+            count += 1;
+        }
+        for right in ["PROCESS_VM_", "PROCESS_ALL_ACCESS", "PROCESS_TERMINATE", "NtOpenProcess", "OpenThread("] {
+            assert!(!text.contains(right), "{right} in {}", path.display());
+        }
+    }
+    assert_eq!(count, 2);
+    let [(file, line)] = &found[..] else { panic!("{found:?}") };
+    assert_eq!(file, "own.rs");
+    assert_eq!(line, "let Ok(program) = OpenProcess(PROCESS_QUERY_INFORMATION, false, pid) else { return false };");
 }
 
 #[test]

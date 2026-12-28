@@ -3,7 +3,7 @@
 use std::{ffi::c_void, sync::atomic::{AtomicIsize, Ordering}};
 
 use alefwall_core::SERVICE_NAME;
-use alefwall_service::{home, who::Team};
+use alefwall_service::{fence, home, who::Team};
 use windows::{
     Win32::{
         Foundation::{ERROR_CALL_NOT_IMPLEMENTED, NO_ERROR},
@@ -12,7 +12,7 @@ use windows::{
     core::{HSTRING, PWSTR},
 };
 
-use crate::{books::Books, end_with_any_fault, fence, order, orders, watch::Order, work};
+use crate::{books::Books, end_with_any_fault, order, orders, watch::Order, work};
 
 static STATUS: AtomicIsize = AtomicIsize::new(0);
 

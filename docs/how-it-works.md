@@ -11,12 +11,12 @@ itself, and everything if there is no service, in `crates/app/src/live.rs`, `cra
   missed. UDP lists say that a port is open, not that it is used, so those apps "may be online".
 - **Whole PC**: from the counters of real network cards. The tunnel of a VPN is left out, so
   its traffic is not counted twice.
-- **Programs**: paths come from Windows' own list, so no program is opened. All copies of
+- **Programs**: paths come from Windows' own list, so no program is opened for that. All copies of
   `svchost.exe` are one row, "Windows services".
 - **Names, icons and signatures** (`files.rs` and `icons.rs`): from the files on disk, with no
   lookups online. A second copy of the program without a window (`--read-files`, `--read-icons`)
   reads them and ends, so a broken file can't harm the window. When another file takes a file's
-  place, it is read again. Files of games and anti-cheat are never read. What an unsigned file says
+  place, it is read again. Files in known game and anti-cheat folders are never read. What an unsigned file says
   about itself is only shown as "The file says", because it can be untrue.
 - **VPN** (`vpn.rs` in `crates/watch`): from Windows' own list of network cards and routes, so it
   works the same for every VPN. Windows says when a card or route changes. "VPN is off" shows only
@@ -40,27 +40,23 @@ itself, and everything if there is no service, in `crates/app/src/live.rs`, `cra
   rules on this PC. They say "probably" when guessing and "purpose unknown" when unsure.
 - **Not known**: names of sites, and, without the service or the helper, amounts for each app. The
   window says so.
-- **History** (`diary.rs` and `years.rs` in `crates/core`): which app was online in which minute,
-  8 days and 1 MB at most, in `history.txt`, and one total a day for up to a year, 2 MB at most,
-  in `history.days`. At most 200 new apps a day get their own row; the rest share one, "Many other
-  programs", and still count. The window says so. When the file is full, programs with the shortest
-  history share that row first. Each program file has its own row, and a Store app one for all its
-  versions. The window joins the versions of another app only if each file has a valid signature from
-  the same publisher. Amounts for each app and hour are kept for 8 days in `history.hours`, 2 MB at most.
-  `fine.txt` holds the unsigned programs you said you know. The daily totals hold no addresses and no companies. Days when nothing
-  watched are "not recorded", not zero. What is new is saved about once a minute in
-  `history.recent`, 64 KB at most, so a crash costs a minute at most. Settings has "Delete history", which
-  deletes all of these. Up to 0.9.3 different apps could share a row. Those amounts can't be taken apart, so
-  the details say that they may include other apps, and a copy from before the change stays for a week.
+- **History** (`diary.rs` and `years.rs` in `crates/core`): see [what is saved](#what-is-saved). At most
+  200 new apps a day get their own row; the rest share one, "Many other programs", and still count. The
+  window says so. When the file is full, programs with the shortest history share that row first. Each
+  program file has its own row, and a Store app one for all its versions. The window joins the versions of
+  another app only if each file has a valid signature from the same publisher. Days when nothing watched are
+  "not recorded", not zero. Up to 0.9.3 different apps could share a row. Those amounts can't be taken apart,
+  so the details say that they may include other apps.
 
 `crates/app/tests/only_watches.rs` fails if the program or its code contains anything that could
-filter, trace or open other programs. The one thing that can ask for administrator rights is the
+filter or trace other programs. [One file](security.md#what-alefwall-asks-about-running-programs) may
+ask Windows about a running program. The one thing that can ask for administrator rights is the
 helper for [counting data](counting.md), and only when a person turns that on.
 
 ## What the window shows
 
 Start the app with `--sample` for made-up data, or `--sample-conflicts` to also see the
-conflict card. Only sample data has switches to block with.
+conflict card.
 
 - **Tubes** (`crates/app/src/glass.rs`, `crates/app/src/traffic.rs`). Each app has two lanes. The
   top one is download and runs left, to your PC. The bottom one is upload and runs right, to the
@@ -88,16 +84,23 @@ conflict card. Only sample data has switches to block with.
   background is kept at half detail to save memory; its edges stay sharp.
 - **Colours.** Only for meaning, always with a word. Green goes through the VPN, blue around it,
   amber is worth a look, red is blocked. White means that no VPN is in use, and dim grey that it
-  can't be told. If two hold, red comes first, then amber, and the words still say the rest. The history doesn't
-  record the way, so its bars have no VPN colours. Switches and main buttons are
+  can't be told. If two hold, red comes first, then amber, and the words still say the rest. The bars of the
+  last 8 days have the same colours, and grey stripes where it can't be told. Switches and main buttons are
   white. Small blue words are a little lighter than the blue in the tubes, to be readable. A test keeps text at 4.5 to 1 or more against the brightest glass under it.
-- **Switches** block or allow an app in the sample data, with Undo for 8 seconds. Blocking
-  the VPN asks first.
+- **Switches** block or allow an app. In the sample data nothing is really blocked. With the guard, blocking
+  is one click and allowing needs a yes to Windows. See [the guard](guard.md).
+- **My data** (`my_data.rs`). A ring and a list: sent or received, by company or by app, in 7 days or today.
+  The service adds this up. The company is the one that runs the network, which may not be the one behind
+  the app. A click on a company shows its apps, and one on an app opens a menu. What stayed in the home
+  network, and what couldn't be matched to a company, stand below in a line of their own.
+- **Skip the VPN for this app** (`skip.rs`). See [security](security.md#what-skip-the-vpn-does). A row says
+  "Around the VPN" only when its connections really leave outside the tunnel.
 - **Did you know?** (`crates/app/src/tips.rs`). The next tip at each start, never while running.
-  Tips about blocking wait until blocking is real; the VPN one needs a VPN.
+  The VPN one needs a VPN.
 - **Hide verified** (`verified`, `signature` and `publishers.txt` in `crates/core`). An app is
   verified when Windows finds its signature valid **and** the exact publisher name is on our
-  short list. The check stays on this PC: nothing is looked up online, and revocation uses
+  short list. That doesn't mean that the file is safe or unchanged. A click on "Signature" in an app's
+  details shows who signed it, who confirmed that, and when. The check stays on this PC: nothing is looked up online, and revocation uses
   only what Windows already has. So a very recent revocation can be missed. Blocked, new,
   unsigned and unknown apps always stay in the list. This changes the list only. **It must
   never be used to allow anything.**
@@ -128,6 +131,39 @@ conflict card. Only sample data has switches to block with.
 - **Save report** (`crates/app/src/report.rs`). A page to read and a CSV table, written by the window with
   the person's own rights and never over another file. Only the table has addresses. Cells that a
   spreadsheet could take for a formula are made harmless.
+
+## What is saved
+
+All of it is on this PC only. "Delete history" in Settings deletes the first list.
+
+For each person, in `%ProgramData%\Alefwall`, or in `%LOCALAPPDATA%\Alefwall` without the service:
+
+- `history.txt`: for 8 days, in which minutes each app was online and which companies' networks it reached.
+  1 MB at most. No addresses and no sites.
+- `history.days`: for each app and day, the connections opened and the data sent and received. For 8 days,
+  3 months or 1 year, as chosen in Settings. 2 MB at most.
+- `history.hours`: data for each app and hour, for 8 days.
+- `history.ways`: for 8 days, how much went through a VPN, around it or without one in each hour, and one
+  total a day of what Windows had to send again because it didn't arrive. No apps or addresses.
+- `history.places`: data for each app, company and day, for 8 days. "My data" shows it. After 1,500 lines in
+  a day, new ones are added up as "Everything else". 4 MB at most.
+- `history.recent`: what is new since the last full save, so that a crash costs about a minute.
+- After an update from 0.9.3 or earlier, a copy of the old history, for a week.
+- `makers.txt` and `fine.txt`: who signed the earlier versions of an app, and the unsigned programs you said
+  you know, each with its SHA-256 and the ports it had open.
+
+The rest has its own way to go:
+
+- **Rules**, in `%ProgramData%\Alefwall`: the apps you chose to block. Settings has a button to delete them.
+- **Settings** of the window, such as hidden apps, the order of the list, and the size and place of the window.
+- `skips.txt`: the apps that Alefwall let skip the VPN, to be able to take that back.
+- `inward\turned-off.txt`, in `%ProgramData%\Alefwall`: the rules of Windows Firewall that "Stop other devices
+  connecting" turned off. A rule goes from it when it's on again.
+- A log of faults in the app itself, 64 KB at most: times, places in the code and Windows' error numbers. No
+  names of apps, addresses or sites.
+
+Addresses, sites and connections are never saved, unless you save a report yourself. How often a blocked app
+tried to connect is only in the guard's memory.
 
 ## How the app looks after itself
 

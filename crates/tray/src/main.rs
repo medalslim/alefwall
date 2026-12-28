@@ -1,17 +1,23 @@
-//! The icon near the clock. It shows what the service said last and opens the window. It
-//! decides nothing, and closing it changes nothing: the service goes on.
+//! The icon near the clock. It shows what the services said last, opens the window, and can
+//! pause and resume. It decides nothing, and closing it changes nothing: the services go on.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 use std::{
     cell::RefCell,
     env,
+    path::{Path, PathBuf},
     process::Command,
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
     thread,
     time::Duration,
 };
 
-use alefwall_core::PROGRAM_FILE;
+use alefwall_core::{GUARD_NAME, PROGRAM_FILE, SERVICE_NAME};
+use alefwall_guard::{ask::let_windows_ask, link as guard_link, wire::{Order, Reply, Status}};
 use alefwall_service::{
     link::{self, Link},
     who::Team,
@@ -48,6 +54,7 @@ use windows::{
 
 use alefwall_tray::{
     WINDOW, close, file,
+    guarding::{Button, Guarding, Light},
     mullvad::Mullvad,
     vpn::{self, Memory, Vpn},
     start,
@@ -57,7 +64,7 @@ use alefwall_watch::vpn::{Found, Looker};
 mod glyph;
 mod seen;
 use glyph::Glyph;
-use seen::{Seen, vpn_words};
+use seen::{Now, Seen, vpn_words};
 
 /// Seconds between two questions to the service.
 const EVERY: Duration = Duration::from_secs(10);
@@ -70,18 +77,28 @@ const ICON: u32 = 1;
 
 const OPEN: usize = 1;
 const HIDE: usize = 2;
+/// Turn on, pause or resume.
+const CHANGE: usize = 3;
+const OFF: usize = 4;
+
+/// Our programs at the pipes of the two services. Not every copy has a guard.
+#[derive(Clone)]
+struct Teams {
+    watch: Team,
+    guard: Option<Team>,
+}
 
 struct Tray {
-    team: Team,
+    folder: PathBuf,
     taskbar_made: u32,
-    seen: Seen,
-    vpn: Vpn,
-    /// The size, whether the taskbar is light, and whether something is wrong.
-    drawn: Option<(i32, bool, bool)>,
+    now: Now,
+    /// The size, whether the taskbar is light, and the state.
+    drawn: Option<(i32, bool, Light)>,
     icon: HICON,
     shown: bool,
-    news: Receiver<(Seen, Vpn)>,
-    ask_now: Sender<()>,
+    news: Receiver<Now>,
+    /// Asks the services again, and tells the guard something first.
+    ask_now: Sender<Option<Order>>,
 }
 
 thread_local! {
@@ -104,7 +121,7 @@ impl Tray {
             hIcon: self.icon,
             ..Default::default()
         };
-        for (to, from) in data.szTip.iter_mut().take(127).zip(self.seen.tip(self.vpn).encode_utf16()) {
+        for (to, from) in data.szTip.iter_mut().take(127).zip(self.now.tip().encode_utf16()) {
             *to = from;
         }
         data
@@ -112,10 +129,16 @@ impl Tray {
 
     /// The right icon for this taskbar, and the words.
     fn draw(&mut self, window: HWND) {
-        let look = (icon_size(), light_taskbar(), self.seen.problem().is_some());
+        let look = (icon_size(), light_taskbar(), self.now.light());
         if self.drawn != Some(look) {
-            let (size, light, wrong) = look;
-            let number = 11 + 2 * usize::from(light) + usize::from(wrong);
+            let (size, light, state) = look;
+            let first = match state {
+                Light::Off => 11,
+                Light::Problem => 12,
+                Light::On => 15,
+                Light::Paused => 16,
+            };
+            let number: usize = first + 2 * usize::from(light);
             // SAFETY: the icons are part of this program, by number.
             let icon = unsafe { LoadImageW(Some(this()), PCWSTR(number as *const u16), IMAGE_ICON, size, size, LR_DEFAULTCOLOR) };
             if let Ok(icon) = icon {
@@ -133,13 +156,16 @@ impl Tray {
     fn tell(&mut self, window: HWND) {
         self.shown = self.shown && notify(NIM_MODIFY, &self.data(window));
         if !self.shown {
-            let mut data = self.data(window);
+            // Windows says its first words to screen readers for as long as it is there.
+            let mut data = NOTIFYICONDATAW { szTip: [0; 128], ..self.data(window) };
+            data.szTip.iter_mut().zip("Alefwall".encode_utf16()).for_each(|(to, from)| *to = from);
             self.shown = notify(NIM_ADD, &data);
             data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
             // SAFETY: timers of our own window.
             unsafe {
                 if self.shown {
                     notify(NIM_SETVERSION, &data);
+                    notify(NIM_MODIFY, &self.data(window));
                     let _ = KillTimer(Some(window), AGAIN);
                 } else {
                     SetTimer(Some(window), AGAIN, 3_000, None);
@@ -194,10 +220,15 @@ fn clock() -> String {
     String::from_utf16_lossy(&text[..(length as usize).saturating_sub(1)])
 }
 
-/// Asks the service again and again, on a thread of its own, so a slow answer never holds the menu.
-fn ask(team: Team, window: usize, say: Sender<(Seen, Vpn)>, asked: Receiver<()>, again: Sender<()>) {
-    alefwall_watch::vpn::on_change(move || _ = again.send(()));
-    let (mut link, mut last, mut before): (Option<Link>, _, _) = (None, None, (Seen::Nothing, Vpn::Unknown));
+const FIRST: Now = Now { seen: Seen::Nothing, guarding: Guarding::None, vpn: Vpn::Unknown };
+
+/// Asks the services again and again, on a thread of its own, so a slow answer never holds the menu.
+fn ask(teams: Teams, window: usize, say: Sender<Now>, asked: Receiver<Option<Order>>, again: Sender<Option<Order>>) {
+    let (changes, asking) = (again.clone(), Arc::new(AtomicBool::new(false)));
+    alefwall_watch::vpn::on_change(move || _ = changes.send(None));
+    let team = teams.watch;
+    let mut guard: Option<guard_link::Link> = None;
+    let (mut link, mut last, mut before): (Option<Link>, _, _) = (None, None, FIRST);
     let (mullvad, mut looker, mut found) = (Mullvad::new(|| false), Looker::default(), Found::default());
     let mut memory = Memory::open(&if cfg!(feature = "trial") { team.folder.clone() } else { alefwall_tray::folder() });
     loop {
@@ -218,7 +249,14 @@ fn ask(team: Team, window: usize, say: Sender<(Seen, Vpn)>, asked: Receiver<()>,
         if answer.is_ok() {
             last = Some(clock());
         }
-        let now = (Seen::from(answer, !team.guarded || link::installed(), last.clone()), vpn);
+        let guarding = teams.guard.as_ref().filter(|team| !team.guarded || link::installed(GUARD_NAME)).map_or(Guarding::None, |team| {
+            // Once more, because it may only have been started anew.
+            let mut ask = || guard.take().map_or_else(|| guard_link::Link::open(team), Ok).and_then(|mut open| open.status().inspect(|_| guard = Some(open)));
+            // The menu shows no seconds, and shouldn't be drawn anew for each of them.
+            Guarding::from(ask().or_else(|_| ask()).map(|status| Status { unconfirmed: status.unconfirmed.map(|_| 60), ..status }))
+        });
+        let seen = Seen::from(answer, !team.guarded || link::installed(SERVICE_NAME), last.clone());
+        let now = Now { seen, guarding, vpn };
         if now != before {
             before = now.clone();
             let _ = say.send(now);
@@ -226,41 +264,76 @@ fn ask(team: Team, window: usize, say: Sender<(Seen, Vpn)>, asked: Receiver<()>,
             let _ = unsafe { PostMessageW(Some(HWND(window as *mut _)), CHANGED, WPARAM(0), LPARAM(0)) };
         }
         // The tool answers a little later than it is asked.
-        let next = if changed || matches!(before.1, Vpn::Unknown | Vpn::Connecting) { EVERY / 5 } else { EVERY };
-        if asked.recv_timeout(next) == Err(RecvTimeoutError::Disconnected) {
-            return;
+        let unconfirmed = matches!(before.guarding, Guarding::Said(status) if status.unconfirmed.is_some());
+        let next = if changed || unconfirmed || matches!(before.vpn, Vpn::Unknown | Vpn::Connecting) { EVERY / 5 } else { EVERY };
+        let first = match asked.recv_timeout(next) {
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => None,
+            Ok(order) => order,
+        };
+        // Several clicks are one question. Whether an order was followed shows in the answer.
+        for order in first.into_iter().chain(asked.try_iter().flatten()) {
+            // A second click would take the place of what Windows is just asking about.
+            let asks = matches!(order, Order::Propose(_)) || matches!(before.guarding, Guarding::Said(status) if status.always_asks);
+            if asks && asking.load(Ordering::Relaxed) {
+                continue;
+            }
+            let Some(Ok(Reply::Number { number, .. })) = guard.as_mut().map(|guard| guard.ask(&order)) else { continue };
+            let Some(team) = teams.guard.clone().filter(|_| !asking.swap(true, Ordering::Relaxed)) else { continue };
+            // On a thread of its own, because the person may take their time.
+            let (theirs, again) = (asking.clone(), again.clone());
+            let ask = move || {
+                let_windows_ask(&team, number);
+                theirs.store(false, Ordering::Relaxed);
+                let _ = again.send(None);
+            };
+            if thread::Builder::new().name("windows asks".into()).spawn(ask).is_err() {
+                asking.store(false, Ordering::Relaxed);
+            }
         }
-        // Several clicks are one question.
-        while asked.try_recv().is_ok() {}
     }
 }
 
-fn open_window(team: &Team) {
-    let program = team.folder.join(PROGRAM_FILE);
+fn open_window(folder: &Path) {
+    let program = folder.join(PROGRAM_FILE);
     if cfg!(feature = "trial") {
-        let _ = std::fs::write(team.folder.join("opened.txt"), "");
+        let _ = std::fs::write(folder.join("opened.txt"), "");
     } else {
         // An open window comes to the front, and the second start ends.
-        let _ = Command::new(program).current_dir(&team.folder).spawn();
+        let _ = Command::new(program).current_dir(folder).spawn();
     }
 }
 
 fn menu(window: HWND, at: POINT) {
-    let Some((team, state, vpn)) = with(|tray| {
-        let _ = tray.ask_now.send(());
-        (tray.team.clone(), tray.seen.state(), tray.vpn)
+    let Some((folder, now)) = with(|tray| {
+        let _ = tray.ask_now.send(None);
+        (tray.folder.clone(), tray.now.clone())
     }) else {
         return;
     };
-    let words = vpn_words(vpn).map_or(state.into(), |vpn| format!("{state}\t{vpn}"));
-    let pictures = [(OPEN, Glyph::Open), (HIDE, Glyph::Hide)].map(|(line, glyph)| (line, glyph.draw(icon_size())));
+    let state = now.state();
+    let words = vpn_words(now.vpn).map_or(state.into(), |vpn| format!("{state}\t{vpn}"));
+    let button = now.guarding.button();
+    let change = match button {
+        Some(Button::Pause) => Glyph::Pause,
+        Some(Button::Resume | Button::Keep) => Glyph::Resume,
+        _ => Glyph::Power,
+    };
+    let off = now.guarding.off();
+    let pictures = [(OPEN, Glyph::Open), (CHANGE, change), (OFF, Glyph::Power), (HIDE, Glyph::Hide)].map(|(line, glyph)| (line, glyph.draw(icon_size())));
     // SAFETY: the menu is ours, and is destroyed here whatever happens.
     let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(words));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("&Open Alefwall"));
-        let _ = AppendMenuW(menu, MF_STRING, HIDE, w!("&Hide icon"));
+        if let Some(button) = button {
+            let _ = AppendMenuW(menu, MF_STRING, CHANGE, &HSTRING::from(format!("&{}", button.words())));
+        } else if let Some(wait) = now.guarding.wait() {
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(wait));
+        }
+        // Never more than four lines. Settings can hide the icon at any time.
+        let _ = if off.is_some() { AppendMenuW(menu, MF_STRING, OFF, w!("&Turn off")) } else { AppendMenuW(menu, MF_STRING, HIDE, w!("&Hide icon")) };
         for (line, picture) in &pictures {
             let _ = SetMenuItemBitmaps(menu, *line as u32, MF_BYCOMMAND, picture.as_ref().map(|picture| picture.0), None);
         }
@@ -279,7 +352,15 @@ fn menu(window: HWND, at: POINT) {
         chosen.0 as usize
     };
     match chosen {
-        OPEN => open_window(&team),
+        OPEN => open_window(&folder),
+        CHANGE => {
+            with(|tray| tray.ask_now.send(button.map(|button| button.order())));
+            // There it asks whether everything still works.
+            if button == Some(Button::TurnOn) {
+                open_window(&folder);
+            }
+        }
+        OFF => _ = with(|tray| tray.ask_now.send(off)),
         // SAFETY: our own window, on its own thread.
         HIDE => _ = unsafe { DestroyWindow(window) },
         // Back to where the keyboard was.
@@ -292,16 +373,16 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
         CLICKED => match l.0 as u32 & 0xffff {
             WM_CONTEXTMENU => menu(window, POINT { x: i32::from(w.0 as u16 as i16), y: i32::from((w.0 >> 16) as u16 as i16) }),
             NIN_SELECT | NIN_KEYSELECT => {
-                if let Some(team) = with(|tray| tray.team.clone()) {
-                    open_window(&team);
+                if let Some(folder) = with(|tray| tray.folder.clone()) {
+                    open_window(&folder);
                 }
             }
             _ => {}
         },
         CHANGED => {
             with(|tray| {
-                if let Some((seen, vpn)) = tray.news.try_iter().last() {
-                    (tray.seen, tray.vpn) = (seen, vpn);
+                if let Some(now) = tray.news.try_iter().last() {
+                    tray.now = now;
                     tray.draw(window);
                 }
             });
@@ -325,7 +406,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
     LRESULT(0)
 }
 
-fn run(team: Team, once: &str) -> windows::core::Result<()> {
+fn run(teams: Teams, once: &str) -> windows::core::Result<()> {
     // SAFETY: plain calls; everything they are given stays there, and the mutex is kept until the end.
     unsafe {
         let _only = CreateMutexW(None, false, &HSTRING::from(once))?;
@@ -341,10 +422,9 @@ fn run(team: Team, once: &str) -> windows::core::Result<()> {
         let ((say, news), (ask_now, asked)) = (mpsc::channel(), mpsc::channel());
         let again = ask_now.clone();
         let tray = Tray {
-            team: team.clone(),
+            folder: teams.watch.folder.clone(),
             taskbar_made: RegisterWindowMessageW(w!("TaskbarCreated")),
-            seen: Seen::Nothing,
-            vpn: Vpn::Unknown,
+            now: FIRST,
             drawn: None,
             icon: HICON::default(),
             shown: false,
@@ -354,7 +434,7 @@ fn run(team: Team, once: &str) -> windows::core::Result<()> {
         TRAY.with(|place| *place.borrow_mut() = Some(tray));
         with(|tray| tray.draw(window));
         let number = window.0 as usize;
-        let _ = thread::Builder::new().name("ask".into()).stack_size(256 * 1024).spawn(move || ask(team, number, say, asked, again));
+        let _ = thread::Builder::new().name("ask".into()).stack_size(256 * 1024).spawn(move || ask(teams, number, say, asked, again));
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             DispatchMessageW(&message);
@@ -390,17 +470,19 @@ fn nobody_sees_this() -> bool {
 
 fn main() {
     #[cfg(feature = "trial")]
-    let (team, once) = {
+    let (teams, once) = {
         let practice = env::var("ALEFWALL_TRIAL_SERVICE").unwrap_or_default();
         let Some((folder, pipe)) = practice.split_once('|').filter(|_| nobody_sees_this()) else { return };
-        (Team::practice(folder.into(), format!(r"\\.\pipe\{pipe}")), format!(r"Local\{pipe}-tray"))
+        let team = |pipe: &str| Team::practice(folder.into(), format!(r"\\.\pipe\{pipe}"));
+        let guard = env::var("ALEFWALL_TRIAL_GUARD").ok().map(|pipe| team(&pipe));
+        (Teams { watch: team(pipe), guard }, format!(r"Local\{pipe}-tray"))
     };
     #[cfg(not(feature = "trial"))]
-    let (team, once) = {
-        let Some(team) = Team::here() else { return };
-        (team, r"Local\Alefwall-tray")
+    let (teams, once) = {
+        let Some(watch) = Team::here() else { return };
+        (Teams { watch, guard: guard_link::team() }, r"Local\Alefwall-tray")
     };
-    let Some(mine) = file(&team.folder) else { return };
+    let Some(mine) = file(&teams.watch.folder) else { return };
     match env::args().nth(1).as_deref() {
         // For the scripts that add and remove Alefwall.
         Some("--quit") => {
@@ -411,8 +493,8 @@ fn main() {
         }
         Some("--first-time") => {
             start::set(&mine, true);
-            let _ = run(team, &once);
+            let _ = run(teams, &once);
         }
-        _ => _ = run(team, &once),
+        _ => _ = run(teams, &once),
     }
 }

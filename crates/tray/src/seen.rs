@@ -1,7 +1,7 @@
-//! What the service said last, in plain words. It never says more than the service did.
+//! What the two services said last, in plain words. It never says more than they did.
 
 use alefwall_service::{link::Trouble, wire::Status};
-use alefwall_tray::vpn::Vpn;
+use alefwall_tray::{guarding::{Guarding, Light}, vpn::Vpn};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Seen {
@@ -37,24 +37,37 @@ impl Seen {
             Self::NotInstalled => "The service isn't installed".into(),
         })
     }
+}
+
+/// Everything the icon shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Now {
+    pub seen: Seen,
+    pub guarding: Guarding,
+    pub vpn: Vpn,
+}
+
+impl Now {
+    pub fn light(&self) -> Light {
+        if self.seen.problem().is_some() { Light::Problem } else { self.guarding.light() }
+    }
 
     /// The first line of the menu.
     pub fn state(&self) -> &'static str {
-        match self {
-            Self::Nothing => "Asking the service",
-            _ if self.problem().is_some() => "Alefwall has a problem",
-            _ => "Alefwall is off",
+        match self.light() {
+            Light::Problem => "Alefwall has a problem",
+            _ if self.seen == Seen::Nothing => "Asking the service",
+            _ => self.guarding.title(),
         }
     }
 
     /// Shown when the mouse is over the icon, with one fact in each line.
-    pub fn tip(&self, vpn: Vpn) -> String {
-        let fact = match self {
-            Self::Nothing => None,
-            _ => Some(self.problem().unwrap_or("Nothing is blocked".into())),
-        };
-        let vpn = vpn_words(vpn).map(Into::into);
-        [Some(self.state().into()), fact, vpn].into_iter().flatten().collect::<Vec<String>>().join("\n")
+    pub fn tip(&self) -> String {
+        let problem = self.seen.problem();
+        // What the guard does goes on, whatever is wrong with the other service.
+        let guard = (self.seen != Seen::Nothing && (problem.is_none() || self.guarding.light() != Light::Off)).then(|| self.guarding.fact());
+        let vpn = vpn_words(self.vpn).map(Into::into);
+        [Some(self.state().into()), problem, guard, vpn].into_iter().flatten().filter(|line| !line.is_empty()).collect::<Vec<String>>().join("\n")
     }
 }
 
@@ -72,28 +85,45 @@ pub fn vpn_words(vpn: Vpn) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alefwall_guard::wire::{State, Status as Guard};
+    use alefwall_rules::Mode;
+
+    fn tip(seen: &Seen, guarding: Guarding, vpn: Vpn) -> String {
+        Now { seen: seen.clone(), guarding, vpn }.tip()
+    }
+
+    #[test]
+    fn it_says_what_the_guard_said() {
+        let well = Seen::Said(Status { events: true, saves: true, brought: true, missed: false, seconds: 0 });
+        let on = Guarding::Said(Guard { state: State::On, mode: Mode::BlockChosen, rules: 2, blocks: 2, unheld: 0, pause_in: 0, notice: None, shield: Default::default(), shield_loose: Default::default(), unconfirmed: None, may_confirm: false, always_asks: false });
+        assert_eq!(tip(&well, on, Vpn::On), "Alefwall is on\n2 apps are blocked\nVPN on");
+        assert_eq!(tip(&Seen::Away(None), on, Vpn::On), "Alefwall has a problem\nThe service isn't answering\n2 apps are blocked\nVPN on");
+        assert_eq!(tip(&well, Guarding::Away, Vpn::Unknown), "Alefwall has a problem\nThe guard isn't answering");
+        assert_eq!(Now { seen: well, guarding: on, vpn: Vpn::On }.light(), Light::On);
+        assert!(tip(&Seen::Stranger, Guarding::Stranger, Vpn::Off).encode_utf16().count() < 128);
+    }
 
     #[test]
     fn it_says_what_the_service_said() {
         let well = Status { events: true, saves: true, brought: true, missed: false, seconds: 70 };
         let said = |status| Seen::from(Ok(status), true, None);
-        assert_eq!(said(well).tip(Vpn::On), "Alefwall is off\nNothing is blocked\nVPN on");
-        assert_eq!(said(well).tip(Vpn::Off), "Alefwall is off\nNothing is blocked\nVPN off");
-        assert_eq!(said(well).tip(Vpn::Unknown), "Alefwall is off\nNothing is blocked");
+        assert_eq!(tip(&said(well), Guarding::None, Vpn::On), "Alefwall is off\nNothing is blocked\nVPN on");
+        assert_eq!(tip(&said(well), Guarding::None, Vpn::Off), "Alefwall is off\nNothing is blocked\nVPN off");
+        assert_eq!(tip(&said(well), Guarding::None, Vpn::Unknown), "Alefwall is off\nNothing is blocked");
         assert_eq!(said(well), said(Status { seconds: 80, ..well }), "nothing to show anew");
         assert!(said(Status { events: false, ..well }).problem().unwrap().contains("can't count"));
         assert!(said(Status { saves: false, ..well }).problem().unwrap().contains("can't save"));
         let away = Seen::from(Err(Trouble::Away), true, Some("14:05".into()));
-        assert_eq!(away.tip(Vpn::Missing), "Alefwall has a problem\nThe service isn't answering since 14:05");
+        assert_eq!(tip(&away, Guarding::None, Vpn::Missing), "Alefwall has a problem\nThe service isn't answering since 14:05");
         assert_eq!(Seen::from(Err(Trouble::Away), false, None), Seen::NotInstalled);
         assert_eq!(Seen::from(Err(Trouble::Stranger), true, None), Seen::Stranger);
         assert_eq!(Seen::from(Err(Trouble::Nonsense), true, None), Seen::Stranger);
         for seen in [Seen::Nothing, said(well), away, Seen::Away(None), Seen::Stranger, Seen::NotInstalled] {
-            let tip = seen.tip(Vpn::Off);
-            assert!(!tip.contains("protect") && !tip.contains("safe") && !tip.contains(" on"), "{tip}");
+            let words = tip(&seen, Guarding::None, Vpn::Off);
+            assert!(!words.contains("protect") && !words.contains("safe") && !words.contains(" on"), "{words}");
             // Windows shows 127 at most.
             for vpn in [Vpn::On, Vpn::Part, Vpn::Off, Vpn::Blocking, Vpn::Missing] {
-                let tip = seen.tip(vpn);
+                let tip = tip(&seen, Guarding::None, vpn);
                 assert!(tip.encode_utf16().count() < 128, "{tip}");
             }
         }

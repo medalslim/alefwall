@@ -1,19 +1,27 @@
-//! Adds and removes the service. Run as administrator by our scripts and the installer, and
-//! only ever about the one service with our exact name.
+//! Adds and removes a service of ours. Run as administrator by our scripts and the installer,
+//! and only ever about the one service with its exact name.
 
 use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
 
-use alefwall_core::SERVICE_NAME;
-use alefwall_service::{SERVICE_FILE, home, who::Team};
 use windows::{
     Win32::{
         Foundation::{ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE},
         System::Services::*,
     },
-    core::{HSTRING, PCWSTR, PWSTR, w},
+    core::{HSTRING, PCWSTR, PWSTR},
 };
 
-use crate::fence;
+/// One of our services.
+pub struct Ours {
+    pub name: &'static str,
+    pub file: &'static str,
+    /// What Windows shows about it.
+    pub about: &'static str,
+    /// None is Windows itself.
+    pub account: Option<&'static str>,
+    /// The Windows service that has to run first.
+    pub after: Option<&'static str>,
+}
 
 pub mod ended {
     pub const WELL: u8 = 0;
@@ -41,54 +49,60 @@ impl Drop for Handle {
     }
 }
 
-fn command() -> Option<(PathBuf, String)> {
+fn command(ours: &Ours) -> Option<(PathBuf, String)> {
     let path = std::env::current_exe().ok()?;
     let command = format!("\"{}\"", path.display());
-    path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(SERVICE_FILE)).then_some((path, command))
+    path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(ours.file)).then_some((path, command))
 }
 
-pub fn install() -> u8 {
-    let Some(team) = Team::here() else { return ended::NOT_PROTECTED };
-    let Some((_, command)) = command().filter(|_| team.is_whole(SERVICE_FILE)) else { return ended::NOT_PROTECTED };
-    if home::root().is_none_or(|root| fence::make_root(&root).is_err()) {
-        return ended::NOT_ALLOWED;
-    }
-    match add(&command) {
+/// Adds it, or repairs it, and starts it. Its folder and files have to be checked before.
+pub fn install(ours: &Ours) -> u8 {
+    let Some((_, command)) = command(ours) else { return ended::NOT_PROTECTED };
+    match add(ours, &command) {
         Ok(true) => ended::WELL,
         Ok(false) => ended::NOT_OURS,
         Err(_) => {
-            let _ = remove(false);
+            let _ = take_away(ours);
             ended::NOT_RUNNING
         }
     }
 }
 
+/// Stops and deletes it.
+pub fn remove(ours: &Ours) -> u8 {
+    match take_away(ours) {
+        Ok(true) => ended::WELL,
+        Ok(false) => ended::NOT_OURS,
+        Err(_) => ended::NOT_REMOVED,
+    }
+}
+
 /// False if the name belongs to somebody else.
-fn add(command: &str) -> windows::core::Result<bool> {
-    let name = HSTRING::from(SERVICE_NAME);
+fn add(ours: &Ours, command: &str) -> windows::core::Result<bool> {
+    let name = HSTRING::from(ours.name);
     let program = HSTRING::from(command);
-    // Windows' account for services with few rights. It is no administrator and has no
-    // password, and on the network it is nobody.
-    let account = w!("NT AUTHORITY\\LocalService");
+    let account = HSTRING::from(ours.account.unwrap_or("LocalSystem"));
+    // Windows wants a list that ends with two zeros.
+    let after = HSTRING::from(ours.after.map_or(String::new(), |after| format!("{after}\0")) + "\0");
     // SAFETY: everything pointed to lives until after the calls.
     unsafe {
         let all = Handle(OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)?);
         let service = match OpenServiceW(all.0, &name, SERVICE_ALL_ACCESS) {
             Ok(service) => {
                 let service = Handle(service);
-                if !runs_ours(&service)? {
+                if !runs_ours(ours, &service)? {
                     return Ok(false);
                 }
                 // Also turns it on again after an emergency reset.
-                ChangeServiceConfigW(service.0, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL, &program, None, None, None, account, None, &name)?;
+                ChangeServiceConfigW(service.0, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL, &program, None, None, &after, &account, None, &name)?;
                 service
             }
             Err(e) if e.code() == ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() => {
-                Handle(CreateServiceW(all.0, &name, &name, SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL, &program, None, None, None, account, None)?)
+                Handle(CreateServiceW(all.0, &name, &name, SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL, &program, None, None, &after, &account, None)?)
             }
             Err(e) => return Err(e),
         };
-        let mut words: Vec<u16> = "Watches which apps use the internet and how much. It blocks nothing.\0".encode_utf16().collect();
+        let mut words: Vec<u16> = ours.about.encode_utf16().chain([0]).collect();
         set(&service, SERVICE_CONFIG_DESCRIPTION, &SERVICE_DESCRIPTIONW { lpDescription: PWSTR(words.as_mut_ptr()) })?;
         // An identity of its own, so that its files are closed to the other services.
         set(&service, SERVICE_CONFIG_SERVICE_SID_INFO, &SERVICE_SID_INFO { dwServiceSidType: SERVICE_SID_TYPE_UNRESTRICTED })?;
@@ -118,30 +132,16 @@ unsafe fn set<T>(service: &Handle, what: SERVICE_CONFIG, to: &T) -> windows::cor
     unsafe { ChangeServiceConfig2W(service.0, what, Some(std::ptr::from_ref(to).cast())) }
 }
 
-/// Stops and deletes it. With `history`, everybody's history goes too.
-pub fn remove(history: bool) -> u8 {
-    match take_away() {
-        Ok(true) => {}
-        Ok(false) => return ended::NOT_OURS,
-        Err(_) => return ended::NOT_REMOVED,
-    }
-    #[cfg(not(feature = "trial"))]
-    alefwall_counter::session::end_leftover(alefwall_counter::leftover::WATCHER);
-    let Some(root) = home::root().filter(|root| history && root.exists()) else { return ended::WELL };
-    // Never through a link, and nothing that others put there.
-    if fence::is_ours(&root) && std::fs::remove_dir_all(root).is_ok() { ended::WELL } else { ended::NOT_REMOVED }
-}
-
-fn take_away() -> windows::core::Result<bool> {
+fn take_away(ours: &Ours) -> windows::core::Result<bool> {
     // SAFETY: plain calls; the handles are closed when dropped.
     unsafe {
         let all = Handle(OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT)?);
-        let service = match OpenServiceW(all.0, &HSTRING::from(SERVICE_NAME), SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_STOP | DELETE_IT) {
+        let service = match OpenServiceW(all.0, &HSTRING::from(ours.name), SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_STOP | DELETE_IT) {
             Ok(service) => Handle(service),
             Err(e) if e.code() == ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() => return Ok(true),
             Err(e) => return Err(e),
         };
-        if !runs_ours(&service)? {
+        if !runs_ours(ours, &service)? {
             return Ok(false);
         }
         let mut status = SERVICE_STATUS::default();
@@ -174,7 +174,7 @@ fn reaches(service: &Handle, state: SERVICE_STATUS_CURRENT_STATE, within: Durati
 }
 
 /// Whether the service runs the program in this very folder.
-fn runs_ours(service: &Handle) -> windows::core::Result<bool> {
+fn runs_ours(ours: &Ours, service: &Handle) -> windows::core::Result<bool> {
     // The most Windows ever gives back here. u64 keeps it aligned.
     let mut buffer = [0u64; 1024];
     let config = buffer.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
@@ -183,7 +183,7 @@ fn runs_ours(service: &Handle) -> windows::core::Result<bool> {
         QueryServiceConfigW(service.0, Some(config), size_of_val(&buffer) as u32, &mut 0)?;
         (*config).lpBinaryPathName.to_string().unwrap_or_default()
     };
-    Ok(command().is_some_and(|(path, command)| is_same(&runs, &command, &path)))
+    Ok(command(ours).is_some_and(|(path, command)| is_same(&runs, &command, &path)))
 }
 
 fn is_same(runs: &str, command: &str, path: &Path) -> bool {

@@ -15,12 +15,15 @@ pub mod hours;
 pub mod inbound;
 pub mod misused;
 pub mod parts;
+pub mod patient;
 pub mod notices;
 pub mod ports;
 pub mod programs;
 pub mod signature;
 pub mod usual;
 pub mod verified;
+pub mod places;
+pub mod ways;
 pub mod years;
 
 /// Key of Alefwall's WFP provider. Everything Alefwall creates must carry it.
@@ -40,6 +43,9 @@ pub const TRAY_FILE: &str = "alefwall-tray.exe";
 /// The Windows service.
 pub const SERVICE_NAME: &str = "Alefwall";
 
+/// The second service, which only applies the rules.
+pub const GUARD_NAME: &str = "AlefwallGuard";
+
 /// What the service was going to be called before. Another app is called Porthole,
 /// so the reset acts on these only if the program is in one of our own folders.
 pub const EARLIER_SERVICE_NAMES: [&str; 2] = ["PortholeFirewall", "Porthole"];
@@ -49,9 +55,16 @@ pub const INSTALL_FOLDER: &str = "Alefwall";
 
 /// Folder for everybody's history, inside `%ProgramData%`. Only the service writes there.
 pub const DATA_FOLDER: &str = "Alefwall";
+/// In there, the folder of the guard, which only administrators and Windows get into.
+pub const GUARD_FOLDER: &str = "guard";
+/// The emergency reset leaves an empty file with this name there. The guard then turns itself off.
+pub const RESET_MARK: &str = "was-reset";
 
 /// How the window and the tray icon talk to the service.
 pub const PIPE_NAME: &str = r"\\.\pipe\Alefwall";
+
+/// How they talk to the guard.
+pub const GUARD_PIPE: &str = r"\\.\pipe\AlefwallGuard";
 
 /// Keeps a second copy of the window from opening.
 pub const MUTEX_NAME: &str = r"Local\Alefwall";
@@ -68,9 +81,9 @@ mod tests {
             .skip(1)
             .map(|rest| rest.lines().next().unwrap())
             .collect();
-        assert_eq!(names, ["Alefwall", "PortholeFirewall", "Porthole"]);
-        assert_eq!(names[0], SERVICE_NAME);
-        assert_eq!(names[1..], EARLIER_SERVICE_NAMES);
+        assert_eq!(names, ["AlefwallGuard", "Alefwall", "PortholeFirewall", "Porthole"]);
+        assert_eq!(names[..2], [GUARD_NAME, SERVICE_NAME]);
+        assert_eq!(names[2..], EARLIER_SERVICE_NAMES);
 
         // It asks whether the service is ours before anything that changes it.
         let asks = script.find("--service \"%SERVICE%\"").expect("check");

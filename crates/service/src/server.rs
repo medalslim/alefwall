@@ -1,7 +1,6 @@
 //! Answers our own window and tray icon, and nobody else.
 
 use std::{
-    os::windows::io::OwnedHandle,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -12,19 +11,14 @@ use std::{
 
 use alefwall_service::{
     CLIENTS,
-    end::{End, Fault, owned},
+    asker,
+    end::{End, Fault, rules},
     who::Team,
     wire::{LONGEST_ANSWER, LONGEST_QUESTION, Question},
 };
-use windows::{
-    Win32::{
-        Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX},
-        System::Pipes::{CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE},
-    },
-    core::HSTRING,
-};
+use windows::Win32::System::Pipes::GetNamedPipeClientProcessId;
 
-use crate::{books::Books, fence::Described, people, watch::locked};
+use crate::{books::Books, watch::locked};
 
 /// Windows and tray icons at once, on the whole PC.
 const MOST: usize = 12;
@@ -33,12 +27,6 @@ const FIRST: Duration = Duration::from_secs(2);
 const IDLE: Duration = Duration::from_secs(90);
 /// How long an answer may take to be picked up.
 const SLOW: Duration = Duration::from_secs(4);
-
-/// People who are signed in at this PC may ask, but not make a pipe with this name. Nobody
-/// from another PC may do anything.
-fn rules(owner: &str) -> String {
-    format!("D:P(D;;GA;;;NU)(A;;GA;;;{owner})(A;;GA;;;SY)(A;;0x12018b;;;IU)")
-}
 
 /// Questions cost points, which come back with time. Whoever runs out is sent away.
 struct Points {
@@ -67,18 +55,7 @@ impl Points {
 }
 
 fn make(name: &str, owner: &str, first: bool) -> Option<End> {
-    let described = Described::new(&rules(owner)).ok()?;
-    let mut open = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
-    if first {
-        // Nobody may have made one with this name before.
-        open |= FILE_FLAG_FIRST_PIPE_INSTANCE;
-    }
-    let mode = PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS;
-    // SAFETY: the name and the description stay until after the call.
-    let pipe: OwnedHandle = owned(unsafe {
-        CreateNamedPipeW(&HSTRING::from(name), open, mode, MOST as u32 + 1, LONGEST_ANSWER as u32, LONGEST_QUESTION as u32, 0, Some(&described.attributes()))
-    })?;
-    End::new(pipe)
+    End::make(name, &rules(owner), first, MOST as u32 + 1, (LONGEST_ANSWER as u32, LONGEST_QUESTION as u32))
 }
 
 /// Runs until `stop` is set. One end always waits, so the name stays ours all the time.
@@ -138,8 +115,8 @@ fn talk(end: &End, team: &Team, books: &Mutex<Books>, stop: &AtomicBool) {
     }
     // Windows tells who it is only after something was read.
     let Ok(question) = end.receive(LONGEST_QUESTION, FIRST) else { return };
-    let Some((sid, session)) = people::at_the_other_end(end.pipe()) else { return };
-    let Some(me) = locked(books).welcome(&sid, session) else { return };
+    let Some(asker) = asker::at_the_other_end(end.pipe()) else { return };
+    let Some(me) = locked(books).welcome(&asker.sid, asker.session) else { return };
     let mut points = Points::new();
     let mut message = Ok(question);
     while let Ok(question) = &message {

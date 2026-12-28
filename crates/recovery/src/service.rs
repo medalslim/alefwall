@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use alefwall_core::{EARLIER_SERVICE_NAMES, INSTALL_FOLDER, SERVICE_NAME};
+use alefwall_core::{EARLIER_SERVICE_NAMES, GUARD_NAME, INSTALL_FOLDER, SERVICE_NAME};
 use windows::Win32::System::Services::{
     CloseServiceHandle, OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW,
     SC_HANDLE, SC_MANAGER_CONNECT, SERVICE_QUERY_CONFIG,
@@ -35,14 +35,19 @@ pub fn owner(name: &str) -> windows::core::Result<Owner> {
     })
 }
 
-fn known(name: &str) -> bool {
-    name == SERVICE_NAME || EARLIER_SERVICE_NAMES.contains(&name)
+fn is_todays(name: &str) -> bool {
+    name == SERVICE_NAME || name == GUARD_NAME
+}
+
+/// Whether a service with this name is or was ours.
+pub fn known(name: &str) -> bool {
+    is_todays(name) || EARLIER_SERVICE_NAMES.contains(&name)
 }
 
 /// The earlier names could belong to another app, so for those the program must
 /// also be inside one of our own folders.
 fn is_ours(name: &str, command: &str, folders: &[PathBuf]) -> bool {
-    if name == SERVICE_NAME {
+    if is_todays(name) {
         return true;
     }
     known(name) && program_of(command).is_some_and(|p| folders.iter().any(|f| inside(p, f)))
@@ -147,6 +152,7 @@ mod tests {
             "Alefwall",
             r#""C:\Program Files\Alefwall\alefwall.exe" --service"#
         ));
+        assert!(ours("AlefwallGuard", r#""C:\Program Files\Alefwall\alefwall-guard.exe""#));
     }
 
     #[test]
@@ -195,6 +201,8 @@ mod tests {
             "porthole",
             "Alefwall ",
             "Alefwall2",
+            "Alefwallguard",
+            "AlefwallGuard2",
             "Mullvad",
             "",
         ] {

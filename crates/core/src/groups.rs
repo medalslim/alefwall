@@ -16,7 +16,7 @@ pub enum Group {
     Work,
     Security,
     Windows,
-    /// Signed, but not on our list.
+    /// Signed, and none of the others.
     Other,
 }
 

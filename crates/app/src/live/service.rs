@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alefwall_core::diary::Diary;
+use alefwall_core::{SERVICE_NAME, diary::Diary};
 use alefwall_service::{
     SERVICE_FILE, home,
     link::{self, Link, Trouble},
@@ -25,7 +25,7 @@ use alefwall_watch::kept::{History, Kept, Order as Wish};
 use alefwall_watch::vpn::Carriers;
 
 use super::{Look, data::Counted, lines::Table};
-use crate::safety::locked;
+use crate::{my_data::Moved, safety::locked};
 
 /// How the service is doing, for Settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +90,7 @@ impl Service {
     /// The installed service, if this window is the one that belongs to it.
     pub fn find(folder: &Path) -> Option<Self> {
         let team = Team::here()?;
-        let ours = link::installed() && only_administrators_change(&team.folder) && team.folder.join(SERVICE_FILE).is_file();
+        let ours = link::installed(SERVICE_NAME) && only_administrators_change(&team.folder) && team.folder.join(SERVICE_FILE).is_file();
         let file = home::history(&home::root()?, &home::me()?);
         ours.then(|| Self::new(team, file, folder))
     }
@@ -181,7 +181,7 @@ impl Talk {
         if self.service.health() != Health::NotSaving {
             self.service.set(if news.counting { Health::Fine } else { Health::NoAmounts });
         }
-        let mut counted = Counted { on: news.counting, missed: news.missed, seconds: news.seconds as usize, ..Counted::default() };
+        let mut counted = Counted { on: news.counting, missed: news.missed, private: news.private, seconds: news.seconds as usize, ways: Some(news.ways), ..Counted::default() };
         let (mut opened, mut paths) = (HashMap::new(), HashMap::new());
         for program in news.programs {
             if program.amount != Default::default() {
@@ -195,6 +195,23 @@ impl Talk {
             }
         }
         Some((counted, opened, paths, Carriers { pids: news.carriers.into_iter().collect(), unsure: news.twice }))
+    }
+
+    /// Whose networks the data went to, up to now. Only the service knows that, so it writes
+    /// it down first. The totals are here already, and are never newer.
+    pub fn moved(&mut self, history: &History, minute: u64) -> Option<Moved> {
+        match self.link.as_mut()?.done(&Question::Save) {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(trouble) => {
+                (self.link, self.tried) = (None, None);
+                self.fail(trouble);
+                return None;
+            }
+        }
+        let mut kept = locked(history);
+        kept.diary.load_places(&self.service.file);
+        Some(Moved::read(&kept.diary, minute))
     }
 
     /// The service answered the last time.

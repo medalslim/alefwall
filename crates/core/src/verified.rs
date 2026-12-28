@@ -13,7 +13,32 @@ pub enum Signature {
     Unknown,
 }
 
-/// Publishers shipped with the app, one exact certificate name on each line.
+/// Why a signature says nothing about a program that runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Doubt {
+    /// Another file lies where its own was.
+    Replaced,
+    /// Windows didn't say that this is its file.
+    Unconfirmed,
+    /// It may be a game, so Windows wasn't asked.
+    LeftAlone,
+    FillsScreen,
+}
+
+impl Doubt {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Replaced => "Its file was replaced while it was running, so Alefwall can't say who made the running program. This often happens after an update. Close the app and open it again, and Alefwall checks the new file.",
+            Self::Unconfirmed => "Windows didn't confirm that the running program came from this file, so Alefwall can't say who made it.",
+            Self::LeftAlone => "Alefwall doesn't ask Windows about games, so that anti-cheat programs aren't disturbed.",
+            Self::FillsScreen => "Alefwall leaves programs alone while they fill the screen. It checks this one later.",
+        }
+    }
+}
+
+/// Well-known makers shipped with the app, one exact certificate name on each line, read from
+/// a signed file. "Hide verified" hides what they made, so nobody is here whose programs are
+/// often misused: remote control, tools that run commands, and tools for downloads.
 const PUBLISHERS: &str = include_str!("publishers.txt");
 
 pub struct Facts<'a> {
@@ -25,12 +50,25 @@ pub struct Facts<'a> {
     pub tool: bool,
 }
 
+/// Whether the signature is valid and its publisher is on the list.
+pub fn is_on_list(signature: &Signature) -> bool {
+    matches!(signature, Signature::Valid(publisher) if PUBLISHERS.lines().any(|known| known == publisher))
+}
+
+/// What a check found, in a few words.
+pub fn in_words(signature: &Signature) -> &'static str {
+    match signature {
+        Signature::Valid(_) if is_on_list(signature) => "Verified",
+        Signature::Valid(_) => "Signed",
+        Signature::Bad => "Not valid",
+        Signature::None => "Not signed",
+        Signature::Unknown => "Not checked",
+    }
+}
+
 /// Blocked, new, unsigned and unknown apps, and tools that attackers misuse, are never verified, so always shown.
 pub fn is_verified(app: &Facts) -> bool {
-    let Signature::Valid(publisher) = app.signature else {
-        return false;
-    };
-    !app.blocked && !app.new && !app.tool && PUBLISHERS.lines().any(|known| known == publisher)
+    !app.blocked && !app.new && !app.tool && is_on_list(app.signature)
 }
 
 #[cfg(test)]

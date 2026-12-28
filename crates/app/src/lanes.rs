@@ -95,6 +95,8 @@ fn before_drawing() {
     let drawn = LANES.with_borrow_mut(|lanes| {
         let same = lanes.drawn.as_ref() == Some(&now);
         let echo = std::mem::take(&mut lanes.echo);
+        #[cfg(feature = "trial")]
+        crate::trial::cause(format!("{} {}", if !same { "looks" } else if echo { "echo" } else if lanes.shown == lanes.steps { "same step" } else { "other" }, lanes.lists));
         if same && (echo || lanes.shown == lanes.steps) {
             return true;
         }
@@ -119,11 +121,17 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
         // SAFETY: only asks whether Windows itself wants a part of the window again.
         let damaged = unsafe { GetUpdateRect(window, None, false) }.as_bool();
         if !damaged && DRAWN_AT.get().is_some_and(|then| then.elapsed() < LEAST) {
+            #[cfg(feature = "trial")]
+            crate::trial::asked_early();
             // The window still wants to be drawn, and asks again at the screen's next picture.
             return LRESULT(0);
         }
         DRAWN_AT.set(Some(Instant::now()));
+        #[cfg(feature = "trial")]
+        let _part = crate::trial::Part::of("drawing");
         before_drawing();
+        // SAFETY: passed on as it came.
+        return unsafe { DefSubclassProc(window, message, w, l) };
     }
     // SAFETY: passed on as it came.
     unsafe { DefSubclassProc(window, message, w, l) }
@@ -131,6 +139,8 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
 
 /// Shows the lights where they are now.
 pub fn step(window: &MainWindow, traffic: &Traffic) {
+    #[cfg(feature = "trial")]
+    let _part = crate::trial::Part::of("lights");
     let Some(handle) = visible::handle(window.window()) else { return };
     let scale = window.window().scale_factor();
     let now = look(window);
@@ -170,6 +180,8 @@ pub fn step(window: &MainWindow, traffic: &Traffic) {
                 copies.push((lane, start, *place, top, end));
             }
         }
+        #[cfg(feature = "trial")]
+        crate::trial::lit(copies.len());
         let long = copies.iter().map(|copy| copy.2.long).max().unwrap_or(0);
         let tallest = copies.iter().map(|copy| copy.4 - copy.3).max().unwrap_or(0);
         if long == 0 || !Sheet::fits(sheet, long, tallest) {

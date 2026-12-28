@@ -13,6 +13,7 @@ use alefwall_core::{
     counting::Amount,
     diary::Diary,
     exact::text,
+    ways::{self, Ways},
 };
 use alefwall_service::home;
 use alefwall_service::wire::{LINK_ROOM, LONGEST_ANSWER, Links, MOST, MOST_BROUGHT, MOST_LINKS, News, Program, Question, Row, Status, room, sendable};
@@ -48,6 +49,12 @@ pub struct Seen {
     pub crowded: bool,
     /// Without what a VPN carried, which was counted already for the apps it carries it for.
     pub amounts: HashMap<u32, Amount>,
+    /// The same amounts, by the way they went.
+    pub ways: HashMap<u32, Ways>,
+    /// Bytes that Windows sent once more, by program. They are in none of the amounts.
+    pub repeated: HashMap<u32, u64>,
+    /// And by company, as far as that can be told.
+    pub places: Vec<(u32, &'static str, Amount)>,
     pub opened: Vec<(u32, IpAddr)>,
     /// All open connections, every now and then.
     pub links: Vec<Link>,
@@ -59,6 +66,8 @@ pub struct Seen {
     pub sessions: HashMap<u32, u32>,
     /// The programs that carry a VPN.
     pub carriers: Carriers,
+    /// Data went through a private network lately.
+    pub private: bool,
 }
 
 struct Person {
@@ -81,6 +90,7 @@ struct Client {
     told: HashMap<u32, String>,
     seconds: u32,
     missed: bool,
+    ways: Ways,
 }
 
 /// Makes a folder that only this person can read, besides administrators.
@@ -100,6 +110,7 @@ pub struct Books {
     crowded_at: Option<u64>,
     unread: Unread,
     carriers: Carriers,
+    private: bool,
     /// Every connection, for the list in the window. Never written down.
     flows: Flows,
 }
@@ -177,7 +188,7 @@ struct Did {
 
 impl Books {
     pub fn new(root: PathBuf, fence: Fence) -> Self {
-        Self { root, fence, people: BTreeMap::new(), signed_in: HashMap::new(), clients: HashMap::new(), next: 0, time: 0, counting: false, missed_at: None, crowded_at: None, unread: Unread::Nothing, carriers: Carriers::default(), flows: Flows::default() }
+        Self { root, fence, people: BTreeMap::new(), signed_in: HashMap::new(), clients: HashMap::new(), next: 0, time: 0, counting: false, missed_at: None, crowded_at: None, unread: Unread::Nothing, carriers: Carriers::default(), private: false, flows: Flows::default() }
     }
 
     /// Programs that have a connection and still no name.
@@ -249,7 +260,7 @@ impl Books {
         // Windows names, and that window is told only about Windows itself.
         self.signed_in.entry(session).or_insert_with(|| sid.into());
         self.next += 1;
-        self.clients.insert(self.next, Client { sid: sid.into(), waiting: BTreeMap::new(), told: HashMap::new(), seconds: 0, missed: false });
+        self.clients.insert(self.next, Client { sid: sid.into(), waiting: BTreeMap::new(), told: HashMap::new(), seconds: 0, missed: false, ways: Ways::default() });
         Some(self.next)
     }
 
@@ -261,6 +272,7 @@ impl Books {
     pub fn write(&mut self, seen: &Seen) {
         (self.time, self.counting) = (seen.time, seen.counting);
         self.carriers.clone_from(&seen.carriers);
+        self.private = seen.private;
         self.flows.write(seen.time, &seen.flows, seen.listed.as_ref());
         self.flows.name(&seen.paths, &seen.sessions);
         if seen.missed {
@@ -288,6 +300,7 @@ impl Books {
         for client in self.clients.values_mut() {
             client.seconds = client.seconds.saturating_add(seen.seconds);
             client.missed |= seen.missed;
+            seen.ways.iter().filter(|(pid, _)| theirs(&self.signed_in, &client.sid, **pid)).for_each(|(_, ways)| ways::join(&mut client.ways, ways));
             let mut add = |pid: u32, change: &dyn Fn(&mut Program)| {
                 if !theirs(&self.signed_in, &client.sid, pid) {
                     return;
@@ -339,7 +352,7 @@ impl Books {
             Question::Status => Answer::Status(Status { events: self.counting, missed, saves: person.saves, brought: person.brought, seconds: time }),
             Question::News => {
                 let news = client.news(self.counting);
-                Answer::News(News { carriers: self.carriers.pids.iter().copied().collect(), twice: self.carriers.unsure, ..news })
+                Answer::News(News { carriers: self.carriers.pids.iter().copied().collect(), twice: self.carriers.unsure, private: self.private, ..news })
             }
             Question::Save => {
                 person.save(time);
@@ -404,8 +417,8 @@ fn links(flows: &Flows, since: (u64, u32), now: u64, counting: bool, missed: boo
 
 impl Client {
     fn news(&mut self, counting: bool) -> News {
-        let mut left = LONGEST_ANSWER - 64;
-        let mut news = News { seconds: std::mem::take(&mut self.seconds), counting, missed: std::mem::take(&mut self.missed), ..News::default() };
+        let mut left = LONGEST_ANSWER - 256;
+        let mut news = News { seconds: std::mem::take(&mut self.seconds), counting, missed: std::mem::take(&mut self.missed), ways: std::mem::take(&mut self.ways), ..News::default() };
         if self.told.len() > MOST_WAITING {
             self.told.clear();
         }
@@ -458,6 +471,12 @@ impl Person {
             add(pid, &mut |did| did.amount.join(*amount));
         }
         let (diary, minute) = (&mut self.kept.diary, seen.minute);
+        seen.ways.iter().filter(|(pid, _)| theirs(**pid)).for_each(|(_, ways)| diary.went(minute, ways));
+        // Only the sum is kept.
+        diary.repeat(minute, seen.repeated.iter().filter(|(pid, _)| theirs(**pid)).map(|(_, bytes)| bytes).sum());
+        for (pid, place, amount) in seen.places.iter().filter(|(pid, ..)| theirs(*pid)) {
+            diary.moved(&key(seen.paths.get(pid), *pid), place, minute, amount.up, amount.down);
+        }
         diary.open(minute, seen.counting);
         if seen.missed {
             diary.miss(minute);
@@ -555,6 +574,24 @@ mod tests {
 
     fn ends(pid: u32, local_port: u16) -> Ends {
         Ends { pid, udp: false, local: [192, 0, 2, 1].into(), local_port, remote: [203, 0, 113, 9].into(), port: 443 }
+    }
+
+    #[test]
+    fn places_go_only_to_whose_program_it_was() {
+        let (mut books, root) = books("places");
+        for (sid, session) in [(ANN, 1), (BEN, 2)] {
+            books.welcome(sid, session).unwrap();
+        }
+        let places = [10, 20, 30, 40].map(|pid| (pid, "Example", Amount { down: u64::from(pid), up: 1 }));
+        let repeated = [10, 20, 30, 40].map(|pid| (pid, u64::from(pid))).into();
+        books.write(&Seen { places: places.into(), repeated, ..seen(1) });
+        let of = |sid: &str| -> Vec<u64> { books.people[sid].kept.diary.places(local_minute(), 8).iter().map(|went| went.moved.received).collect() };
+        assert_eq!((of(ANN).iter().sum::<u64>(), of(BEN).iter().sum::<u64>()), (10 + 30, 20 + 30));
+        books.save_all();
+        assert!(fs::read_to_string(root.join("people").join(ANN).join("history.places")).unwrap().contains("Example"));
+        let again = |sid| fs::read_to_string(root.join("people").join(sid).join("history.ways")).unwrap().lines().last().unwrap().to_string();
+        assert!(again(ANN).starts_with("again ") && again(ANN).ends_with(" 28") && again(BEN).ends_with(" 32"), "one total, without the apps");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -816,14 +853,16 @@ mod tests {
     #[test]
     fn a_vpn_that_goes_on_or_off_between_two_questions_changes_no_amount() {
         let server: IpAddr = [203, 0, 113, 7].into();
-        let to = Ends { pid: 4, udp: true, local: [192, 168, 1, 5].into(), local_port: 1, remote: server, port: 51820 };
+        let carried = Ends { pid: 4, udp: true, local: [192, 168, 1, 5].into(), local_port: 1, remote: server, port: 51820 };
+        // A shared folder, which Windows itself sends too.
+        let folder = Ends { udp: false, remote: [192, 168, 1, 9].into(), port: 445, ..carried };
         let on = Found { carries: Carries::All, in_windows: true, servers: vec![server], ..Found::default() };
         let off = Found { carries: Carries::Nothing, ..Found::default() };
-        for (turn, looks) in [[(&off, 100), (&on, 300)], [(&on, 300), (&off, 100)]].into_iter().enumerate() {
+        for (turn, looks) in [[(&off, folder, 100), (&on, carried, 300)], [(&on, carried, 300), (&off, folder, 100)]].into_iter().enumerate() {
             let (mut books, root) = books(&format!("vpn-{turn}"));
             let ann = books.welcome(ANN, 1).unwrap();
             let mut search = Search::default();
-            for (time, (found, down)) in (1..).zip(looks) {
+            for (time, (found, to, down)) in (1..).zip(looks) {
                 let amount = Amount { down, up: 0 };
                 let mut look = Seen { amounts: [(4, amount)].into(), flows: [(to, Heard { amount, ..Heard::default() })].into(), sessions: [(4, 0)].into(), opened: Vec::new(), ..seen(time) };
                 look.carriers = search.look(found, std::iter::empty(), &[], |_| None);

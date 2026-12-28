@@ -1,16 +1,16 @@
 //! The folders that hold the histories, and who may do what in them.
 
-use std::{fs, io, path::Path};
+use std::{fs, io, os::windows::io::FromRawHandle, path::Path};
 
-use alefwall_service::who::only_these_change;
+use crate::who::only_these_change;
 use windows::{
     Win32::{
-        Foundation::{HLOCAL, LocalFree},
+        Foundation::{GENERIC_WRITE, HLOCAL, LocalFree},
         Security::{
             Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
             PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
         },
-        Storage::FileSystem::CreateDirectoryW,
+        Storage::FileSystem::{CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE},
     },
     core::HSTRING,
 };
@@ -83,6 +83,29 @@ pub fn is_ours(root: &Path) -> bool {
     [root.to_path_buf(), root.join("people")].iter().all(|folder| only_these_change(folder, &[SERVICE_SID]))
 }
 
+/// The guard's folder, which only administrators and Windows get into.
+pub fn make_guards(folder: &Path) -> io::Result<()> {
+    if folder.is_dir() { Ok(()) } else { make(folder, &format!("{ADMINISTRATORS}D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)")) }
+}
+
+/// What Alefwall turned off in Windows Firewall. Everybody may read it, as they may read those
+/// rules, and only administrators and Windows can write it.
+pub fn make_open(folder: &Path) -> io::Result<()> {
+    if folder.is_dir() { Ok(()) } else { make(folder, &format!("{ADMINISTRATORS}D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;FR;;;BU)")) }
+}
+
+/// A new file in it, or an emptied old one. It belongs to the administrators and not to the person
+/// who happened to say yes, because an owner may always change who can write.
+pub fn make_file(path: &Path) -> io::Result<fs::File> {
+    let described = Described::new(&format!("{ADMINISTRATORS}D:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;BU)"))?;
+    let _ = fs::remove_file(path);
+    // SAFETY: the description stays until after the call, and the handle is given to one owner.
+    unsafe {
+        let file = CreateFileW(&HSTRING::from(path), GENERIC_WRITE.0, FILE_SHARE_MODE(0), Some(&described.attributes()), CREATE_NEW, FILE_FLAGS_AND_ATTRIBUTES(0), None)?;
+        Ok(fs::File::from_raw_handle(file.0))
+    }
+}
+
 /// One person's folder, which that person may read and `writer` may write.
 pub fn fence_for(folder: &Path, sid: &str, writer: &str) -> io::Result<()> {
     // The service runs in an account that other services use too, and what it makes belongs to
@@ -105,7 +128,7 @@ mod tests {
 
     #[test]
     fn a_persons_folder_is_closed_to_others() {
-        let me = crate::people::signed_in().into_values().next().unwrap();
+        let me = crate::home::me().unwrap();
         let root = std::env::temp_dir().join(format!("alefwall-fence-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let folder = root.join("people").join(&me);

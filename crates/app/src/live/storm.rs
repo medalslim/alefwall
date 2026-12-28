@@ -11,6 +11,8 @@ pub struct Storm {
     turn: u64,
     flows: Flows,
     table: Table,
+    /// Looks in each minute, and looks until the next app takes the place of one, if ever.
+    pace: (u64, u64),
 }
 
 /// New connections in every look. Each stays open for three.
@@ -22,12 +24,18 @@ impl Storm {
     pub fn new(apps: u32, folder: &Path) -> Self {
         let (diary, _) = Diary::load(&folder.join("history.txt"));
         let kept = Kept::new(diary, folder.join("history.txt"), 224_000_000);
-        Self { apps, book: Book::default(), news: News::default(), kept, turn: 0, flows: Flows::default(), table: Table::default() }
+        Self { apps, book: Book::default(), news: News::default(), kept, turn: 0, flows: Flows::default(), table: Table::default(), pace: (1, 0) }
+    }
+
+    /// As on a real PC: many looks a minute, and apps that come and go.
+    pub fn pace(mut self, minute: u64, change: u64) -> Self {
+        self.pace = (minute.max(1), change);
+        self
     }
 
     pub fn look(&mut self) -> World {
         self.turn += 1;
-        let mut look = Look { time: self.turn as f64, minute: 224_000_000 + self.turn, ..Look::default() };
+        let mut look = Look { time: self.turn as f64, minute: 224_000_000 + self.turn / self.pace.0, ..Look::default() };
         look.status.vpn = Vpn::On;
         let place = |pid: u32, n: u64| Link {
             pid,
@@ -36,7 +44,8 @@ impl Storm {
             remote: [13, 107, (n / 200 % 250) as u8, (n % 200) as u8 + 1].into(),
             port: [443, 80, 5223, 27020][n as usize % 4],
         };
-        for app in 0..self.apps {
+        let from = self.turn.checked_div(self.pace.1).unwrap_or(0) as u32 % 400;
+        for app in from..from + self.apps {
             let pid = 100 + app * 4;
             look.paths.insert(pid, format!("C:\\Program Files\\Example {app}\\example{app}.exe").into());
             look.links.push(place(pid, u64::from(app)));
@@ -58,7 +67,7 @@ impl Storm {
         look.opened = self.news.since(&look.links);
         let about = |path: &Path| {
             let name = file_name(&path.to_string_lossy()).trim_end_matches(".exe").to_string();
-            Some(About { name: Some(name), signature: Signature::None, tool: false, says: None, print: None })
+            Some(About { doubt: None, paper: None, name: Some(name), signature: Signature::None, tool: false, says: None, print: None })
         };
         let mut world = self.book.write(&look, &mut self.kept, about);
         if lines::is_listing() {
@@ -70,7 +79,7 @@ impl Storm {
             let door = |pid, port| Door { pid, udp: false, address: [0, 0, 0, 0].into(), port };
             let mut open: Vec<_> = (0..self.apps).map(|n| door(100 + n * 4, 2000 + n as u16)).collect();
             open.extend((0..900).map(|n| door(100, 10_000 + n)));
-            world.ports = Some(Arc::new(doors::put_together(&open, Some(&super::made_up_wall()), &look, &world, &HashMap::new(), about)));
+            world.ports = Some(Arc::new(doors::put_together(&open, Some(&super::made_up_wall()), &look, &world, &HashMap::new(), &mut HashMap::new(), about)));
         }
         // Seldom, because hours pass here in seconds, and all of it goes to the disk.
         if self.turn % 120 == 0 {
@@ -80,6 +89,19 @@ impl Storm {
         }
         world
     }
+}
+
+/// How long this thread has really worked. Other programs that keep the PC busy don't count,
+/// so a limit on it can stay tight.
+#[cfg(test)]
+pub fn worked() -> Duration {
+    use windows::Win32::{Foundation::FILETIME, System::Threading::{GetCurrentThread, GetThreadTimes}};
+    let mut times = [FILETIME::default(); 4];
+    let [begin, end, kernel, user] = &mut times;
+    // SAFETY: Windows writes the four times of this thread.
+    unsafe { GetThreadTimes(GetCurrentThread(), begin, end, kernel, user) }.expect("times");
+    let ticks = |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    Duration::from_nanos((ticks(times[2]) + ticks(times[3])) * 100)
 }
 
 #[cfg(test)]
@@ -94,9 +116,9 @@ mod tests {
         let mut storm = Storm::new(500, &folder);
         let mut slowest = Duration::ZERO;
         for turn in 0..60 {
-            let start = Instant::now();
+            let start = worked();
             let world = storm.look();
-            slowest = slowest.max(start.elapsed());
+            slowest = slowest.max(worked() - start);
             // All are in the list, and the row that the history keeps for too many new ones.
             let shared = usize::from(world.app(alefwall_core::diary::OTHERS).is_some());
             assert!(turn == 0 || shared == 1);
@@ -116,6 +138,32 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    /// For a window that stays open for days: connections that come and go leave nothing behind,
+    /// and an app that was online once costs little.
+    #[test]
+    fn hours_of_looks_leave_nothing_behind() {
+        let folder = std::env::temp_dir().join(format!("alefwall-storm-hours-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut storm = Storm::new(40, &folder).pace(60, 0);
+        let mut world = storm.look();
+        let mut after = |storm: &mut Storm, looks| {
+            (0..looks).for_each(|_| world = storm.look());
+            (crate::weigh::held(), world.apps.len() as isize)
+        };
+        let (first, apps) = after(&mut storm, 600);
+        let (later, same) = after(&mut storm, 1_200);
+        assert_eq!(apps, same);
+        assert!(later - first < 20_000, "{} bytes more after 1200 looks", later - first);
+        let (_, most, _) = crate::weigh::weigh(|| storm.look());
+        assert!(most < 600_000, "{most} bytes on the way");
+        storm.pace.1 = 20;
+        let (more, all) = after(&mut storm, 400);
+        let new = all - apps;
+        assert!(new >= 20, "{new} new apps");
+        assert!((more - later) / new < 6_000, "{} bytes for each new app", (more - later) / new);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     fn thousands_of_connections_are_all_in_the_list() {
         let folder = std::env::temp_dir().join(format!("alefwall-storm-list-{}", std::process::id()));
@@ -124,9 +172,9 @@ mod tests {
         let mut storm = Storm::new(500, &folder);
         let mut slowest = Duration::ZERO;
         for _ in 0..70 {
-            let start = Instant::now();
+            let start = worked();
             let world = storm.look();
-            slowest = slowest.max(start.elapsed());
+            slowest = slowest.max(worked() - start);
             let lines = world.lines.unwrap();
             let open = lines.all.iter().filter(|line| !line.ended()).count();
             // One for each app, those that stay, and the last three lots.

@@ -3,6 +3,7 @@
 use std::{ffi::c_void, path::{Path, PathBuf}};
 
 use alefwall_core::DATA_FOLDER;
+use windows::core::GUID;
 use windows::Win32::{
     Foundation::HANDLE,
     Security::{GetTokenInformation, TOKEN_USER, TokenUser},
@@ -14,12 +15,17 @@ use crate::who;
 
 /// The folder for all of it. Only the installing part makes it, as an administrator.
 pub fn root() -> Option<PathBuf> {
+    folder(&FOLDERID_ProgramData).map(|path| path.join(DATA_FOLDER))
+}
+
+/// Where Windows says that one of its folders is.
+pub fn folder(which: &GUID) -> Option<PathBuf> {
     // SAFETY: Windows makes the text, and it is given back below.
     unsafe {
-        let text = SHGetKnownFolderPath(&FOLDERID_ProgramData, KF_FLAG_DEFAULT, None).ok()?;
+        let text = SHGetKnownFolderPath(which, KF_FLAG_DEFAULT, None).ok()?;
         let path = text.to_string().ok();
         CoTaskMemFree(Some(text.0.cast::<c_void>()));
-        path.map(|path| Path::new(&path).join(DATA_FOLDER))
+        path.map(PathBuf::from)
     }
 }
 

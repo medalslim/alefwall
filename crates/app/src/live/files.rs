@@ -5,7 +5,7 @@
 //! keeps the memory it needs for signatures, and a broken file cannot harm the window.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{BufRead, BufReader, Read, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
@@ -18,17 +18,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::own;
 use crate::{
     safety::{contained, locked},
     search::plain,
 };
 use alefwall_service::who::fingerprint;
-use alefwall_watch::apps::hands_off;
+use alefwall_watch::{apps::hands_off, net};
 use alefwall_core::{
-    exact::open_as,
+    exact::{capitals_matter, is_exact, open, open_as},
     misused,
-    signature::{self, Stamp},
-    verified::Signature,
+    signature::{self, Paper, Stamp},
+    verified::{Doubt, Signature, is_on_list},
 };
 use windows::{
     Win32::{
@@ -51,6 +52,10 @@ pub struct About {
     pub says: Option<String>,
     /// The fingerprint of a file without a valid signature, to know this exact one again.
     pub print: Option<String>,
+    /// Why the file says nothing about a program that runs from this path.
+    pub doubt: Option<Doubt>,
+    /// Who stands behind a valid signature.
+    pub paper: Option<Arc<Paper>>,
 }
 
 /// Checking a signature reads the whole file.
@@ -87,13 +92,40 @@ fn to_line(about: &About) -> String {
     let plain = |text: &str| text.replace(char::is_control, " ");
     let tool = if about.tool { "tool" } else { "" };
     let text = |text: &Option<String>| plain(text.as_deref().unwrap_or_default());
-    format!("{kind}\t{}\t{}\t{tool}\t{}\t{}", plain(publisher), text(&about.name), text(&about.says), text(&about.print))
+    let paper = about.paper.as_deref().map(|paper| {
+        let chain: Vec<_> = paper.chain.iter().map(|one| one.iter().map(|byte| format!("{byte:02x}")).collect::<String>()).collect();
+        let signed = paper.signed.map(|time| time.to_string()).unwrap_or_default();
+        format!("{}\t{signed}\t{}\t{}\t{}", plain(&paper.issuer), paper.until, if paper.listed { "listed" } else { "" }, chain.join(","))
+    });
+    format!("{kind}\t{}\t{}\t{tool}\t{}\t{}\t{}", plain(publisher), text(&about.name), text(&about.says), text(&about.print), paper.unwrap_or_default())
+}
+
+/// A certificate as it came, if it is one that could be real. Many files share theirs, so each
+/// is kept once.
+pub fn certificate(hex: &str) -> Option<Arc<[u8]>> {
+    static KEPT: Mutex<Vec<std::sync::Weak<[u8]>>> = Mutex::new(Vec::new());
+    if hex.is_empty() || hex.len() > 32 * 1024 || !hex.len().is_multiple_of(2) || !hex.is_ascii() {
+        return None;
+    }
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok()).collect::<Option<_>>()?;
+    let mut kept = locked(&KEPT);
+    kept.retain(|one| one.strong_count() > 0);
+    if let Some(same) = kept.iter().filter_map(std::sync::Weak::upgrade).find(|one| **one == *bytes) {
+        return Some(same);
+    }
+    let new = Arc::from(bytes);
+    kept.push(Arc::downgrade(&new));
+    Some(new)
 }
 
 fn from_line(line: &str) -> About {
     let mut parts = line.trim_end_matches(['\r', '\n']).split('\t');
     let mut next = || parts.next().unwrap_or_default();
     let (kind, publisher, name, tool, says, print) = (next(), next(), next(), next(), next(), next());
+    let (issuer, signed, until, listed, chain) = (next(), next(), next(), next(), next());
     let signature = match kind {
         "valid" if !publisher.is_empty() => Signature::Valid(publisher.into()),
         "bad" => Signature::Bad,
@@ -103,14 +135,16 @@ fn from_line(line: &str) -> About {
     let valid = matches!(signature, Signature::Valid(_));
     let says = (signature == Signature::None).then(|| claim([says])).flatten();
     let print = (print.len() == 64 && print.bytes().all(|b| b.is_ascii_hexdigit())).then(|| print.into());
-    About { name: valid.then(|| tidy(name)).flatten(), signature, tool: valid && tool == "tool", says, print }
+    let chain: Vec<_> = chain.split(',').take(signature::MOST_IN_CHAIN as usize).map_while(certificate).collect();
+    let paper = (valid && !chain.is_empty()).then(|| Arc::new(Paper { issuer: issuer.into(), signed: signed.parse().ok(), until: until.parse().unwrap_or(0), listed: listed == "listed", chain }));
+    About { doubt: None, paper, name: valid.then(|| tidy(name)).flatten(), signature, tool: valid && tool == "tool", says, print }
 }
 
 /// Has the files read. Tells `found` about each as soon as it is known; those without an
 /// answer count as not checked.
 fn have_read(paths: &[PathBuf], mut found: impl FnMut(&Path, About)) {
     // One path on each line, and the answers come in the same order.
-    let (paths, odd): (Vec<_>, Vec<_>) = paths.iter().partition(|path| open_as(path).is_some());
+    let (paths, odd): (Vec<_>, Vec<_>) = paths.iter().partition(|path| is_exact(path));
     odd.into_iter().for_each(|path| found(path, unread()));
     let mut left = paths.iter();
     let copy = std::env::current_exe().and_then(|program| {
@@ -142,8 +176,16 @@ fn have_read(paths: &[PathBuf], mut found: impl FnMut(&Path, About)) {
     left.for_each(|path| found(path, unread()));
 }
 
+/// Who signed this file, read by such a copy too. Waits for the answer.
+#[cfg(not(any(test, feature = "trial")))]
+pub fn signature_of(path: &Path) -> Signature {
+    let mut signature = Signature::Unknown;
+    have_read(&[path.to_owned()], |_, about| signature = about.signature);
+    signature
+}
+
 fn unread() -> About {
-    About { name: None, signature: Signature::Unknown, tool: false, says: None, print: None }
+    About { name: None, signature: Signature::Unknown, tool: false, says: None, print: None, doubt: None, paper: None }
 }
 
 /// The answer about a file, and which file it was. Without an answer it is being read.
@@ -151,9 +193,81 @@ fn unread() -> About {
 struct Entry {
     stamp: Option<Stamp>,
     about: Option<About>,
+    /// It may not be the file of a program that still runs from there.
+    doubt: Option<Doubt>,
 }
 
 type Known = Arc<Mutex<HashMap<PathBuf, Entry>>>;
+
+/// A program that runs, and its file as it was at the first look.
+struct Run {
+    path: PathBuf,
+    file: Option<Stamp>,
+    /// The file is newer than the program, so it can't be the one it was started from.
+    newer: bool,
+    /// What came of asking Windows, and for which file. It is asked once.
+    asked: Option<(Stamp, Option<Doubt>)>,
+}
+
+impl Run {
+    fn fits(&self, stamp: Option<Stamp>) -> bool {
+        !self.newer && match (self.file, stamp) {
+            (Some(own), Some(now)) => own.same_file(&now),
+            (own, now) => own.is_none() && now.is_none(),
+        }
+    }
+}
+
+/// By number and start, because Windows uses the numbers again.
+type Runs = HashMap<(u32, i64), Run>;
+
+/// Looks once at the file of each program that is new, and forgets those that have ended.
+fn note(runs: &mut Runs, known: &Known, paths: &HashMap<u32, PathBuf>) {
+    let running = net::running();
+    // Windows didn't answer, so nobody knows who has ended.
+    if running.is_empty() {
+        return;
+    }
+    runs.retain(|(pid, start), _| running.get(pid).is_some_and(|one| one.start == *start && !one.ended));
+    for (&pid, path) in paths {
+        let Some(one) = running.get(&pid).filter(|one| !one.ended && !hands_off(path) && is_exact(path)) else { continue };
+        runs.entry((pid, one.start)).or_insert_with(|| {
+            let file = Stamp::of(path);
+            Run { path: path.clone(), file, newer: file.is_some_and(|file| file.changed_after(one.start)), asked: None }
+        });
+    }
+    // Windows is asked without holding what the window waits for.
+    let all: Vec<_> = locked(known).iter().filter_map(|(path, entry)| Some((path.clone(), entry.stamp, entry.about.clone()?))).collect();
+    for (path, stamp, about) in all {
+        let doubt = doubt(runs, &path, stamp, &about);
+        if let Some(entry) = locked(known).get_mut(&path) && entry.stamp == stamp {
+            entry.doubt = doubt;
+        }
+    }
+}
+
+/// Whether what is known of a file holds for all programs that run from there.
+fn doubt(runs: &mut Runs, path: &Path, stamp: Option<Stamp>, about: &About) -> Option<Doubt> {
+    if is_replaced(runs, path, stamp) {
+        return Some(Doubt::Replaced);
+    }
+    let stamp = stamp.filter(|_| is_on_list(&about.signature))?;
+    let mut found = None;
+    for ((pid, start), run) in runs.iter_mut().filter(|(_, run)| run.path.as_os_str() == path.as_os_str()) {
+        let answer = match run.asked {
+            Some((asked, answer)) if asked == stamp && answer != Some(Doubt::FillsScreen) => answer,
+            _ => own::doubt(*pid, *start, path, Some(stamp)),
+        };
+        run.asked = Some((stamp, answer));
+        found = found.or(answer);
+    }
+    found
+}
+
+/// One program that doesn't fit is enough, because all of them share a row.
+fn is_replaced(runs: &Runs, path: &Path, stamp: Option<Stamp>) -> bool {
+    runs.values().any(|run| run.path.as_os_str() == path.as_os_str() && !run.fits(stamp))
+}
 
 pub struct Files {
     known: Known,
@@ -163,8 +277,8 @@ pub struct Files {
 enum Ask {
     /// Read it, nothing is known yet.
     Read(PathBuf),
-    /// Programs that were started from files that are known already.
-    Again(Vec<PathBuf>),
+    /// Some programs are new. These are all that run now.
+    Started(HashMap<u32, PathBuf>),
 }
 
 /// After this time all files are looked at again.
@@ -186,13 +300,14 @@ fn changed(known: &Known, some: Option<Vec<PathBuf>>) -> Vec<PathBuf> {
 }
 
 /// Reads these and keeps the answers, each for exactly the file that was read.
-fn read_all(known: &Known, paths: &[PathBuf]) {
+fn read_all(known: &Known, runs: &mut Runs, paths: &[PathBuf]) {
     let before: HashMap<_, _> = paths.iter().map(|path| (path.as_path(), Stamp::of(path))).collect();
     let found = |path: &Path, about| {
         let stamp = before.get(path).copied().flatten();
         // It was changed while it was read. The next look has it read again.
         let about = if Stamp::of(path) == stamp { about } else { unread() };
-        locked(known).insert(path.into(), Entry { stamp, about: Some(about) });
+        let doubt = doubt(runs, path, stamp, &about);
+        locked(known).insert(path.into(), Entry { stamp, about: Some(about), doubt });
     };
     if contained(|| have_read(paths, found)).is_none() {
         // Not checked is an answer too. Without one, they would be asked for again and again.
@@ -209,12 +324,20 @@ impl Files {
         let mine = known.clone();
         let read = move || {
             let mut looked = Instant::now();
+            let (mut runs, mut running) = (Runs::new(), HashMap::new());
+            // What was started may be another file already.
+            let start = |now, runs: &mut Runs, running: &mut HashMap<u32, PathBuf>| {
+                *running = now;
+                note(runs, &mine, running);
+                changed(&mine, Some(running.values().cloned().collect::<HashSet<_>>().into_iter().collect()))
+            };
             loop {
                 let mut paths = match asked.recv_timeout(AGAIN.saturating_sub(looked.elapsed())) {
                     Ok(Ask::Read(path)) => vec![path],
-                    Ok(Ask::Again(some)) => changed(&mine, Some(some)),
+                    Ok(Ask::Started(now)) => start(now, &mut runs, &mut running),
                     Err(RecvTimeoutError::Timeout) => {
                         looked = Instant::now();
+                        note(&mut runs, &mine, &running);
                         changed(&mine, None)
                     }
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -223,11 +346,11 @@ impl Files {
                 while !paths.is_empty() && let Ok(more) = asked.recv_timeout(Duration::from_millis(200)) {
                     match more {
                         Ask::Read(path) => paths.push(path),
-                        Ask::Again(some) => paths.extend(changed(&mine, Some(some))),
+                        Ask::Started(now) => paths.extend(start(now, &mut runs, &mut running)),
                     }
                 }
                 if !paths.is_empty() {
-                    read_all(&mine, &paths);
+                    read_all(&mine, &mut runs, &paths);
                 }
             }
         };
@@ -240,9 +363,9 @@ impl Files {
         let mut known = locked(&self.known);
         // Only what passed the check below gets in there.
         if let Some(entry) = known.get(path) {
-            return entry.about.clone();
+            return if entry.doubt.is_some() { Some(About { doubt: entry.doubt, ..unread() }) } else { entry.about.clone() };
         }
-        if hands_off(path) || open_as(path).is_none() {
+        if hands_off(path) || !is_exact(path) {
             return Some(unread());
         }
         known.insert(path.into(), Entry::default());
@@ -250,28 +373,30 @@ impl Files {
         None
     }
 
-    /// Programs were started from these files, so what is known of them is looked at again.
-    pub fn started<'a>(&self, paths: impl Iterator<Item = &'a PathBuf>) {
-        let known = locked(&self.known);
-        let again: Vec<_> = paths.filter(|path| known.contains_key(*path)).cloned().collect();
-        if !again.is_empty() {
-            let _ = self.ask.send(Ask::Again(again));
-        }
+    /// Programs were started. The file of each new one is remembered, and what is known of
+    /// their files is looked at again.
+    pub fn started(&self, running: &HashMap<u32, PathBuf>) {
+        let _ = self.ask.send(Ask::Started(running.clone()));
     }
 }
 
 fn read(path: &Path) -> About {
-    let small = open_as(path).is_some_and(|path| path.metadata().is_ok_and(|about| about.len() <= LARGEST));
-    let signature = if small { signature::check(path) } else { Signature::Unknown };
+    // The texts tell whether it is a tool that is often misused, so without them it isn't checked.
+    // And where capitals count, two files share one row, so neither may speak for both.
+    if open_as(path).is_none() || capitals_matter(path) {
+        return unread();
+    }
+    let small = open(path).is_some_and(|file| file.metadata().is_ok_and(|about| about.len() <= LARGEST));
+    let (signature, paper) = if small { signature::check_fully(path) } else { (Signature::Unknown, None) };
     let print = matches!(signature, Signature::None | Signature::Bad).then(|| fingerprint(path)).flatten();
     let [name, original, maker] = match signature {
         Signature::Valid(_) | Signature::None if small => texts(path).unwrap_or_default(),
         _ => Default::default(),
     };
     if signature == Signature::None {
-        return About { says: claim([name, maker].into_iter().flatten()), signature, name: None, tool: false, print };
+        return About { doubt: None, paper: None, says: claim([name, maker].into_iter().flatten()), signature, name: None, tool: false, print };
     }
-    About { name, signature, tool: original.is_some_and(|name| misused::is_tool(&name)), says: None, print }
+    About { doubt: None, paper: paper.map(Arc::new), name, signature, tool: original.is_some_and(|name| misused::is_tool(&name)), says: None, print }
 }
 
 /// What an unsigned file says, as one short text. Without quotation marks, so that it can't
@@ -326,7 +451,7 @@ mod tests {
 
     #[test]
     fn answers_survive_the_way_back() {
-        let about = |name: Option<&str>, signature| About { name: name.map(Into::into), signature, tool: false, says: None, print: None };
+        let about = |name: Option<&str>, signature| About { doubt: None, paper: None, name: name.map(Into::into), signature, tool: false, says: None, print: None };
         for same in [
             about(Some("Google Chrome"), Signature::Valid("Google LLC".into())),
             about(None, Signature::Valid("Ünï Co., Ltd.".into())),
@@ -338,6 +463,17 @@ mod tests {
         ] {
             assert_eq!(from_line(&to_line(&same)), same);
         }
+        // With the certificates, which many files share.
+        let one: Arc<[u8]> = Arc::from([0x30, 0x82, 1]);
+        let paper = |signed| Some(Arc::new(Paper { issuer: "Issuer".into(), signed, until: 9, listed: true, chain: vec![one.clone(), Arc::from([0x30])] }));
+        for signed in [Some(5), None] {
+            let whole = About { paper: paper(signed), ..about(None, Signature::Valid("Maker".into())) };
+            let [first, second] = [(); 2].map(|()| from_line(&to_line(&whole)));
+            assert!(first == whole && Arc::ptr_eq(&first.paper.unwrap().chain[0], &second.paper.unwrap().chain[0]));
+        }
+        assert_eq!(from_line(&to_line(&About { paper: paper(None), ..about(None, Signature::None) })).paper, None, "only behind a valid one");
+        assert!(["", "3", "zz", "+1", "ü"].iter().all(|broken| certificate(broken).is_none()));
+        assert!(certificate(&"30".repeat(17 * 1024)).is_none());
         // A strange name cannot pass as something else.
         let odd = about(Some("a\tb\nvalid\tx"), Signature::Valid("P\tQ".into()));
         assert_eq!(to_line(&odd).lines().count(), 1);
@@ -352,7 +488,7 @@ mod tests {
     fn files_without_an_answer_are_not_checked() {
         let mut seen = 0;
         have_read(&["C:\\a.exe".into(), "C:\\b.exe".into()], |_, about| {
-            assert_eq!(about, About { name: None, signature: Signature::Unknown, tool: false, says: None, print: None });
+            assert_eq!(about, About { doubt: None, paper: None, name: None, signature: Signature::Unknown, tool: false, says: None, print: None });
             seen += 1;
         });
         assert_eq!(seen, 2);
@@ -370,6 +506,19 @@ mod tests {
             assert_eq!((files.about(Path::new(&odd)), read(Path::new(&odd))), (Some(unread()), unread()), "{odd}");
             assert!(files.known.lock().unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn where_capitals_count_nothing_is_verified() {
+        let folder = std::env::temp_dir().join(format!("alefwall-capitals-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // Only an empty folder can be changed, and not on every PC.
+        let set = std::process::Command::new("fsutil").args(["file", "setCaseSensitiveInfo"]).arg(&folder).arg("enable").output().is_ok_and(|done| done.status.success());
+        let explorer = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+        std::fs::copy(&explorer, folder.join("app.exe")).unwrap();
+        assert!(matches!(read(&explorer).signature, Signature::Valid(_)));
+        assert_eq!(matches!(read(&folder.join("app.exe")).signature, Signature::Valid(_)), !set);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -406,13 +555,13 @@ mod tests {
         let file = std::env::temp_dir().join(format!("alefwall-place-{}.exe", std::process::id()));
         std::fs::copy(windows.join("explorer.exe"), &file).unwrap();
         let known = Known::default();
-        let answer = About { name: Some("Good".into()), signature: Signature::Valid("Maker".into()), tool: false, says: None, print: None };
-        locked(&known).insert(file.clone(), Entry { stamp: Stamp::of(&file), about: Some(answer.clone()) });
+        let answer = About { doubt: None, paper: None, name: Some("Good".into()), signature: Signature::Valid("Maker".into()), tool: false, says: None, print: None };
+        locked(&known).insert(file.clone(), Entry { stamp: Stamp::of(&file), about: Some(answer.clone()), doubt: None });
         assert!(changed(&known, None).is_empty());
         std::fs::write(&file, "something else").unwrap();
         assert_eq!(changed(&known, Some(vec![file.clone()])), [file.clone()]);
         assert_eq!(locked(&known)[&file].about, None, "it counts as unknown until it is read");
-        read_all(&known, std::slice::from_ref(&file));
+        read_all(&known, &mut Runs::new(), std::slice::from_ref(&file));
         assert_eq!(locked(&known)[&file].about, Some(unread()));
         assert!(changed(&known, None).is_empty(), "and it isn't read again and again");
         std::fs::remove_file(&file).unwrap();
@@ -440,14 +589,14 @@ mod tests {
         let about = read(&std::env::current_exe().unwrap());
         assert!(about.print.as_ref().is_some_and(|print| print.len() == 64), "to know this exact file again");
         assert_eq!(from_line(&to_line(&about)), about);
-        assert_eq!(about, About { name: None, signature: Signature::None, tool: false, says: Some("Alefwall".into()), print: about.print.clone() });
+        assert_eq!(about, About { doubt: None, paper: None, name: None, signature: Signature::None, tool: false, says: Some("Alefwall".into()), print: about.print.clone() });
     }
 
     /// What an unsigned file says stays apart from its name and its maker.
     #[test]
     fn what_a_file_says_never_looks_proven() {
         let about = from_line("none\tMicrosoft\tWindows\ttool\tMicrosoft Windows, Microsoft");
-        assert_eq!(about, About { name: None, signature: Signature::None, tool: false, says: Some("Microsoft Windows, Microsoft".into()), print: None });
+        assert_eq!(about, About { doubt: None, paper: None, name: None, signature: Signature::None, tool: false, says: Some("Microsoft Windows, Microsoft".into()), print: None });
         for kind in ["valid\tMaker", "bad\t", "unknown\t"] {
             assert_eq!(from_line(&format!("{kind}\tName\t\tA claim")).says, None, "{kind}");
         }

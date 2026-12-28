@@ -96,7 +96,7 @@ fn table(page: &mut String, heads: [&str; 2], rows: impl IntoIterator<Item = [St
 /// Why someone should look at this app. The weightiest first, and nothing for most apps.
 fn attention(world: &World, state: &State, at: usize) -> Option<(u8, String)> {
     let app: &App = &world.apps[at];
-    let tool = app.tool.filter(|_| app.reaches_out).map(|tool| (0, format!("{}. {}", tool.title(), tool.why())));
+    let tool = app.warns().map(|tool| (0, format!("{}. {}", tool.title(), tool.why())));
     let notes = world.notes.iter().filter(|note| note.app == at).map(|note| (1, format!("{}. {}", note.title, note.words)));
     let unsure = (world.group(at, state) == Group::Unsure).then(|| (2, format!("{} {}", app.explained.what, app.explained.why)));
     let all: Vec<_> = tool.into_iter().chain(notes).chain(unsure).collect();
@@ -120,6 +120,13 @@ pub fn page(world: &World, state: &State, vpn: [&str; 2], when: &Moment) -> Stri
         page += "<p>Nothing stands out.</p>\n";
     } else {
         table(&mut page, ["App", "Why"], found.into_iter().map(|((_, why), at)| [world.apps[at].name.clone(), why]));
+    }
+
+    let held = world.apps.iter().filter(|app| state.lists(app)).map(|app| [app.name.clone(), state.held.get(&app.key).cloned().unwrap_or("Blocked".into())]);
+    let held: Vec<_> = held.collect();
+    if !held.is_empty() {
+        page += "<h2>Blocked apps</h2>\n";
+        table(&mut page, ["App", "Now"], held);
     }
 
     page += "<h2>New this week</h2>\n";
@@ -155,7 +162,9 @@ pub fn page(world: &World, state: &State, vpn: [&str; 2], when: &Moment) -> Stri
         Some(lines) => unidentified(&mut page, lines),
         None => page += "<p>The list of connections could not be read.</p>\n",
     }
-    page += "<p class=\"soft\" style=\"margin-top: 40px\">Alefwall is off: it shows activity and blocks nothing. This file was made on this PC and sent nowhere.</p>\n</body>\n</html>\n";
+    let guard = if state.guard.is_empty() { "Alefwall is off: it shows activity and blocks nothing." } else { &state.guard };
+    let _ = write!(page, "<p class=\"soft\" style=\"margin-top: 40px\">{} ", plain(guard));
+    page += "This file was made on this PC and sent nowhere.</p>\n</body>\n</html>\n";
     page
 }
 
@@ -246,11 +255,16 @@ pub fn save(folder: &Path, when: &Moment, page: &str, sheet: Option<&str>) -> io
 /// Lets the person pick a folder, in Windows' own window. It waits, so it needs a thread of
 /// its own. Nothing if they changed their mind.
 pub fn ask_folder(owner: usize, start: Option<&Path>) -> Option<PathBuf> {
+    ask(owner, start, "Where should the report go?", Some("Save here"))
+}
+
+/// Asks for a folder if there are words for its button, and otherwise for a file that is there.
+pub fn ask(owner: usize, start: Option<&Path>, title: &str, button: Option<&str>) -> Option<PathBuf> {
     use windows::{
         Win32::{
             Foundation::HWND,
             System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize},
-            UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH},
+            UI::Shell::{FOS_FORCEFILESYSTEM, FOS_FILEMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, Common::COMDLG_FILTERSPEC, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH},
         },
         core::{HSTRING, w},
     };
@@ -258,9 +272,13 @@ pub fn ask_folder(owner: usize, start: Option<&Path>) -> Option<PathBuf> {
         // SAFETY: plain calls on this thread, and the name is freed after it was read.
         unsafe {
             let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-            dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
-            dialog.SetTitle(w!("Where should the report go?"))?;
-            dialog.SetOkButtonLabel(w!("Save here"))?;
+            let kind = if button.is_some() { FOS_PICKFOLDERS } else { FOS_FILEMUSTEXIST };
+            dialog.SetOptions(dialog.GetOptions()? | kind | FOS_FORCEFILESYSTEM)?;
+            dialog.SetTitle(&HSTRING::from(title))?;
+            match button {
+                Some(button) => dialog.SetOkButtonLabel(&HSTRING::from(button))?,
+                None => dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Alefwall rules"), pszSpec: w!("*.json") }])?,
+            }
             if let Some(start) = start {
                 let start: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(start), None)?;
                 dialog.SetFolder(&start)?;

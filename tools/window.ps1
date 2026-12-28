@@ -19,7 +19,7 @@ function Open-Window {
     Start-Sleep -Milliseconds 300; $id
 }
 function Close-Window([int]$Id) { if ([TestDesktop]::PressX($Id) -lt 0) { 'WRONG it did not close'; $script:bad++ } }
-[TestDesktop]::Begin("$root\target\STOP-TESTS", 17, 110)
+[TestDesktop]::Begin("$root\target\STOP-TESTS", 20, 130)
 try {
     $id = Start-Window ''
     $middle = [TestDesktop]::Where($id); "first start: $middle"
@@ -56,6 +56,17 @@ try {
     "after a move to 150 %: $([TestDesktop]::Where($id)), colours $([TestDesktop]::ColoursNow($id, "$folder\150.png"))"
     [TestDesktop]::Rescale($id, 96, 200, 150, $size[2], $size[3]); Start-Sleep -Milliseconds 700
     Check 'and back at 100 %' ([TestDesktop]::Where($id)) $there
+
+    # The start screen is for somebody new, and is remembered at once.
+    $new = "$folder\new-$PID"; [void][IO.Directory]::CreateDirectory($new); $env:ALEFWALL_TRIAL_DIR = $new; $env:ALEFWALL_TRIAL_GUARD = "$new|nobody-$PID"
+    Close-Window $id
+    $id = Open-Window
+    Check 'somebody new is asked once' ([IO.File]::Exists("$new\settings.txt")) $true
+    Close-Window $id; [IO.File]::Delete("$new\settings.txt")
+    $id = Open-Window
+    Check 'and not somebody who has used it before' ([IO.File]::Exists("$new\settings.txt")) $false
+    Close-Window $id; [IO.Directory]::Delete($new, $true); $env:ALEFWALL_TRIAL_DIR = $folder; $env:ALEFWALL_TRIAL_GUARD = $null
+    $id = Start-Window "200 150 900 650 normal`n"
 
     # "Save report", with Windows' own question for a folder.
     $reports = "$folder\reports"; if (Test-Path $reports) { Remove-Item "$reports\*" } else { [void](New-Item -ItemType Directory $reports) }

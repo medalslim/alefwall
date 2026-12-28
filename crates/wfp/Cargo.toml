@@ -1,0 +1,25 @@
+[package]
+name = "alefwall-wfp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Lets tools/real-check.ps1 break a change or a connection on purpose. Never in a release.
+real-check = []
+
+[dependencies]
+alefwall-core = { path = "../core" }
+alefwall-engine = { path = "../engine" }
+alefwall-recovery = { path = "../recovery" }
+alefwall-rules = { path = "../rules" }
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Rpc",
+    "Win32_System_Threading",
+] }

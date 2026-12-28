@@ -11,26 +11,20 @@ use std::{
     thread,
 };
 
-use alefwall_core::counting::Amount;
+use alefwall_core::{counting::Amount, ways::Ways};
 use alefwall_counter::{
     HELPER_FILE,
     window::{self, Helper, Trouble},
 };
 use windows::{
     Win32::{
-        Foundation::ERROR_CANCELLED,
         Storage::FileSystem::{DELETE, FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_DATA, WRITE_DAC},
-        System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize},
-        UI::{
-            Shell::{
-                FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
-                SHGetKnownFolderPath, ShellExecuteExW,
-            },
-            WindowsAndMessaging::SW_HIDE,
-        },
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
     },
-    core::{HSTRING, PCWSTR, w},
 };
+
+use alefwall_guard::ask::{Asked, run_as_administrator};
 
 #[derive(Default)]
 enum State {
@@ -52,8 +46,12 @@ pub struct Counted {
     pub on: bool,
     /// Windows dropped some events, so the amounts are too low.
     pub missed: bool,
+    /// Data went through a private network lately, if the service said so.
+    pub private: bool,
     pub seconds: usize,
     pub amounts: HashMap<u32, Amount>,
+    /// Which way it went, if the service said so.
+    pub ways: Option<Ways>,
 }
 
 impl Counting {
@@ -157,26 +155,7 @@ fn program_files() -> Option<String> {
 /// Has Windows ask the person, and starts the helper if they say yes.
 fn launch(arguments: &str) -> Result<OwnedHandle, Trouble> {
     let file = env::current_exe().map_err(|_| Trouble::NotStarted)?.with_file_name(HELPER_FILE);
-    let (file, arguments) = (HSTRING::from(file.as_path()), HSTRING::from(arguments));
-    let mut how = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-        lpVerb: w!("runas"),
-        lpFile: PCWSTR(file.as_ptr()),
-        lpParameters: PCWSTR(arguments.as_ptr()),
-        nShow: SW_HIDE.0,
-        ..Default::default()
-    };
-    // SAFETY: everything pointed to lives until after the call, on a thread of its own.
-    unsafe {
-        let ready = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
-        let started = ShellExecuteExW(&mut how);
-        if ready {
-            CoUninitialize();
-        }
-        started.map_err(|e| if e.code() == ERROR_CANCELLED.to_hresult() { Trouble::Refused } else { Trouble::NotStarted })?;
-        window::process(how.hProcess.0).ok_or(Trouble::NotStarted)
-    }
+    run_as_administrator(&file, arguments).map_err(|asked| if asked == Asked::Refused { Trouble::Refused } else { Trouble::NotStarted })
 }
 
 #[cfg(test)]

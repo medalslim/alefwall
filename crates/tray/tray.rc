@@ -4,11 +4,15 @@
 12 ICON "icons/problem-dark.ico"
 13 ICON "icons/off-light.ico"
 14 ICON "icons/problem-light.ico"
+15 ICON "icons/on-dark.ico"
+16 ICON "icons/paused-dark.ico"
+17 ICON "icons/on-light.ico"
+18 ICON "icons/paused-light.ico"
 1 24 "tray.manifest"
 
 1 VERSIONINFO
-FILEVERSION 0,9,5,0
-PRODUCTVERSION 0,9,5,0
+FILEVERSION 0,15,0,0
+PRODUCTVERSION 0,15,0,0
 FILETYPE 1
 {
     BLOCK "StringFileInfo"
@@ -16,11 +20,11 @@ FILETYPE 1
         BLOCK "040904B0"
         {
             VALUE "FileDescription", "Alefwall tray icon"
-            VALUE "FileVersion", "0.9.5"
+            VALUE "FileVersion", "0.15.0"
             VALUE "InternalName", "alefwall-tray"
             VALUE "OriginalFilename", "alefwall-tray.exe"
             VALUE "ProductName", "Alefwall"
-            VALUE "ProductVersion", "0.9.5"
+            VALUE "ProductVersion", "0.15.0"
         }
     }
     BLOCK "VarFileInfo"

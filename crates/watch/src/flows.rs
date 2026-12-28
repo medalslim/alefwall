@@ -66,9 +66,17 @@ pub struct Flow {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Heard {
     pub amount: Amount,
+    /// How many pieces that came in and went out.
+    pub pieces: [u32; 2],
     /// Set when it was opened, with whether the other side did it.
     pub opened: Option<bool>,
     pub closed: bool,
+}
+
+impl Heard {
+    pub fn join_pieces(&mut self, more: [u32; 2]) {
+        self.pieces = [0, 1].map(|way| self.pieces[way].saturating_add(more[way]));
+    }
 }
 
 /// Whether something that Windows was asked for could be read.

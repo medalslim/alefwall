@@ -11,7 +11,7 @@
 
 use std::{cell::RefCell, env, fs, path::PathBuf, rc::Rc, time::Duration};
 
-use slint::{BackendSelector, ComponentHandle, Model, PhysicalSize, PlatformError, Timer};
+use slint::{ComponentHandle, Model, PhysicalSize, PlatformError, Timer};
 use windows::Win32::{
     Foundation::HANDLE,
     System::{
@@ -22,15 +22,17 @@ use windows::Win32::{
 
 use alefwall_core::conflicts::Conflicts;
 
+mod memory;
+mod sampler;
 mod smooth;
-pub use smooth::{paced, stepped};
+pub use smooth::{Part, cause, asked_early, lit, paced, stepped};
 
 use crate::{From, MainWindow, open, safety};
 
 pub fn run() -> Result<(), PlatformError> {
     let check = env::var("ALEFWALL_TRIAL").unwrap_or_default();
     #[cfg(feature = "software")]
-    if ["shots", "keys", "safe", "stuck", "bench", "long", "look", "rows", "doors"].contains(&check.as_str()) {
+    if ["shots", "keys", "safe", "stuck", "bench", "long", "look", "rows", "doors", "guard", "skips"].contains(&check.as_str()) {
         headless::start();
         return match check.as_str() {
             "shots" => shots(),
@@ -38,8 +40,10 @@ pub fn run() -> Result<(), PlatformError> {
             "bench" => bench(),
             "long" => long(),
             "look" => look(),
+            "guard" => guard(),
             "rows" => rows(),
             "doors" => doors(),
+            "skips" => skips(),
             "safe" => safe(),
             _ => stuck(),
         };
@@ -55,7 +59,16 @@ pub fn run() -> Result<(), PlatformError> {
     if check == "smooth" {
         return smooth::run();
     }
-    BackendSelector::new().select()?;
+    if check == "certificate" {
+        // Windows' own window, for the file in ALEFWALL_TRIAL_FILE. Only on the test desktop.
+        let (_, paper) = alefwall_core::signature::check_fully(env::var("ALEFWALL_TRIAL_FILE").unwrap_or_default().as_ref());
+        crate::show::certificate_now(&paper.expect("a signed file"));
+        return Ok(());
+    }
+    // The real way to open the window does this itself.
+    if ["report", "cycles", "stay"].contains(&check.as_str()) {
+        crate::backend().select()?;
+    }
     match check.as_str() {
         "report" => report(),
         "cycles" => cycles(),
@@ -66,6 +79,11 @@ pub fn run() -> Result<(), PlatformError> {
         }
         _ => crate::launch(folder()),
     }
+}
+
+/// Hours in minutes: a pause is as many times shorter as ALEFWALL_TRIAL_HURRY says.
+pub fn hurried(pause: Duration) -> Duration {
+    pause / number("ALEFWALL_TRIAL_HURRY").unwrap_or(1)
 }
 
 /// Sample data, unless ALEFWALL_TRIAL_LIVE asks for made-up apps in the real window's
@@ -129,13 +147,17 @@ fn look() -> Result<(), PlatformError> {
     let start = std::time::Instant::now();
     let here = here();
     let (history, service) = (here.history.clone(), here.service.clone());
+    crate::my_data::reading(number::<u8>("ALEFWALL_TRIAL_NODATA").is_none());
+    crate::live::lines::listing(number::<u8>("ALEFWALL_TRIAL_LIST").is_some());
     let mut source = crate::live::source(here, Default::default());
+    let mut data = false;
     let (mut times, mut log) = (Vec::new(), format!("ready after {} ms\n", start.elapsed().as_millis()));
     let looks = number("ALEFWALL_TRIAL_LOOKS").unwrap_or(25);
     for turn in 0..looks {
         let start = std::time::Instant::now();
         let world = source();
         times.push(start.elapsed().as_micros());
+        data |= world.moved.is_some();
         if [0, 2, looks - 1].contains(&turn) {
             let shown: Vec<_> = world.order.iter().copied().filter(|&app| world.apps[app].shown).collect();
             let count = |f: &dyn Fn(&crate::book::App) -> bool| shown.iter().filter(|&&i| f(&world.apps[i])).count();
@@ -143,7 +165,7 @@ fn look() -> Result<(), PlatformError> {
             log += &format!(
                 "look {turn}: {} apps shown, {} online, {} with a valid signature, {} unsigned, {} not checked, \
                  {} still being read, {} with an icon path, {} without a program; VPN {:?}, {} skip it, {} use it fully, \
-                 {} partly, speed known {}, {} on the verified list\n",
+                 {} partly, speed known {}, {} on the verified list; not checked because: {:?}\n",
                 shown.len(), live.online,
                 count(&|a| matches!(a.signature, Signature::Valid(_))), count(&|a| a.signature == Signature::None),
                 count(&|a| a.signature == Signature::Unknown), count(&|a| a.maker.starts_with("Checking")),
@@ -151,6 +173,7 @@ fn look() -> Result<(), PlatformError> {
                 world.skipping_vpn(&State::default()), count(&|a| a.vpn.as_deref() == Some("Used")),
                 count(&|a| a.vpn.as_deref() == Some("Not used by all")), !live.total.is_empty(),
                 count(&|a| a.verified(false)),
+                shown.iter().map(|&i| world.apps[i].unchecked).filter(|why| !why.is_empty()).map(|why| why.chars().take(48).collect::<String>()).collect::<Vec<_>>(),
             );
         }
         std::thread::sleep(Duration::from_secs(1));
@@ -160,7 +183,7 @@ fn look() -> Result<(), PlatformError> {
         let page = |key: &str| history.lock().unwrap().diary.page(key).is_some();
         log += &format!("service: {}\nold app here {}, service itself here {}\n", service.health().words(), page("old app"), history.lock().unwrap().diary.apps().any(|(key, _)| key.ends_with("alefwall-service.exe")));
         history.lock().unwrap().set_keep(number("ALEFWALL_TRIAL_DAYS").unwrap_or(92));
-        log += &format!("keeps {} days\n", history.lock().unwrap().keep());
+        log += &format!("keeps {} days\nmy data read {data}\n", history.lock().unwrap().keep());
     }
     history.lock().unwrap().save();
     times.sort();
@@ -200,6 +223,11 @@ pub fn copied(text: String) {
 /// The real question for a folder only on the test desktop. Elsewhere it is answered at once.
 pub fn ask_folder(owner: usize) -> Option<PathBuf> {
     if desktop_name().starts_with("AlefwallTest") { crate::report::ask_folder(owner, Some(&folder())) } else { Some(folder()) }
+}
+
+/// Where the rules go, and where they come from.
+pub fn ask_rules(export: bool) -> Option<PathBuf> {
+    Some(if export { folder() } else { folder().join("Alefwall rules.json") })
 }
 
 /// "Save report" with Windows' own question for a folder: once cancelled, then twice answered.
@@ -267,6 +295,13 @@ pub fn data(turn: u64) -> Option<Vec<f64>> {
 
 thread_local! {
     static CONFLICTS: Rc<RefCell<Conflicts>> = Rc::default();
+}
+
+/// Everything that is worth a look is fine.
+fn all_fine(w: &MainWindow) {
+    for item in items().into_iter().filter(|item| item.kind == 4) {
+        w.invoke_this_is_fine(item.app.id, item.uploads);
+    }
 }
 
 fn fake(conflicts: Conflicts) {
@@ -375,7 +410,7 @@ fn folder() -> PathBuf {
 #[cfg(feature = "software")]
 type Screen = (&'static str, fn(&MainWindow));
 #[cfg(feature = "software")]
-const SCREENS: [Screen; 36] = [
+const SCREENS: [Screen; 49] = [
     ("activity", |w| {
         w.set_tech(false);
         w.set_order(0);
@@ -383,7 +418,16 @@ const SCREENS: [Screen; 36] = [
         w.set_quiet_shown(false);
         w.invoke_choose_bar(-1);
     }),
-    ("hour", |w| w.invoke_choose_bar(19)),
+    ("bar", |w| {
+        // The mouse on a bar in which everything occurs.
+        let width = w.window().size().width as f32 / w.window().scale_factor();
+        let position = if width < 900.0 { slint::LogicalPosition::new(width * 0.608, 390.0) } else { slint::LogicalPosition::new(width * 0.83, 285.0) };
+        let _ = w.window().dispatch_event_with_result(slint::platform::WindowEvent::PointerMoved { position });
+    }),
+    ("hour", |w| {
+        let _ = w.window().dispatch_event_with_result(slint::platform::WindowEvent::PointerExited);
+        w.invoke_choose_bar(19);
+    }),
     ("day", |w| w.invoke_choose_bar(24)),
     ("week", |w| {
         w.invoke_choose_bar(-1);
@@ -487,6 +531,11 @@ const SCREENS: [Screen; 36] = [
         w.set_toast("".into());
         w.invoke_show_list(true);
     }),
+    // Down to what has ended.
+    ("list-ended", |w| {
+        w.set_link_scrolled(-760.0);
+        w.invoke_see_links();
+    }),
     ("list-sorted", |w| w.invoke_sort_links(7)),
     ("list-unknown", |w| {
         w.invoke_sort_links(1);
@@ -498,8 +547,27 @@ const SCREENS: [Screen; 36] = [
         w.set_view(1);
     }),
     ("ports-details", |w| w.invoke_choose_port(1, 1)),
-    ("search-question", |w| {
+    ("data", |w| {
         w.invoke_close_port();
+        w.set_data_by_app(false);
+        w.set_data_received(false);
+        w.set_data_today(false);
+        w.set_view(3);
+        w.invoke_refresh();
+    }),
+    ("data-company", |w| {
+        w.invoke_open_data(1);
+    }),
+    ("data-apps", |w| {
+        w.invoke_data_back();
+        w.set_data_by_app(true);
+        w.set_data_received(true);
+        w.set_data_today(true);
+        w.invoke_refresh();
+    }),
+    ("data-rest", |w| w.invoke_open_data(5)),
+    ("search-question", |w| {
+        w.invoke_data_back();
         w.set_view(0);
         w.invoke_show_list(false);
         w.set_open(4);
@@ -515,7 +583,11 @@ const SCREENS: [Screen; 36] = [
     ("long-name", |w| {
         w.invoke_close_question();
         let items = w.get_items();
-        let at = items.iter().position(|item| item.app.name == "Steam").expect("Steam");
+        // In a low window that row is below the edge, and only rows on screen are in the list.
+        let Some(at) = items.iter().position(|item| item.app.name == "Steam") else {
+            assert!((w.window().size().height as f32) < 700.0 * w.window().scale_factor(), "Steam");
+            return;
+        };
         let mut item = items.row_data(at).unwrap();
         item.app.name = "a_control_and_monitoring_service_with_a_long_name".into();
         let y = 167.0 + item.y;
@@ -524,12 +596,328 @@ const SCREENS: [Screen; 36] = [
         let position = slint::LogicalPosition::new(330.0, y);
         let _ = w.window().dispatch_event_with_result(slint::platform::WindowEvent::PointerMoved { position });
     }),
+    ("proof", |w| {
+        w.invoke_close_question();
+        w.set_open(1);
+        prove(w, 0, "Verified", "Windows checked the signature on this file, and the signer is on Alefwall's list.", &[
+            ("Signed by", "Example Software, Inc."), ("Confirmed by", "Example Trusted Code Signing CA 2021"), ("Signed on", "18 November 2026"),
+            ("File", "C:\\Program Files\\Example\\Application\\example.exe"),
+        ]);
+    }),
+    ("proof-unchecked", |w| prove(w, 1, "Not checked", alefwall_core::verified::Doubt::Replaced.words(), &[("File", "C:\\Users\\Someone\\AppData\\Local\\Example\\app-1.0.9179\\example.exe")])),
+    ("proof-long", |w| {
+        let (name, path) = ("Long Name ".repeat(20), format!("C:\\{}\\example.exe", "long_folder_without_spaces".repeat(8)));
+        prove(w, 2, "Signature not valid", "The file has a signature, but Windows doesn't accept it. The file may have been changed, or its maker's certificate isn't trusted.", &[
+            ("Signed by", &name), ("Confirmed by", &name), ("How", "Signed through Windows' own list of files, not in the file itself."), ("File", &path),
+        ]);
+    }),
     ("save-report", |w| {
         w.invoke_close_question();
         w.set_saving(true);
         w.global::<crate::Theme>().set_asking(true);
     }),
+    ("status-help", |w| {
+        w.invoke_close_question();
+        w.set_open(-1);
+        PRETEND.set(crate::live::Health::Away);
+        w.invoke_refresh();
+        w.set_status_helped(true);
+    }),
+    ("status-fine", |w| {
+        PRETEND.set(crate::live::Health::None);
+        w.invoke_refresh();
+        all_fine(w);
+    }),
+    ("welcome", |w| {
+        w.invoke_delete_history();
+        w.set_history_note("".into());
+        crate::welcome(w);
+    }),
+    ("welcome-block", |w| w.set_welcome_block(true)),
 ];
+
+/// The window with a practice guard, which filters nothing: every click that is for it, what
+/// the window says then, and a picture of each. ALEFWALL_TRIAL_GUARD says where the guard is.
+#[cfg(feature = "software")]
+fn guard() -> Result<(), PlatformError> {
+    use slint::platform::Key;
+    let scale = number("ALEFWALL_TRIAL_SCALE").unwrap_or(1.0);
+    let width = number("ALEFWALL_TRIAL_WIDTHS").unwrap_or(1200.0);
+    let height = number("ALEFWALL_TRIAL_HEIGHT").unwrap_or(760.0);
+    let (window, traffic) = open(true, 10, from(), Some(&folder()))?;
+    window.global::<crate::Theme>().set_motion(false);
+    let _ = window.window().dispatch_event_with_result(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale });
+    window.window().set_size(PhysicalSize::new((width * scale) as u32, (height * scale) as u32));
+    window.show()?;
+    let find = |_: &MainWindow, name: &str| items().iter().find(|item| item.app.name.contains(name)).map_or(-1, |item| item.app.id);
+    type Step = (&'static str, fn(&MainWindow, &dyn Fn(&MainWindow, &str) -> i32));
+    // Turned on, and then the test ends this window as a crash would, or leaves it alone.
+    let net: [Step; 3] = [
+        ("before", |_, _| {}),
+        ("turned on", |w, find| {
+            // From the second time on it is marked already.
+            if items().iter().any(|item| item.app.marked) {
+                w.invoke_turn_on();
+            } else {
+                w.invoke_close_question();
+                w.invoke_flip(find(w, "Chrome"));
+                draw(w);
+                press(w, Key::Return);
+            }
+        }),
+        ("nobody", |_, _| {}),
+    ];
+    let steps: [Step; 51] = [
+        ("begun off", |w, _| {
+            // The mode is only said when nothing else has to be.
+            all_fine(w);
+            crate::welcome(w);
+            w.invoke_begin(false);
+        }),
+        ("off", |_, _| {}),
+        // By pointer, and then by keyboard alone.
+        ("asked", |w, find| switch_of(w, find(w, "Chrome"))),
+        ("closed", |w, _| {
+            press(w, Key::Escape);
+            press(w, Key::Menu);
+        }),
+        // The same from the menu of a row on My data, where it is the last line.
+        ("asked on My data", |w, find| {
+            w.invoke_close_question();
+            w.set_view(3);
+            w.set_data_by_app(true);
+            w.invoke_refresh();
+            menu_of(w, find(w, "Chrome"));
+            press(w, Key::UpArrow);
+            press(w, Key::Return);
+        }),
+        ("closed on My data", |w, _| {
+            press(w, Key::Escape);
+            press(w, Key::Menu);
+        }),
+        ("chosen", |w, find| {
+            w.set_view(0);
+            w.invoke_close_question();
+            w.invoke_flip(find(w, "Chrome"));
+            draw(w);
+            press(w, Key::DownArrow);
+            press(w, Key::Return);
+        }),
+        ("details marked", |w, find| w.set_open(find(w, "Chrome"))),
+        ("on", |w, _| {
+            w.set_open(-1);
+            w.invoke_turn_on();
+        }),
+        ("not yet", |w, _| w.invoke_close_question()),
+        ("too soon", |w, _| {
+            // A key that is still held from the question before.
+            draw(w);
+            press(w, Key::Return);
+        }),
+        ("kept", |w, _| press(w, Key::Return)),
+        ("two", |w, find| w.invoke_flip(find(w, "Steam"))),
+        ("undoing", |w, _| w.invoke_undo()),
+        ("undone", |_, _| {}),
+        ("again", |w, _| w.invoke_undo()),
+        ("details", |w, find| w.set_open(find(w, "Chrome"))),
+        ("fixed", |w, find| w.set_open(find(w, "Windows services"))),
+        ("list of blocked", |w, _| {
+            w.set_open(-1);
+            w.set_filter(1);
+        }),
+        ("paused", |w, _| {
+            w.set_filter(0);
+            w.invoke_guard_act();
+        }),
+        ("resumed", |w, _| w.invoke_guard_act()),
+        ("settings", |w, _| w.set_view(2)),
+        ("shield", |w, _| w.invoke_flip_shield(0, true)),
+        ("shield more", |w, _| w.invoke_flip_shield(2, true)),
+        ("shield less", |w, _| w.invoke_flip_shield(2, false)),
+        ("shield off", |w, _| w.invoke_flip_shield(0, false)),
+        ("saved", |w, _| w.invoke_export_rules()),
+        ("forgotten", |w, _| w.invoke_forget_rules()),
+        ("loading", |w, _| w.invoke_import_rules()),
+        ("loaded", |w, _| {
+            w.set_importing(false);
+            w.global::<crate::Theme>().set_asking(false);
+            w.invoke_add_rules();
+        }),
+        ("long pause", |w, _| w.invoke_long_pause()),
+        ("turned off", |w, _| w.invoke_turn_off()),
+        ("unblocking", |w, find| {
+            w.set_view(0);
+            w.invoke_flip(find(w, "Chrome"));
+            w.invoke_flip(find(w, "Steam"));
+        }),
+        ("allowed", |_, _| {}),
+        ("asked again", |w, find| w.invoke_flip(find(w, "Steam"))),
+        ("together", |w, _| press(w, Key::Return)),
+        ("read", |_, _| {}),
+        ("not kept", |w, _| {
+            press(w, Key::DownArrow);
+            press(w, Key::Return);
+        }),
+        ("freed", |w, find| {
+            w.invoke_flip(find(w, "Steam"));
+        }),
+        ("begun on", |w, _| {
+            crate::welcome(w);
+            w.invoke_begin(true);
+        }),
+        ("kept again", |w, _| {
+            draw(w);
+            press(w, Key::Return);
+        }),
+        ("kept at last", |w, _| press(w, Key::Return)),
+        // Somebody has chosen already, so it goes away by itself.
+        ("not asked", |w, _| {
+            crate::welcome(w);
+            w.invoke_guard_spoke();
+        }),
+        // Other devices and one app, with made-up rules.
+        ("ports", |w, _| w.set_view(1)),
+        ("port", |w, _| port_of(w, "setup_helper")),
+        ("stopping", |w, _| w.invoke_change_devices(false)),
+        ("stopped", |_, _| {}),
+        ("stopped in settings", |w, _| w.set_view(2)),
+        ("allowing", |w, _| w.invoke_allow_all_devices()),
+        ("allowed again", |_, _| {}),
+        ("port again", |w, _| w.set_view(1)),
+    ];
+    let steps = match env::var("ALEFWALL_TRIAL_NET").as_deref() {
+        Ok("look") => net[..1].to_vec(),
+        Ok(_) => net.to_vec(),
+        Err(_) => steps.to_vec(),
+    };
+    // The made-up rules may have changed, which only Ports shows.
+    let (weak, news) = (window.as_weak(), Timer::default());
+    news.start(slint::TimerMode::Repeated, Duration::from_millis(300), move || {
+        if let Some(window) = weak.upgrade().filter(|window| window.get_view() == 1) {
+            traffic.borrow_mut().listen();
+            window.invoke_refresh();
+        }
+    });
+    let weak = window.as_weak();
+    std::thread::spawn(move || {
+        let mut log = String::new();
+        std::thread::sleep(Duration::from_millis(900));
+        for (name, step) in steps {
+            let _ = weak.upgrade_in_event_loop(move |window| {
+                window.set_toast("".into());
+                step(&window, &find);
+                window.invoke_refresh();
+            });
+            // Long enough for the approving program, which is started anew each time.
+            // Unblocking first waits for another app, so that one question is enough.
+            std::thread::sleep(Duration::from_millis(if name == "nobody" { 63_000 } else if name == "stopped" { 7000 } else if name == "too soon" { 700 } else if matches!(name, "kept" | "read" | "kept again") { 1700 } else if matches!(name, "undone" | "allowed" | "together" | "freed" | "stopped" | "allowed again") { 3000 } else { 1200 }));
+            let (say, said) = std::sync::mpsc::channel();
+            let _ = weak.upgrade_in_event_loop(move |window| {
+                let mut log_question = String::new();
+                let held: Vec<_> = items().iter().filter(|item| item.app.blocked || item.app.chosen).map(|item| format!("{}{}", item.app.name, if item.app.blocked { "" } else { "?" })).collect();
+                let words = [window.get_guard_title(), window.get_guard_note(), window.get_guard_button(), window.get_guard_wait(), window.get_toast(), window.get_import_summary()];
+                let id = window.get_menu_app();
+                let of = items().iter().find(|item| id >= 0 && item.app.id == id).map(|item| item.app.name.to_string()).unwrap_or_default();
+                let row = items().iter().find(|item| item.app.marked).map(|item| item.app.doing.to_string()).unwrap_or_default();
+                log_question.push_str(&format!("{name} question: {} | {} | {} | {of} | {row} | {}\n", window.get_block_asking() || window.get_confirming(), window.get_block_name(), window.get_block_text(), window.get_status_button()));
+                if window.get_view() == 1 || name.contains("setting") || name.contains("allow") {
+                    log_question.push_str(&format!("{name} port: {} | {} | {} | {} | {}\n", window.get_port_link().app, window.get_port_offer(), window.get_port_reach(), window.get_port_offer_note().replace('\n', " "), window.get_stopped_devices()));
+                }
+                let shield = if window.get_shield_on() { format!(" | shield {:?}", [window.get_shield_search().on, window.get_shield_widgets().on, window.get_shield_feedback().on]) } else { String::new() };
+                let _ = say.send(log_question + &format!("{name}: {} | {}{shield}\n{name} status: {} | {} | {}\n", words.join(" | ").replace('\n', " "), held.join(", "), window.get_headline(), window.get_subline(), if window.get_welcome() { "asking" } else { "open" }));
+                picture(&window, &name.replace(' ', "-"));
+            });
+            log += &said.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
+            if name == "turned on" {
+                fs::write(folder().join("turned-on.txt"), &log).unwrap();
+            }
+        }
+        fs::write(folder().join("guard.txt"), log).unwrap();
+        let _ = slint::invoke_from_event_loop(|| slint::quit_event_loop().unwrap());
+    });
+    slint::run_event_loop()
+}
+
+#[cfg(feature = "software")]
+fn draw(window: &MainWindow) {
+    window.window().take_snapshot().expect("drawing");
+    slint::platform::update_timers_and_animations();
+    window.window().take_snapshot().expect("drawing");
+}
+
+#[cfg(feature = "software")]
+fn press(window: &MainWindow, key: slint::platform::Key) {
+    let text: slint::SharedString = key.into();
+    for event in [slint::platform::WindowEvent::KeyPressed { text: text.clone() }, slint::platform::WindowEvent::KeyReleased { text }] {
+        let _ = window.window().dispatch_event_with_result(event);
+    }
+    draw(window);
+}
+
+/// The menu of this app's row on My data, wherever the row is.
+#[cfg(feature = "software")]
+fn menu_of(window: &MainWindow, app: i32) {
+    let size = window.window().size().to_logical(window.window().scale_factor());
+    draw(window);
+    for y in (150..size.height as i32 - 20).step_by(12) {
+        right_click(window, size.width - 200.0, y as f32);
+        draw(window);
+        if window.get_menu_app() == app {
+            return;
+        }
+        window.invoke_close_question();
+        draw(window);
+    }
+}
+
+/// Opens the first port of this app.
+#[cfg(feature = "software")]
+fn port_of(window: &MainWindow, name: &str) {
+    use slint::Model;
+    draw(window);
+    if let Some(row) = window.get_port_rows().iter().find(|row| row.kind == 1 && row.name.to_lowercase().replace(' ', "_").contains(name)) {
+        window.invoke_choose_port(row.index, 0);
+    }
+}
+
+/// A click on the switch of this app's row, wherever the row is.
+#[cfg(feature = "software")]
+fn switch_of(window: &MainWindow, app: i32) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let size = window.window().size().to_logical(window.window().scale_factor());
+    let name = items().iter().find(|item| item.app.id == app).map(|item| item.app.name.clone()).unwrap_or_default();
+    draw(window);
+    for y in (150..size.height as i32 - 20).step_by(6) {
+        let (position, button) = (slint::LogicalPosition::new(size.width - 56.0, y as f32), PointerEventButton::Left);
+        for event in [WindowEvent::PointerMoved { position }, WindowEvent::PointerPressed { position, button }, WindowEvent::PointerReleased { position, button }] {
+            let _ = window.window().dispatch_event_with_result(event);
+        }
+        draw(window);
+        if window.get_block_asking() && window.get_block_name() == name {
+            // Back on the same switch, without a click.
+            window.invoke_close_question();
+            draw(window);
+            let _ = window.window().dispatch_event_with_result(WindowEvent::PointerMoved { position });
+            draw(window);
+            fs::write(folder().join("held.txt"), window.get_list_held().to_string()).unwrap();
+            window.invoke_flip(app);
+            draw(window);
+            return;
+        }
+        window.invoke_close_question();
+        window.set_open(-1);
+        draw(window);
+    }
+}
+
+/// The panel about a signature, with made-up facts.
+fn prove(window: &MainWindow, mark: i32, title: &str, words: &str, facts: &[(&str, &str)]) {
+    let facts: Vec<_> = facts.iter().map(|&(name, value)| crate::LinkFact { name: name.into(), value: value.into() }).collect();
+    let note = if facts.len() > 1 { "This doesn't prove that the file is safe." } else { "" };
+    window.set_proof(crate::Proof { title: title.into(), words: words.into(), mark, note: note.into(), certificate: facts.len() > 1, folder: true, facts: slint::ModelRc::new(slint::VecModel::from(facts)) });
+    window.set_proving(true);
+    window.global::<crate::Theme>().set_asking(true);
+}
 
 fn right_click(window: &MainWindow, x: f32, y: f32) {
     use slint::platform::{PointerEventButton, WindowEvent};
@@ -593,6 +981,8 @@ fn shoot(
     if name == SCREENS[0].0 {
         window.set_open(-1);
         window.set_saving(false);
+        window.set_welcome(false);
+        window.set_welcome_block(false);
         window.global::<crate::Theme>().set_asking(false);
         window.set_unknown_only(false);
         window.invoke_show_list(false);
@@ -714,16 +1104,48 @@ fn keys() -> Result<(), PlatformError> {
         let tab = || press(Key::Tab.into());
         let enter = || press(Key::Return.into());
         let mut log = String::new();
-        // Order: Activity, Ports, Settings, Save report, Apps, List, search, All, Blocked, Hidden, Hide verified,
+        // The start screen: Down to the other choice, Tab to Start, and Escape as if closed.
+        let began = Rc::new(RefCell::new(Vec::new()));
+        let (weak, all) = (window.as_weak(), began.clone());
+        window.on_begin(move |block| {
+            all.borrow_mut().push(block);
+            crate::end_welcome(&weak.unwrap());
+        });
+        for keys in [&[Key::DownArrow, Key::Tab, Key::Return][..], &[Key::DownArrow, Key::UpArrow, Key::Tab, Key::Return], &[Key::DownArrow, Key::Escape]] {
+            window.set_welcome_block(false);
+            crate::welcome(&window);
+            for &key in keys {
+                window.window().take_snapshot().expect("start");
+                slint::platform::update_timers_and_animations();
+                press(key.into());
+            }
+            window.window().take_snapshot().expect("end");
+        }
+        log += &format!("start screen: {:?} (want true, false, false)\n", began.borrow());
+        window.window().take_snapshot().expect("window");
+        // Order: Activity, My data, Ports, Settings, Save report, Show it, Apps, List, search, All, Blocked, Hidden, Hide verified,
         // Busiest first, Name, Groups, four times, their sum, the chart, a note's two, first app.
         tab();
         tab();
         enter();
-        log += &format!("Tab, Tab, Enter: view {} (want 1, Ports)\n", window.get_view());
+        log += &format!("Tab, Tab, Enter: view {} (want 3, My data)\n", window.get_view());
         press(Key::Backtab.into());
         enter();
         log += &format!("Shift+Tab, Enter: view {} (want 0)\n", window.get_view());
-        (0..6).for_each(|_| tab());
+        // As between two real key presses.
+        let turn = || (0..6).for_each(|_| {
+            window.window().take_snapshot().expect("window");
+            std::thread::sleep(Duration::from_millis(5));
+            slint::platform::update_timers_and_animations();
+        });
+        (0..5).for_each(|_| tab());
+        turn();
+        enter();
+        turn();
+        log += &format!("Show it, Enter: details of {} (want 4)\n", window.get_open());
+        window.set_open(-1);
+        turn();
+        (0..3).for_each(|_| tab());
         press("st".into());
         log += &format!("typed in search: '{}' (want 'st')\n", window.get_query());
         press(Key::Escape.into());
@@ -792,7 +1214,7 @@ fn keys() -> Result<(), PlatformError> {
             log += "(want (4, false, true) twice, (-1, true, true), (-1, false, false))\n";
             // The question about the VPN: Escape and Enter both keep it on.
             window.set_open(-1);
-            let mullvad = self::items().into_iter().find(|item| item.app.name == crate::sample::MULLVAD).expect("Mullvad").app.id;
+            let mullvad = 5;
             for (name, key) in [("Escape", Key::Escape), ("Enter", Key::Return)] {
                 window.invoke_flip(mullvad);
                 let asked = window.global::<crate::Theme>().get_asking();
@@ -982,6 +1404,153 @@ fn doors() -> Result<(), PlatformError> {
     slint::run_event_loop()
 }
 
+/// Skipping the VPN for one app, by pointer, by keyboard and from the details. The tool is a
+/// made-up one, named in ALEFWALL_TRIAL_VPN.
+#[cfg(feature = "software")]
+fn skips() -> Result<(), PlatformError> {
+    use slint::{LogicalPosition, SharedString, platform::{Key, PointerEventButton, WindowEvent}};
+    let (window, _) = open(true, 10, from(), Some(&folder()))?;
+    window.show()?;
+    window.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    if let Some((w, h)) = env::var("ALEFWALL_TRIAL_SIZE").ok().and_then(|size| size.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))) {
+        window.window().set_size(PhysicalSize::new(w, h));
+    }
+    window.invoke_refresh();
+    let weak = window.as_weak();
+    let log = Rc::new(RefCell::new(String::new()));
+    let draw = |window: &MainWindow| {
+        window.window().take_snapshot().expect("drawing");
+        slint::platform::update_timers_and_animations();
+        window.window().take_snapshot().expect("drawing");
+    };
+    let press = move |window: &MainWindow, key: Key| {
+        let text: SharedString = key.into();
+        window.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.window().dispatch_event(WindowEvent::KeyReleased { text });
+        draw(window);
+    };
+    let click = move |window: &MainWindow, x: f32, y: f32| {
+        let (position, button) = (LogicalPosition::new(x, y), PointerEventButton::Left);
+        for event in [WindowEvent::PointerMoved { position }, WindowEvent::PointerPressed { position, button }, WindowEvent::PointerReleased { position, button }] {
+            window.window().dispatch_event(event);
+        }
+        draw(window);
+    };
+    // Each step, and what it leaves on the screen. The tool gets its time between them.
+    let mut steps: std::collections::VecDeque<(&'static str, Box<dyn Fn(&MainWindow)>)> = std::collections::VecDeque::new();
+    let menu = move |window: &MainWindow, name: &str| {
+        window.invoke_close_question();
+        draw(window);
+        let item = items().into_iter().find(|item| item.kind == 2 && item.app.name == name).unwrap_or_else(|| panic!("no {name} in {:?}", items().iter().map(|item| (item.kind, item.app.name.to_string())).collect::<Vec<_>>()));
+        let size = window.window().size().to_logical(window.window().scale_factor());
+        if size.width < 1000.0 {
+            let position = LogicalPosition::new(size.width - 60.0, size.height - 60.0);
+            window.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -(window.get_scrolled() + item.y - 100.0) });
+            draw(window);
+        }
+        // The words are in a column of their own, or under the name.
+        let xs = if size.width >= 1000.0 { [size.width - 230.0] } else { [300.0] };
+        for y in (150..size.height as i32 - 20).step_by(4) {
+            for x in xs {
+                if window.get_menu_app() != item.app.id {
+                    click(window, x, y as f32);
+                    if window.get_menu_app() != item.app.id && (window.get_menu_app() >= 0 || window.get_skip_asking() || window.get_open() >= 0) {
+                        // Another row, or a button on the way.
+                        window.invoke_close_question();
+                        window.set_open(-1);
+                        window.invoke_refresh();
+                        draw(window);
+                    }
+                }
+            }
+        }
+        window.set_open(-1);
+        window.invoke_refresh();
+        draw(window);
+    };
+    let is_open = |window: &MainWindow| window.get_menu_app() >= 0;
+    assert!(!is_open(&window));
+    steps.push_back(("start", Box::new(draw)));
+    steps.push_back(("menu-can", Box::new(move |w| menu(w, "Steam"))));
+    // The first of its lines has the keyboard.
+    steps.push_back(("question", Box::new(move |w| press(w, Key::Return))));
+    steps.push_back(("cancelled", Box::new(move |w| press(w, Key::Return))));
+    steps.push_back(("menu-again", Box::new(move |w| menu(w, "Steam"))));
+    steps.push_back(("question-again", Box::new(move |w| press(w, Key::Return))));
+    steps.push_back(("skipped", Box::new(move |w| { press(w, Key::DownArrow); press(w, Key::Return); })));
+    steps.push_back(("settings-list", Box::new(move |w| { w.set_view(2); draw(w); })));
+    steps.push_back(("settings-all", Box::new(move |w| { w.invoke_use_vpn_for_all(); w.set_view(0); w.invoke_refresh(); draw(w); })));
+    steps.push_back(("menu-listed", Box::new(move |w| menu(w, "League of Legends"))));
+    let details = move |window: &MainWindow, name: &str| {
+        window.invoke_close_question();
+        window.set_open(items().into_iter().find(|item| item.app.name == name).map_or(-1, |item| item.app.id));
+        window.invoke_refresh();
+        draw(window);
+    };
+    steps.push_back(("details-windows", Box::new(move |w| details(w, "Windows PowerShell"))));
+    steps.push_back(("details-can", Box::new(move |w| details(w, "Steam"))));
+    steps.push_back(("details-listed", Box::new(move |w| details(w, "League of Legends"))));
+    steps.push_back(("undone", Box::new(move |w| {
+        if w.get_current().skip == 2 { w.invoke_use_vpn(w.get_open()); }
+    })));
+    // With the keyboard alone: the row's menu has the same choice after "Search the web".
+    steps.push_back(("keyboard-menu", Box::new(move |w| {
+        w.set_open(-1);
+        w.invoke_refresh();
+        draw(w);
+        for _ in 0..30 {
+            press(w, Key::Tab);
+            press(w, Key::Menu);
+            if w.get_menu_app() >= 0 { break; }
+        }
+        press(w, Key::DownArrow);
+        press(w, Key::DownArrow);
+    })));
+    steps.push_back(("keyboard-question", Box::new(move |w| press(w, Key::Return))));
+    steps.push_back(("keyboard-escape", Box::new(move |w| press(w, Key::Escape))));
+    // The same from the My data page.
+    steps.push_back(("data-menu", Box::new(move |w| {
+        w.set_view(3);
+        w.set_data_by_app(true);
+        w.invoke_refresh();
+        draw(w);
+        let size = w.window().size().to_logical(w.window().scale_factor());
+        click(w, size.width * 0.7, 200.0);
+    })));
+    steps.push_back(("data-question", Box::new(move |w| { press(w, Key::DownArrow); press(w, Key::DownArrow); press(w, Key::Return); })));
+    steps.push_back(("data-escape", Box::new(move |w| press(w, Key::Escape))));
+    steps.push_back(("data-keyboard", Box::new(move |w| {
+        for _ in 0..30 {
+            press(w, Key::Tab);
+            press(w, Key::Menu);
+            if w.get_menu_app() >= 0 { break; }
+        }
+    })));
+    steps.push_back(("data-see", Box::new(move |w| press(w, Key::Return))));
+    fn go(weak: slint::Weak<MainWindow>, log: Rc<RefCell<String>>, mut steps: std::collections::VecDeque<(&'static str, Box<dyn Fn(&MainWindow)>)>) {
+        let window = weak.unwrap();
+        let Some((name, step)) = steps.pop_front() else {
+            fs::write(folder().join("skips-log.txt"), &*log.borrow()).unwrap();
+            slint::quit_event_loop().unwrap();
+            return;
+        };
+        step(&window);
+        Timer::single_shot(Duration::from_millis(900), move || {
+            let window = weak.unwrap();
+            let app = |id: i32| items().into_iter().find(|item| item.app.id == id && id >= 0).map(|item| item.app.name.to_string()).unwrap_or_default();
+            *log.borrow_mut() += &format!(
+                "{name}: menu of '{}', question {} '{}', dark {}, message '{}', details {} {}\n",
+                app(window.get_menu_app()), window.get_skip_asking(), window.get_skip_title(),
+                window.global::<crate::Theme>().get_asking(), window.get_toast(), window.get_current().skip, window.get_current().skip_why,
+            );
+            picture(&window, &format!("skips-{name}"));
+            go(weak, log, steps);
+        });
+    }
+    Timer::single_shot(Duration::from_millis(900), move || go(weak, log, steps));
+    slint::run_event_loop()
+}
+
 /// Goes down a long list with the arrow keys and with Tab, and back up. Rows are made
 /// only when they come into view, and the keyboard must not get lost on the way.
 #[cfg(feature = "software")]
@@ -1097,13 +1666,14 @@ fn next(cycle: usize, count: usize, log: Rc<RefCell<String>>) {
     let (window, _) = open(true, 10, from(), None).expect("window");
     window.show().expect("show");
     type Step = fn(&MainWindow);
-    const STEPS: [Step; 9] = [
+    const STEPS: [Step; 10] = [
         |w| w.window().set_size(PhysicalSize::new(760, 560)),
         |w| w.set_open(1),
         |w| w.window().set_size(PhysicalSize::new(1600, 1000)),
         |w| w.set_bars_kind(2),
         |w| w.set_hide_verified(true),
         |w| w.set_view(1),
+        |w| w.set_view(3),
         |w| w.set_view(2),
         |w| w.set_view(0),
         |w| w.set_open(-1),

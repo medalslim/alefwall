@@ -3,10 +3,14 @@
 
 use std::sync::TryLockError;
 
-use alefwall_core::{diary::Day, hours::Span};
+use alefwall_core::{
+    diary::Day,
+    hours::Span,
+    ways::{self, Ways},
+};
 use alefwall_watch::kept::History;
 
-use crate::{book::World, sample, when};
+use crate::{book::{Route, World}, sample, when};
 
 /// Which bars: 24 hours, a week, a month or a year.
 pub const SPANS: usize = 4;
@@ -17,6 +21,8 @@ pub struct Bar {
     pub span: Span,
     /// None if nothing was recorded then.
     pub moved: Option<Day>,
+    /// Which way it went, if that was recorded. Then it is all of `moved`.
+    pub ways: Option<Ways>,
     /// What stands under it, or nothing.
     pub label: String,
     pub name: String,
@@ -26,6 +32,8 @@ pub struct Bar {
 pub struct Past {
     history: Option<History>,
     pub all: Vec<Bar>,
+    /// A VPN was used in the last days, so which way things went is worth a colour.
+    pub vpn: bool,
     made: Option<(usize, u64)>,
     /// The time whose apps are listed. None is now.
     pub chosen: Option<Span>,
@@ -77,6 +85,39 @@ fn whole(all: &[Bar]) -> Option<Span> {
     }
 }
 
+/// Makes them add up to all that moved. What was counted before the ways were, or while they
+/// couldn't be saved, went nobody knows how.
+fn fill(mut went: Ways, moved: Day) -> Option<Ways> {
+    let told = ways::sum(&went);
+    if told.bytes() == 0 {
+        return None;
+    }
+    went[ways::UNCLEAR].add(Day { sent: moved.sent.saturating_sub(told.sent), received: moved.received.saturating_sub(told.received), ..Day::default() });
+    Some(went)
+}
+
+/// How much of it went this way, or None for nothing at all.
+pub fn share(ways: &Ways, way: usize) -> Option<String> {
+    percent(ways[way].bytes(), ways::sum(ways).bytes())
+}
+
+pub fn percent(part: u64, all: u64) -> Option<String> {
+    let (bytes, all) = (u128::from(part), u128::from(all));
+    match (bytes * 200).checked_div(all)?.div_ceil(2) {
+        _ if bytes == 0 => None,
+        100 if bytes < all => Some("over 99%".into()),
+        _ if bytes * 100 < all => Some("under 1%".into()),
+        share => Some(format!("{share}%")),
+    }
+}
+
+/// "87% through your VPN, 13% around it", for the line about a bar.
+pub fn went(ways: &Ways) -> String {
+    let used = ways[ways::THROUGH].bytes() > 0;
+    let names = ["through your VPN", if used { "around it" } else { "around your VPN" }, "with the VPN off", "in your home network", "can't tell", "through your private network"];
+    ways::ORDER.into_iter().filter_map(|way| Some(format!("{} {}", share(ways, way)?, names[way]))).collect::<Vec<_>>().join(", ")
+}
+
 /// "1.2 GB down, 30 MB up".
 pub fn words(moved: Day) -> String {
     match (moved.received, moved.sent) {
@@ -91,7 +132,7 @@ pub fn bytes(bytes: u64) -> String {
 
 impl Past {
     pub fn new(history: Option<History>) -> Self {
-        Self { history, all: Vec::new(), made: None, chosen: None, who: Vec::new(), told: None }
+        Self { history, all: Vec::new(), vpn: false, made: None, chosen: None, who: Vec::new(), told: None }
     }
 
     /// Reads the history again when a minute has passed or something else is asked for.
@@ -107,8 +148,10 @@ impl Past {
         let new = self.made != Some((kind, world.minute));
         if new {
             let spans = spans(kind, world.minute);
-            let moved = history.diary.bars(&spans.iter().map(|(span, ..)| *span).collect::<Vec<_>>());
-            self.all = spans.into_iter().zip(moved).map(|((span, label, name), moved)| Bar { span, moved, label, name }).collect();
+            let only: Vec<_> = spans.iter().map(|(span, ..)| *span).collect();
+            let (moved, went) = (history.diary.bars(&only), history.diary.ways(&only));
+            self.vpn = history.diary.knows_a_vpn();
+            self.all = spans.into_iter().zip(moved.into_iter().zip(went)).map(|((span, label, name), (moved, went))| Bar { span, moved, ways: moved.and_then(|moved| fill(went, moved)), label, name }).collect();
             self.made = Some((kind, world.minute));
         }
         if let Some(span) = self.chosen.filter(|&span| self.told != Some((span, world.minute))) {
@@ -189,6 +232,21 @@ pub fn made_up(world: &World) -> History {
             let bytes = moved(at, hour - back);
             diary.mark(&app.key, &app.file, &app.name, minute);
             diary.count(&app.key, minute, bytes / 12, bytes);
+            if back < 24 * 8 {
+                // One app goes around the VPN, it was off for some hours, some went between own devices, and a little is unclear.
+                let way = match (hour - back) % 24 {
+                    9 | 10 => ways::OPEN,
+                    _ if app.route == Route::Around => ways::AROUND,
+                    13 => ways::UNCLEAR,
+                    20 if at == 1 => ways::HOME,
+                    15 | 20 if at == 2 => ways::PRIVATE,
+                    16 => ways::PRIVATE,
+                    _ => ways::THROUGH,
+                };
+                let mut went = Ways::default();
+                went[way] = Day { sent: bytes / 12, received: bytes, ..Day::default() };
+                diary.went(minute, &went);
+            }
         }
         // Older days are packed as it goes, or a year of them all would need room at once.
         if back % (24 * 10) == 0 {
@@ -222,6 +280,29 @@ mod tests {
         for kind in 1..4 {
             assert!(of(kind).windows(2).all(|two| matches!((two[0].0, two[1].0), (Span::Days(_, to), Span::Days(from, _)) if from == to)));
         }
+    }
+
+    #[test]
+    fn the_ways_of_a_bar_add_up_to_it() {
+        let day = |sent, received| Day { sent, received, ..Day::default() };
+        let mut went_ways = Ways::default();
+        assert_eq!(fill(went_ways, day(1, 2)), None, "not recorded");
+        (went_ways[ways::THROUGH], went_ways[ways::AROUND]) = (day(0, 870), day(0, 130));
+        assert_eq!(went(&went_ways), "87% through your VPN, 13% around it");
+        let filled = fill(went_ways, day(50, 1_050)).unwrap();
+        assert_eq!((ways::sum(&filled), filled[ways::UNCLEAR]), (day(50, 1_050), day(50, 50)));
+        assert_eq!(fill(went_ways, day(0, 900)).unwrap()[ways::UNCLEAR], Day::default(), "never less than nothing");
+        went_ways[ways::THROUGH] = day(0, 1_000_000);
+        assert_eq!(went(&went_ways), "over 99% through your VPN, under 1% around it");
+        let mut only = Ways::default();
+        only[ways::OPEN] = day(5, 5);
+        assert_eq!(went(&only), "100% with the VPN off");
+        only[ways::AROUND] = day(5, 5);
+        assert_eq!(went(&only), "50% around your VPN, 50% with the VPN off");
+        only[ways::PRIVATE] = day(5, 5);
+        only[ways::OPEN] = Day::default();
+        assert_eq!(went(&only), "50% around your VPN, 50% through your private network");
+        assert_eq!(went(&Ways::default()), "");
     }
 
     #[test]

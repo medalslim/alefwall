@@ -22,6 +22,7 @@ use alefwall_watch::{
 use crate::{
     books::{Books, Seen},
     events::{self as windows, Events},
+    heard::HEARD,
     people,
 };
 
@@ -56,6 +57,7 @@ fn take(events: &mut Option<Events>, stop: bool, mine: &HashSet<IpAddr>, seen: &
     }
     let ended = !on.running();
     let (amounts, opened, flows, dropped, crowded) = on.take(mine);
+    seen.repeated = HEARD.lock().unwrap_or_else(PoisonError::into_inner).take_repeated();
     (seen.counting, seen.amounts, seen.opened, seen.flows, seen.crowded) = (true, amounts, opened, flows, crowded);
     // Whoever ended them, from here on nothing is counted.
     seen.missed |= dropped || ended && !stop;
@@ -120,7 +122,7 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
                 seen.opened = new.iter().flat_map(|(&pid, &count)| std::iter::repeat_n(place(pid), count)).flatten().collect();
             }
         }
-        let pids: HashSet<u32> = seen.amounts.keys().copied().chain(seen.opened.iter().map(|(pid, _)| *pid)).chain(seen.links.iter().map(|link| link.pid)).chain(locked(books).nameless()).collect();
+        let pids: HashSet<u32> = seen.amounts.keys().copied().chain(seen.opened.iter().map(|(pid, _)| *pid)).chain(seen.links.iter().map(|link| link.pid)).chain(locked(books).nameless()).chain(seen.repeated.keys().copied()).collect();
         let pids: HashSet<u32> = pids.into_iter().chain(seen.flows.keys().map(|ends| ends.pid)).chain(seen.listed.iter().flat_map(|listed| &listed.links).map(|(ends, _)| ends.pid)).collect();
         // Asked anew each time, because Windows uses process numbers again. One that has just
         // ended is still known from the look before.
@@ -136,8 +138,12 @@ pub fn run(books: &Arc<Mutex<Books>>, orders: &Receiver<Order>) {
             }
         }
         let known: Vec<u32> = seen.paths.iter().filter(|(_, path)| own.is(path)).map(|(pid, _)| *pid).collect();
+        search.know_mesh(seen.paths.iter().filter(|(_, path)| own.is_mesh(path)).map(|(pid, _)| *pid).collect());
         seen.carriers = search.look(&vpn, seen.flows.keys().map(|ends| (ends.pid, ends.local, ends.remote)), &known, |pid| paths.of(pid));
         seen.missed |= search.leave_out(&seen.carriers, &mut seen.amounts, &seen.flows);
+        seen.private = search.in_private();
+        seen.ways = search.ways(&seen.carriers, &seen.amounts, &seen.flows);
+        seen.places = search.places(&seen.carriers, &seen.amounts, &seen.flows);
         before.clone_from(&seen.paths);
         seen.sessions = pids.iter().filter_map(|pid| Some((*pid, *sessions.get(pid)?))).collect();
         let stranger = seen.sessions.values().any(|&session| !locked(books).knows_session(session));

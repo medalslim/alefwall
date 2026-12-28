@@ -17,6 +17,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
+pub mod guarding;
 pub mod mullvad;
 pub mod vpn;
 pub mod start;
