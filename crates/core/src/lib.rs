@@ -103,6 +103,37 @@ mod tests {
         assert!(script.contains("/PID") && !script.to_lowercase().contains("/im"));
     }
 
+    /// A person's own settings have no say in what runs as administrator.
+    #[test]
+    fn no_settings_for_cmd_reach_an_administrator_part() {
+        let files = [
+            include_str!("../../../Reset-Alefwall.cmd"), include_str!("../../../Add-Alefwall.cmd"), include_str!("../../../Remove-Alefwall.cmd"),
+            include_str!("../../../tools/program-files.ps1"), include_str!("../../../tools/installer.iss"),
+        ];
+        let mut starts = 0;
+        for (n, file) in files.iter().enumerate() {
+            for line in file.lines().map(|line| line.trim().to_lowercase()).filter(|line| !["rem ", "#", ";", "{"].iter().any(|start| line.starts_with(start))) {
+                assert!(!line.contains("for /f") && !line.contains("{cmd}"), "{line}");
+                assert!(n > 2 || !line.contains('|'), "{line}");
+                for (at, _) in line.match_indices("/c ").chain(line.match_indices("/k ")) {
+                    assert!(line[..at].ends_with("/d ") || line[..at].ends_with("/d /s "), "{line}");
+                    starts += 1;
+                }
+            }
+        }
+        assert_eq!(starts, 2, "the reset, and adding and removing");
+        // Both leave out the same settings for .NET.
+        let lists = [("for %%v in (", files[0]), ("$NetSettings = ", files[3])].map(|(start, file)| {
+            let line = file.lines().find_map(|line| line.strip_prefix(start)).expect(start);
+            line.split([' ', ',', '\'', ')']).map(str::trim).filter(|word| word.contains('_')).collect::<Vec<_>>()
+        });
+        let names = [
+            "COR_ENABLE_PROFILING", "COR_PROFILER", "COR_PROFILER_PATH", "COR_PROFILER_PATH_32", "COR_PROFILER_PATH_64",
+            "COMPLUS_Version", "COMPLUS_InstallRoot", "APPDOMAIN_MANAGER_ASM", "APPDOMAIN_MANAGER_TYPE",
+        ];
+        assert_eq!(lists, [names, names]);
+    }
+
     #[test]
     fn keys_never_change() {
         assert_eq!(PROVIDER_KEY, 0x9a429356_2049_4d34_abe2_25b73854998c);

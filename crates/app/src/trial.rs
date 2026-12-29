@@ -73,7 +73,7 @@ pub fn run() -> Result<(), PlatformError> {
         "report" => report(),
         "cycles" => cycles(),
         "stay" => {
-            let (window, traffic, _) = crate::prepare(&folder(), false, from())?;
+            let (window, traffic) = crate::prepare(&folder(), false, from())?;
             let _beat = crate::motion::start(&window, traffic);
             window.run()
         }
@@ -236,7 +236,7 @@ fn report() -> Result<(), PlatformError> {
         Win32::{Foundation::{LPARAM, WPARAM}, UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_COMMAND}},
         core::w,
     };
-    let (window, traffic, _) = crate::prepare(&folder(), false, from())?;
+    let (window, traffic) = crate::prepare(&folder(), false, from())?;
     let _beat = crate::motion::start(&window, traffic);
     // OK is 1 and Cancel is 2 in every such window.
     let press = |button: usize| {
@@ -410,7 +410,7 @@ fn folder() -> PathBuf {
 #[cfg(feature = "software")]
 type Screen = (&'static str, fn(&MainWindow));
 #[cfg(feature = "software")]
-const SCREENS: [Screen; 49] = [
+const SCREENS: [Screen; 50] = [
     ("activity", |w| {
         w.set_tech(false);
         w.set_order(0);
@@ -421,7 +421,7 @@ const SCREENS: [Screen; 49] = [
     ("bar", |w| {
         // The mouse on a bar in which everything occurs.
         let width = w.window().size().width as f32 / w.window().scale_factor();
-        let position = if width < 900.0 { slint::LogicalPosition::new(width * 0.608, 390.0) } else { slint::LogicalPosition::new(width * 0.83, 285.0) };
+        let position = slint::LogicalPosition::new(width * 0.8, 230.0);
         let _ = w.window().dispatch_event_with_result(slint::platform::WindowEvent::PointerMoved { position });
     }),
     ("hour", |w| {
@@ -578,14 +578,15 @@ const SCREENS: [Screen; 49] = [
         w.invoke_close_question();
         w.set_open(-1);
         w.invoke_refresh();
-        right_click(w, 380.0, 525.0);
+        let first = w.get_items().iter().find(|item| item.kind == 2).map_or(-1, |item| item.app.id);
+        menu_of(w, first);
     }),
     ("long-name", |w| {
         w.invoke_close_question();
         let items = w.get_items();
         // In a low window that row is below the edge, and only rows on screen are in the list.
-        let Some(at) = items.iter().position(|item| item.app.name == "Steam") else {
-            assert!((w.window().size().height as f32) < 700.0 * w.window().scale_factor(), "Steam");
+        let Some(at) = items.iter().position(|item| item.app.name == "Chrome") else {
+            assert!((w.window().size().height as f32) < 700.0 * w.window().scale_factor(), "Chrome");
             return;
         };
         let mut item = items.row_data(at).unwrap();
@@ -616,7 +617,13 @@ const SCREENS: [Screen; 49] = [
         w.set_saving(true);
         w.global::<crate::Theme>().set_asking(true);
     }),
+    ("show-menu", |w| {
+        w.set_saving(false);
+        w.set_open(-1);
+        w.invoke_open_drop(3, w.window().size().to_logical(w.window().scale_factor()).width - 160.0, 380.0);
+    }),
     ("status-help", |w| {
+        w.invoke_close_drop();
         w.invoke_close_question();
         w.set_open(-1);
         PRETEND.set(crate::live::Health::Away);
@@ -644,7 +651,7 @@ fn guard() -> Result<(), PlatformError> {
     let scale = number("ALEFWALL_TRIAL_SCALE").unwrap_or(1.0);
     let width = number("ALEFWALL_TRIAL_WIDTHS").unwrap_or(1200.0);
     let height = number("ALEFWALL_TRIAL_HEIGHT").unwrap_or(760.0);
-    let (window, traffic) = open(true, 10, from(), Some(&folder()))?;
+    let (window, traffic) = open(true, from(), Some(&folder()))?;
     window.global::<crate::Theme>().set_motion(false);
     let _ = window.window().dispatch_event_with_result(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale });
     window.window().set_size(PhysicalSize::new((width * scale) as u32, (height * scale) as u32));
@@ -887,7 +894,7 @@ fn switch_of(window: &MainWindow, app: i32) {
     let size = window.window().size().to_logical(window.window().scale_factor());
     let name = items().iter().find(|item| item.app.id == app).map(|item| item.app.name.clone()).unwrap_or_default();
     draw(window);
-    for y in (150..size.height as i32 - 20).step_by(6) {
+    for y in (330..size.height as i32 - 20).step_by(6) {
         let (position, button) = (slint::LogicalPosition::new(size.width - 56.0, y as f32), PointerEventButton::Left);
         for event in [WindowEvent::PointerMoved { position }, WindowEvent::PointerPressed { position, button }, WindowEvent::PointerReleased { position, button }] {
             let _ = window.window().dispatch_event_with_result(event);
@@ -943,7 +950,7 @@ fn shots() -> Result<(), PlatformError> {
         .map(|w| w.parse::<f32>().expect("width"))
         .flat_map(|width| SCREENS.into_iter().map(move |screen| (width, screen)))
         .collect();
-    let (window, traffic) = open(true, 10, from(), None)?;
+    let (window, traffic) = open(true, from(), None)?;
     // Blocked is blocked at once: no time passes between these pictures.
     window.global::<crate::Theme>().set_motion(false);
     let event = slint::platform::WindowEvent::ScaleFactorChanged {
@@ -1007,7 +1014,7 @@ fn shoot(
 #[cfg(feature = "software")]
 fn bench() -> Result<(), PlatformError> {
     use slint::platform::software_renderer::RepaintBufferType::{NewBuffer, ReusedBuffer};
-    let (window, traffic) = open(true, 10, from(), None)?;
+    let (window, traffic) = open(true, from(), None)?;
     window.show()?;
     let surface = headless::SCREEN.take().expect("screen");
     let mut screen = vec![slint::Rgb8Pixel::default(); 1200 * 760];
@@ -1082,7 +1089,7 @@ fn bench() -> Result<(), PlatformError> {
 /// Uses the app with Tab, Enter, the arrow keys and Escape alone.
 fn keys() -> Result<(), PlatformError> {
     use slint::{SharedString, platform::Key, platform::WindowEvent};
-    let (window, _) = open(true, 10, from(), None)?;
+    let (window, _) = open(true, from(), None)?;
     window.show()?;
     let weak = window.as_weak();
     Timer::single_shot(Duration::from_millis(500), move || {
@@ -1123,8 +1130,8 @@ fn keys() -> Result<(), PlatformError> {
         }
         log += &format!("start screen: {:?} (want true, false, false)\n", began.borrow());
         window.window().take_snapshot().expect("window");
-        // Order: Activity, My data, Ports, Settings, Save report, Show it, Apps, List, search, All, Blocked, Hidden, Hide verified,
-        // Busiest first, Name, Groups, four times, their sum, the chart, a note's two, first app.
+        // Order: Activity, My data, Ports, Settings, Show it, search, the time, its sum, the chart, a note's two,
+        // the order, what to show, first app.
         tab();
         tab();
         enter();
@@ -1138,44 +1145,48 @@ fn keys() -> Result<(), PlatformError> {
             std::thread::sleep(Duration::from_millis(5));
             slint::platform::update_timers_and_animations();
         });
-        (0..5).for_each(|_| tab());
+        (0..4).for_each(|_| tab());
         turn();
         enter();
         turn();
         log += &format!("Show it, Enter: details of {} (want 4)\n", window.get_open());
         window.set_open(-1);
         turn();
-        (0..3).for_each(|_| tab());
+        tab();
         press("st".into());
         log += &format!("typed in search: '{}' (want 'st')\n", window.get_query());
         press(Key::Escape.into());
         log += &format!("Escape: '{}' (want '')\n", window.get_query());
-        (0..4).for_each(|_| tab());
-        press(" ".into());
-        log += &format!(
-            "Space on Hide verified: {} (want true)\n",
-            window.get_hide_verified()
-        );
-        press(" ".into());
-        tab();
-        tab();
-        press(" ".into());
-        log += &format!("Space on Name: order {} (want 1)\n", window.get_order());
-        tab();
-        press(" ".into());
-        log += &format!("Space on Groups: order {} (want 2)\n", window.get_order());
-        tab();
-        tab();
-        press(" ".into());
-        log += &format!("Space on Week: {} bars (want 7)\n", window.get_bars().row_count());
-        // Past the two longer times and the sum, on the chart.
-        (0..4).for_each(|_| tab());
-        press(Key::LeftArrow.into());
-        press(Key::LeftArrow.into());
-        press(Key::Return.into());
+        let step = |key: Key| {
+            press(key.into());
+            turn();
+        };
+        let steps = |keys: &[Key]| keys.iter().for_each(|&key| step(key));
+        use Key::{Backtab, DownArrow as Down, Escape, LeftArrow, Return, Tab, UpArrow as Up};
+        steps(&[Tab, Return, Down, Return]);
+        log += &format!("Week from the list of times: {} bars, closed {} (want 7, true)\n", window.get_bars().row_count(), window.get_drop() == 0);
+        // Past its sum, on the chart.
+        steps(&[Tab, Tab, LeftArrow, LeftArrow, Return]);
         log += &format!("Left twice, Enter: bar {}, '{}' (want 4 and a day)\n", window.get_bar_chosen(), window.get_headline());
-        press(Key::Return.into());
+        step(Return);
         log += &format!("Enter again: bar {} (want -1)\n", window.get_bar_chosen());
+        // Past the note's two.
+        steps(&[Tab, Tab, Tab, Return, Down, Return]);
+        log += &format!("By name: order {} (want 1)\n", window.get_order());
+        steps(&[Return, Down, Return]);
+        log += &format!("In groups: order {} (want 2)\n", window.get_order());
+        steps(&[Tab, Return, Down, Down, Down, Down, Return]);
+        log += &format!("Hide verified: {} (want true)\n", window.get_hide_verified());
+        steps(&[Return, Up, Up, Return]);
+        log += &format!("Again: {} (want false)\n", window.get_hide_verified());
+        steps(&[Return, Down, Escape]);
+        log += &format!("Escape: list of choices {}, filter {} (want 0, 0)\n", window.get_drop(), window.get_filter());
+        steps(&[Return, Up, Return]);
+        log += &format!("As a list: {} (want true)\n", window.get_listing());
+        step(Return);
+        log += &format!("Enter goes back: {} (want false)\n", window.get_listing());
+        steps(&[Return, Escape]);
+        steps(&[Backtab, Backtab, Backtab, Backtab]);
         // On to the first heading, past the note. Folding keeps the keyboard there.
         press(Key::DownArrow.into());
         window.window().take_snapshot().expect("list");
@@ -1239,7 +1250,7 @@ fn keys() -> Result<(), PlatformError> {
 #[cfg(feature = "software")]
 fn rows() -> Result<(), PlatformError> {
     use slint::{LogicalPosition, SharedString, platform::{Key, PointerEventButton, WindowEvent}};
-    let (window, _) = open(false, 10, from(), Some(&folder()))?;
+    let (window, _) = open(false, from(), Some(&folder()))?;
     window.show()?;
     window.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
     window.invoke_show_list(true);
@@ -1318,7 +1329,7 @@ fn rows() -> Result<(), PlatformError> {
 #[cfg(feature = "software")]
 fn doors() -> Result<(), PlatformError> {
     use slint::{SharedString, platform::{Key, WindowEvent}};
-    let (window, _) = open(false, 10, from(), Some(&folder()))?;
+    let (window, _) = open(false, from(), Some(&folder()))?;
     window.show()?;
     window.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
     window.set_view(1);
@@ -1409,7 +1420,7 @@ fn doors() -> Result<(), PlatformError> {
 #[cfg(feature = "software")]
 fn skips() -> Result<(), PlatformError> {
     use slint::{LogicalPosition, SharedString, platform::{Key, PointerEventButton, WindowEvent}};
-    let (window, _) = open(true, 10, from(), Some(&folder()))?;
+    let (window, _) = open(true, from(), Some(&folder()))?;
     window.show()?;
     window.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
     if let Some((w, h)) = env::var("ALEFWALL_TRIAL_SIZE").ok().and_then(|size| size.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))) {
@@ -1443,13 +1454,11 @@ fn skips() -> Result<(), PlatformError> {
         draw(window);
         let item = items().into_iter().find(|item| item.kind == 2 && item.app.name == name).unwrap_or_else(|| panic!("no {name} in {:?}", items().iter().map(|item| (item.kind, item.app.name.to_string())).collect::<Vec<_>>()));
         let size = window.window().size().to_logical(window.window().scale_factor());
-        if size.width < 1000.0 {
-            let position = LogicalPosition::new(size.width - 60.0, size.height - 60.0);
-            window.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -(window.get_scrolled() + item.y - 100.0) });
-            draw(window);
-        }
-        // The words are in a column of their own, or under the name.
-        let xs = if size.width >= 1000.0 { [size.width - 230.0] } else { [300.0] };
+        let position = LogicalPosition::new(size.width - 60.0, size.height - 60.0);
+        window.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -(window.get_scrolled() + item.y - 100.0) });
+        draw(window);
+        // The words are under the name.
+        let xs = [if size.width >= 1000.0 { 320.0 } else { 280.0 }];
         for y in (150..size.height as i32 - 20).step_by(4) {
             for x in xs {
                 if window.get_menu_app() != item.app.id {
@@ -1556,7 +1565,7 @@ fn skips() -> Result<(), PlatformError> {
 #[cfg(feature = "software")]
 fn long() -> Result<(), PlatformError> {
     use slint::{SharedString, platform::Key, platform::WindowEvent};
-    let (window, _) = open(false, 10, from(), None)?;
+    let (window, _) = open(false, from(), None)?;
     window.show()?;
     window.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
     let tabs = |n: usize| vec![Key::Tab; n];
@@ -1585,7 +1594,7 @@ fn long() -> Result<(), PlatformError> {
         window.window().dispatch_event(WindowEvent::KeyReleased { text });
         if key == Key::Return {
             let (open, first) = (window.get_open(), -window.get_scrolled());
-            log += &format!("opened app {open} with the list at {first} (want 56, 176, 44)\n");
+            log += &format!("opened app {open} with the list at {first}\n");
         }
     });
     slint::run_event_loop()
@@ -1596,7 +1605,7 @@ fn long() -> Result<(), PlatformError> {
 fn safe() -> Result<(), PlatformError> {
     let _ = safety::Opening::begin(&folder());
     let (opening, unfinished) = safety::Opening::begin(&folder());
-    let (window, ..) = crate::prepare(&folder(), unfinished, from())?;
+    let (window, _) = crate::prepare(&folder(), unfinished, from())?;
     window.show()?;
     picture(&window, "safe-start");
     opening.finished();
@@ -1606,7 +1615,7 @@ fn safe() -> Result<(), PlatformError> {
 /// Closing starts the 3-second limit. The sleep stands for a freeze.
 #[cfg(feature = "software")]
 fn stuck() -> Result<(), PlatformError> {
-    let (window, ..) = crate::prepare(&folder(), false, from())?;
+    let (window, _) = crate::prepare(&folder(), false, from())?;
     window.show()?;
     let close = slint::platform::WindowEvent::CloseRequested;
     let _ = window.window().dispatch_event_with_result(close);
@@ -1663,7 +1672,7 @@ fn next(cycle: usize, count: usize, log: Rc<RefCell<String>>) {
         slint::quit_event_loop().unwrap();
         return;
     }
-    let (window, _) = open(true, 10, from(), None).expect("window");
+    let (window, _) = open(true, from(), None).expect("window");
     window.show().expect("show");
     type Step = fn(&MainWindow);
     const STEPS: [Step; 10] = [

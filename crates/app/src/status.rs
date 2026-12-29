@@ -52,7 +52,7 @@ fn blocking(seen: &Seen) -> Option<Status> {
     const NOT: &str = "Alefwall can't block right now";
     let status = match seen.guarding {
         Guarding::Away => return told(Bad, NOT, "The part that blocks isn't answering, so your apps may go online.", RESTART),
-        Guarding::Stranger { runs } => return told(Bad, if runs { "Alefwall can't reach the part that blocks" } else { NOT }, if runs { "Another program took its place. What was blocked stays blocked, but you can't change it here." } else { "Another program answered in place of the part that blocks." }, "Alefwall doesn't listen to that program. Restart the PC. If it happens again, check the PC with Windows Security."),
+        Guarding::Stranger { runs } => return told(Bad, if runs { "Alefwall can't reach the part that blocks" } else { NOT }, if runs { "Another program took its place. What was blocked may stay blocked, but you can't change it here." } else { "Another program answered in place of the part that blocks." }, "Alefwall doesn't listen to that program. Restart the PC. If it happens again, check the PC with Windows Security."),
         Guarding::Said(status) => status,
         Guarding::None | Guarding::Asking => return None,
     };
@@ -149,7 +149,7 @@ pub fn mode(guarding: Guarding, until: Option<u64>) -> String {
             State::On if status.mode == Mode::AskFirst => "Asking about new apps.".into(),
             State::On => match status.blocks.saturating_sub(status.unheld) {
                 0 if !status.shield.is_off() => "Only the privacy shield blocks.".into(),
-                0 => "No app is blocked yet.".into(),
+                0 => "No app is blocked.".into(),
                 1 => "Blocking 1 app.".into(),
                 more => format!("Blocking {more} apps."),
             },
@@ -285,7 +285,7 @@ mod tests {
     #[test]
     fn the_mode_is_said_in_plain_words() {
         let words = |state, blocks| mode(guard(state, None, blocks).guarding, None);
-        assert_eq!([words(State::Off, 3), words(State::On, 0), words(State::On, 1), words(State::On, 2)], ["Blocking is off.", "No app is blocked yet.", "Blocking 1 app.", "Blocking 2 apps."]);
+        assert_eq!([words(State::Off, 3), words(State::On, 0), words(State::On, 1), words(State::On, 2)], ["Blocking is off.", "No app is blocked.", "Blocking 1 app.", "Blocking 2 apps."]);
         assert!(mode(guard(State::Paused(60), None, 1).guarding, Some(870)).starts_with("Paused until "));
     }
 

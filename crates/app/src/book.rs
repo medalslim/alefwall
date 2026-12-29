@@ -138,6 +138,15 @@ impl App {
         }
     }
 
+    /// The line under its name: who signed it, or what there is to say instead.
+    pub fn signer(&self) -> String {
+        match &self.signature {
+            Signature::Valid(maker) => format!("Signed by {}", clean(maker)),
+            _ if self.maker.is_empty() => self.signature_text(),
+            _ => self.maker.clone(),
+        }
+    }
+
     /// The file's own words, always as such.
     pub fn claim(&self) -> String {
         if self.says.is_empty() { String::new() } else { format!("The file says: \u{201c}{}\u{201d}. There's no signature to prove it.", self.says) }
@@ -320,8 +329,10 @@ pub fn toggle(apps: &mut BTreeSet<String>, key: &str) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
     Chart,
-    /// The words above a part of the list. With `lanes` it says what those in its rows are.
-    Section { title: String, lanes: bool },
+    /// The words above the first part of the list, with what to show and in which order.
+    Head(String),
+    /// The words above another part.
+    Section(String),
     /// Something worth a look, by its position.
     Note(usize),
     Heading { group: Group, apps: usize, folded: bool },
@@ -330,7 +341,7 @@ pub enum Entry {
     Short(usize),
     /// An app and what it moved in the chosen time.
     Share(usize, Day),
-    /// Apps that are open but quiet.
+    /// Apps that do nothing right now.
     Fold { count: usize, shown: bool },
     /// Short lines, with a title or without.
     Words(String, Vec<String>),
@@ -339,14 +350,16 @@ pub enum Entry {
 impl Entry {
     pub fn height(&self) -> f32 {
         match self {
-            Self::Chart => 176.0,
-            Self::Section { title, .. } if title.is_empty() => 24.0,
-            Self::Section { .. } => 44.0,
+            Self::Chart => 226.0,
+            Self::Head(_) => 52.0,
+            Self::Section(_) => 44.0,
             Self::Note(_) => 92.0,
-            Self::Heading { .. } | Self::Short(_) => 36.0,
-            Self::App(_) | Self::Share(..) => 46.0,
+            Self::Heading { .. } => 36.0,
+            Self::Short(_) => 38.0,
+            Self::Share(..) => 46.0,
+            Self::App(_) => crate::traffic::ROW,
             Self::Fold { .. } => 40.0,
-            Self::Words(title, lines) => (if title.is_empty() { 20.0 } else { 46.0 }) + 20.0 * lines.len() as f32,
+            Self::Words(title, lines) => (if title.is_empty() { 20.0 } else { 58.0 }) + 20.0 * lines.len() as f32,
         }
     }
 }

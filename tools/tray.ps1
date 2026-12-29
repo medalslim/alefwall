@@ -60,7 +60,7 @@ try {
     # With a guard, which is off at first. The words of the icon before must not count for this one. The menu's third line turns it on, pauses and resumes.
     [FakeTaskbar]::Tip = ''; $env:ALEFWALL_TRIAL_GUARD = "$pipe-guard"; $guard = Start-Practice 'alefwall-guard.exe' "$pipe-guard"; Start-Sleep -Milliseconds 400
     $id = [TestDesktop]::Launch("$folder\alefwall-tray.exe"); $icons += $id; Wait-For { [FakeTaskbar]::Tip -match 'is off' }
-    foreach ($step in @('is on', '3ECF8E', '&Turn on', 'Turns itself off in a minute if nobody confirms it'), @('No app is blocked yet', '3ECF8E', '&Yes, keep blocking', 'Alefwall is on'), @('is paused', 'F2B63C', '&Pause for 5 minutes', 'Blocking is back in 5 minutes'), @('is on', '3ECF8E', '&Resume now', 'No app is blocked yet')) {
+    foreach ($step in @('is on', '3ECF8E', '&Turn on', 'Turns itself off in a minute if nobody confirms it'), @('No app is blocked', '3ECF8E', '&Yes, keep blocking', 'Alefwall is on'), @('is paused', 'F2B63C', '&Pause for 5 minutes', 'Blocking is back in 5 minutes'), @('is on', '3ECF8E', '&Resume now', 'No app is blocked')) {
         $said = [FakeTaskbar]::OpenMenu(300, 300, "$root\target\tray-menu-$($step[1]).png"); [FakeTaskbar]::Choose(3); Wait-For { [FakeTaskbar]::Tip -match $step[0] }; Start-Sleep -Milliseconds 200
         Check "'$($step[2])' in the menu" "$($said.Contains($step[2])) $([FakeTaskbar]::Tip.Contains($step[3])) $([FakeTaskbar]::Colour())" "True True $($step[1])"
     }

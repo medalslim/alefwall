@@ -261,7 +261,7 @@ impl Seen {
     fn known_trouble(&self) -> &'static str {
         match self.guarding {
             Guarding::Away => "The part of Alefwall that blocks isn't answering, so apps may not be blocked.",
-            Guarding::Stranger { runs: true } => "Another program took the place of the part that blocks. What was blocked stays blocked, but you can't change it here.",
+            Guarding::Stranger { runs: true } => "Another program took the place of the part that blocks. What was blocked may stay blocked, but you can't change it here.",
             Guarding::Stranger { runs: false } => "Another program answered in place of the part that blocks, so apps may not be blocked.",
             Guarding::Said(Status { state: State::Problem, .. }) => "Alefwall can't block right now, so apps may go online.",
             Guarding::Said(Status { notice: Some(notice), .. }) => match notice {

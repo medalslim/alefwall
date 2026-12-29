@@ -53,7 +53,7 @@ fn spans(kind: usize, now: u64) -> Vec<(Span, String, String)> {
             let label = match back {
                 0 => "Now".into(),
                 // Next to "Now" there is no room for another one.
-                2.. if at % 3 == 0 => clock(at),
+                3.. if at % 6 == 0 => clock(at),
                 _ => String::new(),
             };
             (Span::Hour(at), label, format!("{} to {}", clock(at), clock(at + 1)))
@@ -71,7 +71,7 @@ fn spans(kind: usize, now: u64) -> Vec<(Span, String, String)> {
         _ => (0..12).rev().map(|back| {
             let (from, to) = when::month(today, back);
             let (name, year) = when::month_name(from);
-            (Span::Days(from, to), name[..3].into(), format!("{name} {year}"))
+            (Span::Days(from, to), if back % 3 == 0 { name[..3].into() } else { String::new() }, format!("{name} {year}"))
         }).collect(),
     }
 }
@@ -96,11 +96,7 @@ fn fill(mut went: Ways, moved: Day) -> Option<Ways> {
     Some(went)
 }
 
-/// How much of it went this way, or None for nothing at all.
-pub fn share(ways: &Ways, way: usize) -> Option<String> {
-    percent(ways[way].bytes(), ways::sum(ways).bytes())
-}
-
+/// A share in whole numbers, or None for nothing at all.
 pub fn percent(part: u64, all: u64) -> Option<String> {
     let (bytes, all) = (u128::from(part), u128::from(all));
     match (bytes * 200).checked_div(all)?.div_ceil(2) {
@@ -111,11 +107,10 @@ pub fn percent(part: u64, all: u64) -> Option<String> {
     }
 }
 
-/// "87% through your VPN, 13% around it", for the line about a bar.
-pub fn went(ways: &Ways) -> String {
-    let used = ways[ways::THROUGH].bytes() > 0;
-    let names = ["through your VPN", if used { "around it" } else { "around your VPN" }, "with the VPN off", "in your home network", "can't tell", "through your private network"];
-    ways::ORDER.into_iter().filter_map(|way| Some(format!("{} {}", share(ways, way)?, names[way]))).collect::<Vec<_>>().join(", ")
+/// How much went each way, a line for each. The largest first would jump, so the order is fixed.
+pub fn split(went: &Ways) -> Vec<String> {
+    const NAMES: [&str; ways::WAYS] = ["Through your VPN", "Around your VPN", "With the VPN off", "In your home network", "Can't tell", "Through your private network"];
+    ways::ORDER.into_iter().filter(|&way| went[way].bytes() > 0).map(|way| format!("{}: {}", NAMES[way], words(went[way]))).collect()
 }
 
 /// "1.2 GB down, 30 MB up".
@@ -196,6 +191,17 @@ impl Past {
         })
     }
 
+    /// Which way the data of the chosen time went, as far as that was recorded.
+    pub fn split(&self) -> Vec<String> {
+        let Some(span) = self.chosen.filter(|_| self.vpn) else { return Vec::new() };
+        let all = self.whole() == Some(span);
+        let mut sum = Ways::default();
+        for ways in self.all.iter().filter(|bar| all || bar.span == span).filter_map(|bar| bar.ways) {
+            sum.iter_mut().zip(ways).for_each(|(sum, one)| sum.add(one));
+        }
+        split(&sum)
+    }
+
     /// The most that came and that went in one bar, for the one scale of both.
     pub fn most(&self) -> (u64, u64) {
         let most = |of: fn(&Day) -> u64| self.all.iter().filter_map(|bar| bar.moved.as_ref().map(of)).max().unwrap_or_default();
@@ -272,10 +278,10 @@ mod tests {
         let hours = of(0);
         assert_eq!((hours[23].1.as_str(), hours[22].1.as_str()), ("Now", ""));
         assert_eq!(hours[23].2, format!("{} to {}", when::clock(900), when::clock(960)));
-        assert_eq!(hours.iter().filter(|(_, label, _)| !label.is_empty()).count(), 8);
+        assert_eq!(hours.iter().filter(|(_, label, _)| !label.is_empty()).count(), 5);
         assert_eq!((of(1)[6].1.as_str(), of(1)[5].1.as_str(), of(1)[6].2.as_str()), ("Today", "Wed", "Thursday 31 December"));
         assert_eq!((of(2)[29].1.as_str(), of(2)[22].1.as_str()), ("Today", "24 Dec"));
-        assert_eq!((of(3)[11].2.as_str(), of(3)[0].1.as_str()), ("December 2026", "Jan"));
+        assert_eq!((of(3)[11].2.as_str(), of(3)[11].1.as_str(), of(3)[0].1.as_str()), ("December 2026", "Dec", ""));
         // They follow each other without a gap.
         for kind in 1..4 {
             assert!(of(kind).windows(2).all(|two| matches!((two[0].0, two[1].0), (Span::Days(_, to), Span::Days(from, _)) if from == to)));
@@ -288,21 +294,29 @@ mod tests {
         let mut went_ways = Ways::default();
         assert_eq!(fill(went_ways, day(1, 2)), None, "not recorded");
         (went_ways[ways::THROUGH], went_ways[ways::AROUND]) = (day(0, 870), day(0, 130));
-        assert_eq!(went(&went_ways), "87% through your VPN, 13% around it");
+        let mut larger = Ways::default();
+        (larger[ways::THROUGH], larger[ways::AROUND]) = (day(20_000_000, 870_000_000), day(0, 130_000));
+        assert_eq!(split(&larger), ["Through your VPN: 870 MB down, 20 MB up", "Around your VPN: 130 KB down, 0 KB up"]);
         let filled = fill(went_ways, day(50, 1_050)).unwrap();
         assert_eq!((ways::sum(&filled), filled[ways::UNCLEAR]), (day(50, 1_050), day(50, 50)));
         assert_eq!(fill(went_ways, day(0, 900)).unwrap()[ways::UNCLEAR], Day::default(), "never less than nothing");
-        went_ways[ways::THROUGH] = day(0, 1_000_000);
-        assert_eq!(went(&went_ways), "over 99% through your VPN, under 1% around it");
-        let mut only = Ways::default();
-        only[ways::OPEN] = day(5, 5);
-        assert_eq!(went(&only), "100% with the VPN off");
-        only[ways::AROUND] = day(5, 5);
-        assert_eq!(went(&only), "50% around your VPN, 50% with the VPN off");
-        only[ways::PRIVATE] = day(5, 5);
-        only[ways::OPEN] = Day::default();
-        assert_eq!(went(&only), "50% around your VPN, 50% through your private network");
-        assert_eq!(went(&Ways::default()), "");
+        assert_eq!(split(&filled).len(), 3);
+        assert!(split(&Ways::default()).is_empty());
+    }
+
+    #[test]
+    fn the_split_of_a_chosen_bar_is_all_of_it() {
+        let mut world = World::clone(&sample::first());
+        world.minute = NOW;
+        let mut past = Past::new(Some(made_up(&world)));
+        past.look(0, &world);
+        assert!(past.split().is_empty(), "nothing is chosen");
+        for bar in [20, 24] {
+            past.choose(Some(bar));
+            assert!(!past.split().is_empty(), "{bar}");
+        }
+        past.vpn = false;
+        assert!(past.split().is_empty(), "without a VPN there is only one way");
     }
 
     #[test]

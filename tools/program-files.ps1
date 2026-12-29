@@ -289,10 +289,12 @@ function Get-Order([string]$Script, [string]$What, [string]$Path, [string]$Sourc
         '& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($b))) -Part -Action ' + $What + ' -Target ' + (& $quote $Path) + ' -From ' + (& $quote $Source) + ' -Hashes ' + (& $quote ($Expected -join ',')) + $(if ($Everything) { ' -History' }) + $(if ($Again) { ' -Devices' })
     '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
 }
-# Through cmd.exe, which leaves out a person's settings for .NET before PowerShell starts.
+# Through cmd.exe, which leaves out a person's settings for .NET before PowerShell starts. Always
+# with /d and with no command inside "for /f".
+$NetSettings = 'COR_ENABLE_PROFILING', 'COR_PROFILER', 'COR_PROFILER_PATH', 'COR_PROFILER_PATH_32', 'COR_PROFILER_PATH_64', 'COMPLUS_Version', 'COMPLUS_InstallRoot', 'APPDOMAIN_MANAGER_ASM', 'APPDOMAIN_MANAGER_TYPE'
 function Invoke-Order([string]$Order, [bool]$AsAdministrator) {
     $cmd = Join-Path $System 'cmd.exe'; $windows = Split-Path $System
-    $clear = "set `"ComSpec=$cmd`" & set `"SystemRoot=$windows`" & set `"windir=$windows`" & (for %p in (COR_ COMPLUS_ DOTNET_) do @for /f `"delims==`" %v in ('set %p 2^>nul') do @set `"%v=`")"
+    $clear = "set `"ComSpec=$cmd`" & set `"SystemRoot=$windows`" & set `"windir=$windows`" & " + (($NetSettings | ForEach-Object { "set `"$_=`"" }) -join ' & ')
     $order = "/d /s /c `"$clear & `"$(Join-Path $System 'WindowsPowerShell\v1.0\powershell.exe')`" $Order`""
     # Windows would cut a longer one.
     if ($order.Length -gt 8000) { return 6 }

@@ -483,7 +483,11 @@ impl Person {
             self.kept.unsaved = true;
         }
         for (key, did) in &apps {
-            if self.kept.diary.mark(key, &did.path, &self.name(key, &did.path), minute) {
+            // Windows also counts what an app only tried to send, so that alone isn't online.
+            let name = self.name(key, &did.path);
+            if did.links + did.opened == 0 && did.amount.down == 0 {
+                self.kept.diary.meet(key, &did.path, &name, minute);
+            } else if self.kept.diary.mark(key, &did.path, &name, minute) {
                 self.kept.unsaved = true;
             }
             let diary = &mut self.kept.diary;
@@ -829,6 +833,24 @@ mod tests {
         books.answer(ann, &Question::Bring { packed: false, from: 0, all: bytes.len() as u32, bytes });
         assert!(books.answer(ann, &Question::Brought).is_some());
         assert!(begin.elapsed().as_secs() < 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sending_without_an_answer_is_not_online() {
+        let (mut books, root) = books("no-answer");
+        books.welcome(ANN, 1).unwrap();
+        let (minute, app) = (local_minute(), key(Some(&ANNS.into()), 10));
+        let look = |time, down| Seen { minute, amounts: [(10, Amount { down, up: 70 })].into(), opened: vec![], links: vec![], ..seen(time) };
+        let kept = |books: &mut Books| {
+            books.save_all();
+            let diary = Diary::load(&home::history(&root, ANN)).0;
+            (diary.online_in(&app, minute), diary.today(&app, minute).sent)
+        };
+        books.write(&look(1, 0));
+        assert_eq!(kept(&mut books), (false, 70), "the amount still counts");
+        books.write(&look(2, 1));
+        assert_eq!(kept(&mut books), (true, 140));
         fs::remove_dir_all(root).unwrap();
     }
 

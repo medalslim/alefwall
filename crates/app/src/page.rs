@@ -2,13 +2,13 @@
 
 use std::{cell::{Cell, RefCell}, collections::BTreeSet, rc::Rc, time::Instant};
 
-use alefwall_core::{diary::Day, groups::Group, hours::Span, misused::Tool, verified::Signature, ways::{self, WAYS}};
+use alefwall_core::{diary::Day, groups::Group, hours::Span, misused::Tool, verified::Signature};
 use alefwall_tray::guarding::Guarding;
 use alefwall_watch::{flows::Unread, kept::History};
-use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
-    AppRow, Bar, BarKey, BarPart, Glass, Item, MainWindow, Place, Shared, Shield, Theme, Worry,
+    AppRow, Bar, Glass, Item, MainWindow, Place, Shared, Shield, Stretch, Theme, Worry,
     bars::{self, Past},
     book::{self, App, Entry, Filter, Note, Route, State, What, World},
     glass::Tone,
@@ -19,6 +19,7 @@ use crate::{
     sample,
     skip::{self, Skips},
     status::{self, Kind, Shown, Status},
+    strip::{self, Held},
     when,
 };
 
@@ -51,34 +52,12 @@ pub struct Page {
     worries: (i32, Vec<Note>),
     fine: Option<SharedFine>,
     skips: Skips,
+    held: Held,
     began: Instant,
     /// The bars that the window has, to send them only when they change.
-    drawn: RefCell<Vec<Drawn>>,
+    drawn: RefCell<Vec<Bar>>,
     /// Which items the window has: from, to, and the one that is to get the keyboard.
     seen: Cell<Option<(usize, usize, i32)>>,
-}
-
-/// A bar, its parts, and how much went each way, which can be compared.
-type Drawn = (Bar, Vec<BarPart>, Vec<SharedString>);
-
-/// Room for the line that says what the colours mean.
-const KEY: f32 = 18.0;
-
-/// For each way: its name, and the colours of what came and what went. Greys alone are too alike,
-/// so what isn't known has stripes and the private network has dots.
-const INKS: [(&str, u32, u32); WAYS] = [
-    ("Through VPN", 0x6EDC9A, 0x3B7552),
-    ("Around the VPN", 0x4C9BFF, 0x2C558A),
-    ("VPN off", 0xF5F5F7, 0x77777D),
-    ("Home network", 0x9A9AA0, 0x4C4C51),
-    ("Can't tell", 0x8E8E93, 0x5C5C61),
-    ("Private network", 0xC6C6CB, 0x63636A),
-];
-/// As they lie on each other, from the line outward.
-const PILE: [usize; WAYS] = [ways::THROUGH, ways::PRIVATE, ways::HOME, ways::OPEN, ways::UNCLEAR, ways::AROUND];
-
-fn ink(rgb: u32) -> Color {
-    Color::from_argb_encoded(0xFF00_0000 | rgb)
 }
 
 /// The demo's VPN can be off too, for its card about that.
@@ -144,7 +123,7 @@ pub fn skip(app: &App, world: &World, skips: &Skips) -> (i32, &'static str) {
 
 impl Page {
     pub fn new(rows: Rc<VecModel<Item>>, history: Option<History>, fine: Option<SharedFine>, skips: Skips) -> Self {
-        Self { status: RefCell::default(), items: Vec::new(), rows, order: Order::default(), past: Past::new(history), settled: Vec::new(), worries: (-1, Vec::new()), fine, skips, began: Instant::now(), drawn: RefCell::default(), seen: Cell::default() }
+        Self { status: RefCell::default(), items: Vec::new(), rows, order: Order::default(), past: Past::new(history), settled: Vec::new(), worries: (-1, Vec::new()), fine, skips, held: Held::default(), began: Instant::now(), drawn: RefCell::default(), seen: Cell::default() }
     }
 
     /// The person looked at a note and it is fine.
@@ -165,6 +144,7 @@ impl Page {
 
     pub fn forget(&mut self) {
         self.settled.clear();
+        self.held.forget();
         self.fine.iter().for_each(|fine| locked(fine).forget());
         self.past.again();
     }
@@ -201,6 +181,7 @@ impl Page {
         let held = window.get_list_held() || window.get_list_keyed();
         window.set_list_keyed(false);
         window.set_list_ask(window.get_list_ask().wrapping_add(1));
+        self.held.note(world.minute, world.apps.iter().filter(|app| state.blocks(app)).map(|app| &*app.key));
         self.order.sort(world, by, held, self.began.elapsed().as_secs_f64(), |app| state.blocks(app));
 
         let there = |settled: &(String, bool)| world.notes.iter().any(|note| world.apps[note.app].key == settled.0 && is_uploads(note) == settled.1);
@@ -235,7 +216,9 @@ impl Page {
                 id: i as i32,
                 name: app.name.as_str().into(),
                 icon_key: app.icon.as_str().into(),
-                maker: only(&app.maker),
+                maker: if details { app.signer().into() } else { SharedString::default() },
+                now: if details { now(app, state, self.order.quiet.contains(&i)).into() } else { SharedString::default() },
+                sum: if details { sum(app, blocked, route).into() } else { SharedString::default() },
                 doing: match window.get_vpn() {
                     _ if !demo => state.held.get(&app.key).unwrap_or(&app.doing),
                     _ if blocked && app.key != sample::HELPER => "Stopped by you",
@@ -299,7 +282,7 @@ impl Page {
         };
         let (query, verified) = (window.get_query(), window.get_hide_verified());
         let searching = !query.trim().is_empty();
-        let lists = [&self.order.active, &self.order.earlier, &self.order.quiet];
+        let lists = [&self.order.active, &self.order.quiet, &self.order.earlier];
         let count = |filter, verified| lists.into_iter().flatten().filter(|&&app| world.wanted(app, "", filter, verified, state)).count() as i32;
         // Also those that were never online: a rule must be easy to find again.
         let held_back = world.order.iter().filter(|&&app| state.lists(&world.apps[app])).count() as i32;
@@ -310,6 +293,7 @@ impl Page {
         if !window.get_counts().iter().eq(counts) {
             window.set_counts(ModelRc::new(VecModel::from(counts.to_vec())));
         }
+        window.set_look_count(notes.len() as i32);
         window.set_verified_count(all - count(Filter::All, true));
 
         let pick = |all: &[usize]| all.iter().copied().filter(|&app| world.wanted(app, &query, filter, verified, state)).collect::<Vec<_>>();
@@ -324,46 +308,62 @@ impl Page {
         let mut entries = vec![Entry::Chart];
         // What is blocked has often moved nothing, so that list is always the whole one.
         if let Some(span) = self.past.chosen.filter(|_| filter != Filter::Blocked) {
+            let split = self.past.split();
+            entries.extend((!split.is_empty()).then(|| Entry::Words("Which way it went".into(), split)));
             if self.past.whole() == Some(span) && kind < 2 && !everything {
                 let news = world.news(state, kind + 1);
                 entries.extend((!news.is_empty()).then(|| Entry::Words(["New today", "New this week"][kind].into(), news)));
             }
-            entries.push(Entry::Section { title: "Most data first".into(), lanes: false });
+            entries.push(Entry::Head("Most data first".into()));
             entries.extend(self.past.who.iter().filter(|(app, _)| world.wanted(*app, &query, filter, verified, state)).map(|&(app, moved)| Entry::Share(app, moved)));
         } else {
             if !everything && !notes.is_empty() {
                 let title = if notes.len() > NOTES { format!("Worth a look ({})", notes.len()) } else { "Worth a look".into() };
-                entries.push(Entry::Section { title, lanes: false });
+                entries.push(Entry::Section(title));
                 entries.extend((0..notes.len().min(NOTES)).map(Entry::Note));
             }
+            let title = match filter {
+                _ if searching => "Found",
+                Filter::Blocked if window.get_guard_there() && window.get_guard_light() == 0 => "Marked",
+                Filter::Blocked => "Blocked",
+                Filter::Hidden => "Hidden",
+                Filter::All if by == By::Groups => "All apps",
+                Filter::All => "Active now",
+            };
+            entries.push(Entry::Head(title.into()));
             if by == By::Groups {
                 let mut shown = pick(&world.order);
                 shown.retain(|&app| if everything { known(app) } else { world.apps[app].shown || state.blocks(&world.apps[app]) });
-                if !shown.is_empty() {
-                    entries.push(Entry::Section { title: String::new(), lanes: true });
-                }
                 entries.extend(world.grouped(&shown, searching, folded, state));
             } else {
-                let [active, mut earlier, quiet] = lists.map(|list| pick(list));
+                let [active, mut quiet, mut earlier] = lists.map(|list| pick(list));
                 if everything {
-                    earlier.extend(rest());
-                }
-                if !active.is_empty() {
-                    entries.push(Entry::Section { title: if filter == Filter::Blocked { "Blocked" } else { "Active now" }.into(), lanes: true });
+                    // All of them in one piece: somebody is looking for one.
                     entries.extend(active.into_iter().map(Entry::App));
-                }
-                if !earlier.is_empty() {
-                    entries.push(Entry::Section { title: "Earlier".into(), lanes: false });
-                    entries.extend(earlier.into_iter().map(Entry::Short));
-                }
-                if !quiet.is_empty() {
-                    let shown = everything || window.get_quiet_shown();
-                    entries.push(Entry::Fold { count: quiet.len(), shown });
-                    entries.extend(quiet.into_iter().filter(|_| shown).map(Entry::Short));
+                    entries.extend(quiet.drain(..).chain(earlier.drain(..)).chain(rest()).map(Entry::Short));
+                } else {
+                    let (blocked, active): (Vec<_>, Vec<_>) = active.into_iter().partition(|&app| state.blocks(&world.apps[app]));
+                    if active.is_empty() && !(blocked.is_empty() && quiet.is_empty() && earlier.is_empty()) {
+                        entries.push(Entry::Words(String::new(), vec!["Nothing much is going on.".into()]));
+                    }
+                    entries.extend(active.into_iter().map(Entry::App));
+                    if !blocked.is_empty() {
+                        entries.push(Entry::Section(format!("Blocked ({})", blocked.len())));
+                        entries.extend(blocked.into_iter().map(Entry::App));
+                    }
+                    if !quiet.is_empty() {
+                        entries.push(Entry::Section(format!("Online, but quiet ({})", quiet.len())));
+                        entries.extend(quiet.into_iter().map(Entry::Short));
+                    }
+                    if !earlier.is_empty() {
+                        let shown = window.get_quiet_shown();
+                        entries.push(Entry::Fold { count: earlier.len(), shown });
+                        entries.extend(earlier.into_iter().filter(|_| shown).map(Entry::Short));
+                    }
                 }
             }
         }
-        if entries.iter().all(|entry| matches!(entry, Entry::Chart | Entry::Section { .. } | Entry::Note(_))) {
+        if entries.iter().all(|entry| matches!(entry, Entry::Chart | Entry::Head(_) | Entry::Section(_) | Entry::Note(_))) {
             let words = match filter {
                 _ if searching => "No app with that name.",
                 Filter::Blocked => "Nothing is blocked.",
@@ -384,7 +384,6 @@ impl Page {
         for entry in &entries {
             let height = match entry {
                 Entry::Note(_) if window.get_narrow() => NARROW,
-                Entry::Chart if window.get_bars_key().row_count() > 0 => entry.height() + KEY,
                 _ => entry.height(),
             };
             let mut item = Item { y, height, app: AppRow { id: -1, ..AppRow::default() }, ..Item::default() };
@@ -406,7 +405,8 @@ impl Page {
                     open.push(*app);
                     tops.push(y);
                 }
-                Entry::Section { title, lanes } => (item.kind, item.title, item.look) = (3, title.into(), *lanes),
+                Entry::Section(title) => (item.kind, item.title) = (3, title.into()),
+                Entry::Head(title) => (item.kind, item.title) = (9, title.into()),
                 Entry::Note(at) => {
                     let note = notes[*at];
                     item.kind = 4;
@@ -419,10 +419,15 @@ impl Page {
                     item.kind = 5;
                     item.app = row(*app, false);
                     let of = &world.apps[*app];
+                    // Its way matters only if it isn't the usual one.
+                    let quiet = self.order.quiet.contains(app);
+                    item.look = quiet && of.route == Route::Around;
+                    item.folded = quiet;
                     item.note = match of.last {
+                        _ if quiet => "Online, but quiet".into(),
                         _ if !demo && let Some(words) = state.held.get(&of.key) => words.clone(),
+                        _ if of.online => "Waiting for others".into(),
                         Some(last) => when::ago(last, world.minute),
-                        None if of.online => "Open but quiet".into(),
                         None => "Not online".into(),
                     }
                     .into();
@@ -438,7 +443,7 @@ impl Page {
                 Entry::Fold { count, shown } => {
                     item.kind = 7;
                     item.folded = !shown;
-                    item.title = format!("{count} {}open but quiet", if entries.iter().any(|entry| matches!(entry, Entry::App(_) | Entry::Short(_))) { "more " } else { "" }).into();
+                    item.title = if *count == 1 { "1 other app, doing nothing now".into() } else { format!("{count} other apps, doing nothing now") }.into();
                 }
                 Entry::Words(title, lines) => (item.kind, item.title, item.note) = (8, title.into(), lines.join("\n").into()),
             }
@@ -446,7 +451,7 @@ impl Page {
             items.push(item);
         }
         // Where the arrow keys go from each: past everything that only stands there.
-        let stops: Vec<_> = (0..items.len()).filter(|&at| !matches!(items[at].kind, 3 | 4 | 8)).collect();
+        let stops: Vec<_> = (0..items.len()).filter(|&at| !matches!(items[at].kind, 3 | 4 | 8 | 9)).collect();
         for (at, item) in items.iter_mut().enumerate() {
             let next = stops.partition_point(|&stop| stop <= at);
             item.index = at as i32;
@@ -476,6 +481,13 @@ impl Page {
         if let Some(open) = usize::try_from(chosen).ok().filter(|&i| i < world.apps.len()) {
             window.set_current(row(open, true));
             let app = &world.apps[open];
+            let (pieces, [online, blocked]) = strip::strip(&app.hour, &self.held, &app.key, world.minute);
+            let hour: Vec<_> = pieces.into_iter().map(|piece| Stretch { from: piece.from, size: piece.size, blocked: piece.blocked }).collect();
+            if !window.get_hour().iter().eq(hour.iter().cloned()) {
+                window.set_hour(ModelRc::new(VecModel::from(hour)));
+            }
+            window.set_hour_online(online as i32);
+            window.set_hour_blocked(blocked as i32);
             window.set_current_known(self.fine.as_ref().is_some_and(|fine| locked(fine).has(&app.key, &app.print)));
             let place = |place: &book::Place| Place {
                 what: place.what.as_str().into(),
@@ -488,6 +500,13 @@ impl Page {
             // The same ones are left as they are, or the panel would be made anew each second.
             if !window.get_places().iter().eq(places.iter().cloned()) {
                 window.set_places(ModelRc::new(VecModel::from(places)));
+            }
+            // Only names, and each once.
+            let mut names: Vec<SharedString> = Vec::new();
+            app.places.iter().for_each(|place| if !names.iter().any(|name| **name == *place.what) { names.push(place.what.as_str().into()) });
+            names.truncate(3);
+            if !window.get_place_names().iter().eq(names.iter().cloned()) {
+                window.set_place_names(ModelRc::new(VecModel::from(names)));
             }
             let mine: Vec<Note> = notes.iter().filter(|note| note.app == open).map(|note| Note::clone(note)).collect();
             if self.worries != (chosen, mine.clone()) {
@@ -512,48 +531,25 @@ impl Page {
         let (down, up) = past.most();
         let all = (down as f64 + up as f64).max(1.0);
         let part = |bytes: u64| (bytes as f64 / all) as f32;
+        let amounts = |moved: Option<Day>| moved.map_or(["Not recorded".into(), String::new()], |moved| [format!("{} down", bars::bytes(moved.received)), format!("{} up", bars::bytes(moved.sent))]);
         let bar = |bar: &bars::Bar| {
             let look = notes.iter().any(|note| bars::holds(bar.span, note.minute));
-            let ways = bar.ways.filter(|_| past.vpn);
-            let mut parts = Vec::new();
-            for up in [false, true] {
-                let of = |day: Day| if up { day.sent } else { day.received };
-                let mut from = 0.0;
-                let mut add = |bytes: u64, ink, way| {
-                    if bytes > 0 {
-                        parts.push(BarPart { from, size: part(bytes), up, ink, unclear: way == Some(ways::UNCLEAR), dotted: way == Some(ways::PRIVATE) });
-                        from += part(bytes);
-                    }
-                };
-                match (&ways, bar.moved) {
-                    (Some(ways), _) => PILE.iter().for_each(|&way| add(of(ways[way]), ink(if up { INKS[way].2 } else { INKS[way].1 }), Some(way))),
-                    (None, Some(moved)) => add(of(moved), ink(if up { 0x77777D } else { 0xD6D6DA }), None),
-                    (None, None) => {}
-                }
-            }
-            let went = ways.map(|ways| format!(" · {}", bars::went(&ways))).unwrap_or_default();
-            let drawn = Bar {
-                parts: ModelRc::default(),
-                shares: ModelRc::default(),
+            let [came, went] = amounts(bar.moved);
+            Bar {
                 down: bar.moved.map_or(0.0, |moved| part(moved.received)),
                 up: bar.moved.map_or(0.0, |moved| part(moved.sent)),
                 unknown: bar.moved.is_none(),
                 look: look && bar.moved.is_some(),
                 label: bar.label.as_str().into(),
-                line: said(&bar.name, bar.moved),
-                // For screen readers. For the eye, the shares stand with the colours.
-                text: format!("{}: {}{went}{}", bar.name, bar.moved.map_or("not recorded".into(), bars::words), if look { ". Worth a look" } else { "" }).into(),
-            };
-            let shares = (0..WAYS).map(|way| ways.and_then(|ways| bars::share(&ways, way)).unwrap_or_default().into()).collect();
-            (drawn, parts, shares)
+                name: bar.name.as_str().into(),
+                came: came.into(),
+                went: went.into(),
+                text: format!("{}: {}{}", bar.name, bar.moved.map_or("not recorded".into(), bars::words), if look { ". Worth a look" } else { "" }).into(),
+            }
         };
-        let drawn: Vec<Drawn> = past.all.iter().map(bar).collect();
+        let drawn: Vec<Bar> = past.all.iter().map(bar).collect();
         if *self.drawn.borrow() != drawn || window.get_bars().row_count() != drawn.len() {
-            let bars = drawn.iter().map(|(bar, parts, shares)| Bar { parts: ModelRc::new(VecModel::from(parts.clone())), shares: ModelRc::new(VecModel::from(shares.clone())), ..bar.clone() });
-            window.set_bars(ModelRc::new(VecModel::from_iter(bars)));
-            let occurs = |way: usize| past.vpn && past.all.iter().filter_map(|bar| bar.ways).any(|ways| ways[way].bytes() > 0);
-            let key = ways::ORDER.into_iter().filter(|&way| occurs(way)).map(|way| BarKey { name: INKS[way].0.into(), way: way as i32, ink: ink(INKS[way].1), unclear: way == ways::UNCLEAR, dotted: way == ways::PRIVATE });
-            window.set_bars_key(ModelRc::new(VecModel::from_iter(key)));
+            window.set_bars(ModelRc::new(VecModel::from(drawn.clone())));
             self.drawn.replace(drawn);
         }
         window.set_bar_chosen(match past.chosen {
@@ -563,10 +559,10 @@ impl Page {
             Some(span) => past.all.iter().position(|bar| bar.span == span).map_or(-2, |at| at as i32),
         });
         window.set_bars_base(if down == 0 && up == 0 { 0.7 } else { part(down) });
-        let most = |bytes: u64| if bytes < 1_000 { String::new() } else { bars::bytes(bytes) };
-        window.set_bars_down(most(down).into());
-        window.set_bars_up(most(up).into());
-        window.set_bars_total(said(LAST[kind], past.sum()));
+        let [came, went] = amounts(past.sum());
+        window.set_bars_name(LAST[kind].into());
+        window.set_bars_came(came.into());
+        window.set_bars_went(went.into());
     }
 
     /// The title and the line under it now: whether anything needs attention.
@@ -637,14 +633,14 @@ impl Page {
             let line = match live {
                 None => String::new(),
                 Some(live) if live.total.is_empty() => "Looking at your PC".into(),
-                Some(live) if live.unread == Unread::All => format!("Windows couldn't list the connections. Whole PC: {}", live.total),
-                Some(live) if live.unread == Unread::Some => format!("Only part of the connections could be read. Whole PC: {}", live.total),
-                Some(live) if live.missed[0] => format!("Some traffic was missed. Whole PC: {}", live.total),
-                Some(live) if live.twice => format!("With this VPN, amounts may be counted twice. Whole PC: {}", live.total),
-                Some(live) if live.private_twice => format!("Data in your private network may be counted twice. Whole PC: {}", live.total),
-                Some(live) => format!("Whole PC: {}", live.total),
+                Some(live) if live.unread == Unread::All => "Windows couldn't list the connections.".into(),
+                Some(live) if live.unread == Unread::Some => "Only part of the connections could be read.".into(),
+                Some(live) if live.missed[0] => "Some traffic was missed.".into(),
+                Some(live) if live.twice => "With this VPN, amounts may be counted twice.".into(),
+                Some(live) if live.private_twice => "Data in your private network may be counted twice.".into(),
+                Some(_) => String::new(),
             };
-            let active = self.order.active.iter().filter(|&&app| !state.blocks(&world.apps[app])).count();
+            let active = self.order.active.iter().chain(&self.order.quiet).filter(|&&app| !state.blocks(&world.apps[app])).count();
             return self.now(window, world, state, notes, active, line, about);
         };
         window.set_status_kind(-1);
@@ -653,9 +649,37 @@ impl Page {
     }
 }
 
-/// Where one line has no room for it, the amounts go below the time as a whole.
-fn said(time: &str, moved: Option<Day>) -> SharedString {
-    format!("{time}: {}", moved.map_or("not recorded".into(), bars::words).replace(' ', "\u{a0}")).into()
+/// What it is doing now, in one sentence.
+fn now(app: &App, state: &State, quiet: bool) -> String {
+    match state.held.get(&app.key) {
+        Some(words) if state.lists(app) => format!("{}.", words.trim_end_matches('.')),
+        _ if state.blocks(app) => "Blocked.".into(),
+        _ if state.marked.contains(&app.key) => "Marked, but not blocked yet.".into(),
+        _ if quiet => "Online, but quiet right now.".into(),
+        _ if app.online && !app.to.is_empty() => "Active right now.".into(),
+        _ if app.online => "Open, and waiting for others to connect.".into(),
+        _ => "Not online right now.".into(),
+    }
+}
+
+/// How much it moved today, and which way it goes. The way is only known for now, so the two
+/// are said apart.
+fn sum(app: &App, blocked: bool, route: Route) -> String {
+    let used = match &*app.used {
+        "" => String::new(),
+        "–" => "Next to nothing today.".into(),
+        used if app.steady.is_some() || app.both.is_some() => format!("{used} today."),
+        time => format!("Online for {time} today."),
+    };
+    let way = match route {
+        _ if blocked || !app.online => "",
+        Route::Through => "It goes through your VPN.",
+        Route::Around => "It goes around your VPN.",
+        Route::Private => "It goes through your private network.",
+        Route::Itself => "This is your VPN.",
+        Route::Late | Route::Set | Route::Open | Route::Near | Route::Unknown => "",
+    };
+    [&*used, way].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 const LAST: [&str; bars::SPANS] = ["Last 24 hours", "Last 7 days", "Last 30 days", "Last 12 months"];
@@ -667,10 +691,15 @@ fn name_of(span: Span) -> String {
     }
 }
 
+/// A title without its number.
+fn words(title: &str) -> &str {
+    title.split(" (").next().unwrap_or(title)
+}
+
 /// Which row it is, however its words change.
 fn same(old: &Item, new: &Item) -> bool {
     let of = |item: &Item| (item.kind, item.group, item.app.id, item.uploads);
-    of(old) == of(new) && (old.kind != 3 || old.title == new.title)
+    of(old) == of(new) && (old.kind != 3 || words(&old.title) == words(&new.title))
 }
 
 /// Only what came or went is made anew. The rest changes in place, which keeps the keyboard

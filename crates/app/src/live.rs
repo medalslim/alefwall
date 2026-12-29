@@ -353,7 +353,9 @@ impl Book {
         for (&pid, amount) in &look.counted.amounts {
             if let Some(at) = place(self, pid) {
                 amounts.entry(at).or_default().join(*amount);
-                self.known[at].online_at = Some(look.time);
+                if amount.down > 0 {
+                    self.known[at].online_at = Some(look.time);
+                }
             }
         }
         for (at, known) in self.known.iter_mut().enumerate() {
@@ -440,7 +442,7 @@ impl Book {
             };
             world.apps.iter().enumerate().filter_map(new).collect()
         });
-        let online = (0..self.known.len()).filter(|at| links.contains_key(at) || amounts.contains_key(at)).count();
+        let online = (0..self.known.len()).filter(|at| links.contains_key(at) || amounts.get(at).is_some_and(|amount| amount.down > 0)).count();
         world.live = Some(Live { vpn: look.status.vpn, vpn_went_off: look.went_off, vpn_known: look.vpn_known, two_vpns: look.two_vpns, twice: look.counted.on && look.carriers.unsure, private_twice: look.counted.on && look.counted.private, total: look.total.clone(), online, counting: look.counted.on, unread: look.unread, missed, data: counted });
         world
     }
@@ -499,8 +501,11 @@ fn describe(
     let (name, maker, signature) = identity(&known.key, path, about.as_ref(), checking, earlier.map(String::as_str));
 
     let moved = moved.copied().unwrap_or_default();
-    if (!links.is_empty() || moved != Amount::default()) && kept.diary.mark(&known.key, path, &name, look.minute) {
-        kept.unsaved = true;
+    // Windows also counts what an app only tried to send, so that alone isn't online.
+    if !links.is_empty() || moved.down > 0 {
+        kept.unsaved |= kept.diary.mark(&known.key, path, &name, look.minute);
+    } else if moved.up > 0 {
+        kept.diary.meet(&known.key, path, &name, look.minute);
     }
     if !links.is_empty() {
         let new = links.iter().map(|link| link.pid).collect::<HashSet<_>>().iter().filter_map(|pid| look.opened.get(pid)).sum();
@@ -1225,6 +1230,23 @@ mod tests {
         for range in 1..=2 {
             assert_eq!(world.news(&State::default(), range), Vec::<String>::new());
         }
+    }
+
+    #[test]
+    fn sending_without_an_answer_is_not_online() {
+        let look = |time: f64, down| Look {
+            paths: [(7, "C:\\a\\talk.exe".into())].into(),
+            counted: Counted { on: true, seconds: 1, amounts: [(7, Amount { down, up: 70 })].into(), ..Counted::default() },
+            time,
+            minute: 224_000_000,
+            ..Look::default()
+        };
+        let (mut book, mut kept) = (Book::default(), Kept::nowhere());
+        let world = book.write(&look(1.0, 0), &mut kept, |_| None);
+        let online = |world: &World| (world.apps[0].hour.last().copied(), world.live.as_ref().unwrap().online);
+        assert_eq!((online(&world), kept.diary.today(&world.apps[0].key, 224_000_000).sent), ((Some(0.0), 0), 70));
+        let world = book.write(&look(2.0, 9), &mut kept, |_| None);
+        assert_eq!(online(&world), (Some(0.2), 1));
     }
 
     #[test]

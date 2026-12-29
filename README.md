@@ -4,7 +4,7 @@ Alefwall is a personal firewall app for Windows 11, written in Rust. It shows wh
 internet, how much they send and receive, and what they are probably doing, in plain words. It can also
 block the apps you choose.
 
-**This is version 0.15.1. Blocking is off until you turn it on. It works beside Windows Firewall and doesn't
+**This is version 0.16.1. Blocking is off until you turn it on. It works beside Windows Firewall and doesn't
 replace it, so keep Windows Firewall on.** [What was checked in real use](docs/guard.md#checked-in-real-use), and what
 has automatic tests only.
 

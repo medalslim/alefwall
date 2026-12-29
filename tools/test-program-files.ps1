@@ -78,10 +78,10 @@ try {
     } finally { $env:PSModulePath = $usual; [IO.File]::Delete($mark) }
 
     # A person's settings for .NET, and for where Windows is, are left out too.
-    $said = "$root\settings.txt"; $planted = @{ COR_PROFILER = 'x'; COMPLUS_Test = 'a&b"c'; DOTNET_x = '1'; windir = $root; ComSpec = "$root\cmd.exe" }; $kept = @{}
+    $said = "$root\settings.txt"; $planted = @{ COR_PROFILER = 'x'; COR_ENABLE_PROFILING = '1'; APPDOMAIN_MANAGER_ASM = 'x'; APPDOMAIN_MANAGER_TYPE = 'y'; COMPLUS_Version = 'a&b"c'; windir = $root; ComSpec = "$root\cmd.exe" }; $kept = @{}
     try {
         foreach ($name in $planted.Keys) { $kept[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $planted[$name]) }
-        $ask = '[IO.File]::WriteAllText(''' + $said + ''', (@(Get-ChildItem env: | Where-Object Name -match "^(COR|COMPLUS|DOTNET)_").Count, $env:windir, $env:ComSpec -join "|")); exit 7'
+        $ask = '[IO.File]::WriteAllText(''' + $said + ''', (@(Get-ChildItem env: | Where-Object Name -match "^(COR|COMPLUS|APPDOMAIN)_").Count, $env:windir, $env:ComSpec -join "|")); exit 7'
         $code = Invoke-Order ('-NoProfile -NonInteractive -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($ask))) $false
     } finally { foreach ($name in $planted.Keys) { [Environment]::SetEnvironmentVariable($name, $kept[$name]) } }
     Check 'settings for .NET do not reach the administrator part' "$code $([IO.File]::ReadAllText($said))" "7 0|$(Split-Path $System)|$System\cmd.exe"
@@ -218,11 +218,11 @@ try {
     Check 'and the same counting session' (@($Sessions | Where-Object { -not $installer.Contains("`"$_`" -ets") }).Count) 0
 
     # Apps that skip the VPN because of Alefwall, with the made-up VPN tool of the test build.
-    $window = "$PSScriptRoot\..\target\trial\release\alefwall.exe"; $made = "$PSScriptRoot\..\target\debug\examples\made_up_vpn.exe"
-    if ((Test-Path $window) -and (Test-Path $made)) {
+    $window = "$PSScriptRoot\..\target\trial\release\alefwall.exe"
+    if (Test-Path $window) {
         $vpn = "$root\vpn"; [void][IO.Directory]::CreateDirectory($vpn)
-        Copy-Item $window "$vpn\alefwall.exe"; Copy-Item $made "$vpn\tool.exe"
-        $env:ALEFWALL_TRIAL_DIR = $vpn; $env:ALEFWALL_TRIAL_VPN = "$vpn\tool.exe"
+        Copy-Item $window "$vpn\alefwall.exe"
+        $env:ALEFWALL_TRIAL_DIR = $vpn; $env:ALEFWALL_TRIAL_VPN = $vpn
         $admin = ${function:Test-Administrator}; function Test-Administrator { $false }
         function Try-Undo($Answer, $Mood = '') {
             $script:reply = $Answer; $script:told = ''

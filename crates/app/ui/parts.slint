@@ -70,7 +70,6 @@ export global Glass {
     // What moves in the tube of a blocked app.
     pure callback busy(app: int, turn: int) -> bool;
     pure callback attempt(app: int, turn: int, width: float, scale: float) -> image;
-    pure callback hour(app: int, blocked: bool, width: float, height: float, scale: float) -> image;
 }
 
 // A piece of glass: a soft fill and a thin bright edge.
@@ -117,10 +116,13 @@ export component Press inherits Rectangle {
     border-color: #FFFFFF;
 
     accessible-role: button;
-    accessible-label: root.label;
+    // A screen reader can open what is expandable, but its wish to close it never gets here. So
+    // once it is open it is an ordinary button, which says that it is open.
+    accessible-label: root.expandable && root.expanded ? root.label + ". Open" : root.label;
     accessible-description: root.hint;
-    accessible-expandable: root.expandable;
-    accessible-expanded: root.expanded;
+    accessible-expandable: root.expandable && !root.expanded;
+    accessible-expanded: false;
+    accessible-action-expand => { root.activated(); }
     accessible-item-selected: root.chosen;
     accessible-action-default => { root.activated(); }
 
@@ -217,8 +219,10 @@ export component Switch inherits Rectangle {
     in property <string> label;
     in property <string> hint;
     callback flip();
+    // Less in a low row.
+    in property <length> tall: 44px;
     width: 48px;
-    height: 44px;
+    height: root.tall;
     accessible-role: switch;
     accessible-label: root.label;
     accessible-description: root.hint;
@@ -227,7 +231,7 @@ export component Switch inherits Rectangle {
     accessible-action-default => { root.press(); }
     if keys.has-focus: Rectangle {
         x: -4px;
-        y: 5px;
+        y: (root.tall - 34px) / 2;
         width: 56px;
         height: 34px;
         border-radius: 17px;
@@ -242,7 +246,7 @@ export component Switch inherits Rectangle {
     animate knob { duration: Theme.motion && root.pressed == root.app ? 380ms : 0ms; easing: cubic-bezier(0.3, 1.4, 0.5, 1); }
     Image {
         accessible-role: none;
-        y: 9px;
+        y: (root.tall - 26px) / 2;
         width: 48px;
         height: 26px;
         source: Glass.switch(root.knob, touch.has-hover, 1px / 1phx);

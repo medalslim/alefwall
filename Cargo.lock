@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "alefwall"
-version = "0.15.1"
+version = "0.16.1"
 dependencies = [
  "alefwall-core",
  "alefwall-counter",
@@ -175,14 +175,14 @@ dependencies = [
 
 [[package]]
 name = "alefwall-core"
-version = "0.15.1"
+version = "0.16.1"
 dependencies = [
  "windows 0.101.0",
 ]
 
 [[package]]
 name = "alefwall-counter"
-version = "0.15.1"
+version = "0.16.1"
 dependencies = [
  "alefwall-core",
  "embed-resource",
@@ -191,14 +191,14 @@ dependencies = [
 
 [[package]]
 name = "alefwall-engine"
-version = "0.15.1"
+version = "0.16.1"
 dependencies = [
  "alefwall-rules",
 ]
 
 [[package]]
 name = "alefwall-guard"
-version = "0.15.1"
+version = "0.16.1"
 dependencies = [
  "alefwall-core",
  "alefwall-counter",
@@ -214,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "alefwall-probe"
-version = "0.15.1"
+version = "0.16.1"
 dependencies = [
  "alefwall-engine",
  "alefwall-guard",
@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "alefwall-recovery"
-version = "0.15.1"
+version = "0.16.1"
 dependencies = [
  "alefwall-core",
  "embed-resource",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "alefwall-rules"
-version = "0.15.1"
+version = "0.16.1"
 dependencies = [
  "alefwall-core",
  "serde",
@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "alefwall-service"
-version = "0.15.1"
+version = "0.16.1"
 dependencies = [
  "alefwall-core",
  "alefwall-counter",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "alefwall-tray"
-version = "0.15.1"
+version = "0.16.1"
 dependencies = [
  "alefwall-core",
  "alefwall-guard",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "alefwall-watch"
-version = "0.15.1"
+version = "0.16.1"
 dependencies = [
  "alefwall-core",
  "windows 0.101.0",
@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "alefwall-wfp"
-version = "0.15.1"
+version = "0.16.1"
 dependencies = [
  "alefwall-core",
  "alefwall-engine",

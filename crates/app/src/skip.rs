@@ -4,7 +4,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    ffi::OsStr,
     fs::{self, File},
     io::{Read, Write},
     os::windows::{fs::OpenOptionsExt, process::CommandExt},
@@ -145,7 +144,7 @@ const NEW: &str = "skips.new";
 pub struct Skips {
     ours: Arc<Mutex<Ours>>,
     file: Option<PathBuf>,
-    /// A made-up tool, for tests only.
+    /// The folder of a made-up tool, for tests only.
     #[cfg(any(test, feature = "trial"))]
     pretend: Option<PathBuf>,
 }
@@ -192,9 +191,7 @@ impl Skips {
         #[cfg(any(test, feature = "trial"))]
         {
             // A test never gets to the real one.
-            let program = self.pretend.clone().ok_or(NOT_ITS_OWN)?;
-            let _held = File::open(&program).map_err(|_| NOT_ITS_OWN)?;
-            Ok(Tool { program, _held })
+            self.pretend.clone().filter(|folder| folder.is_dir()).map(|program| Tool { program }).ok_or(NOT_ITS_OWN)
         }
         #[cfg(not(any(test, feature = "trial")))]
         {
@@ -332,6 +329,7 @@ fn short(path: &str) -> &str {
 
 struct Tool {
     program: PathBuf,
+    #[cfg(not(any(test, feature = "trial")))]
     _held: File,
 }
 
@@ -346,38 +344,79 @@ impl Tool {
         mullvad::read_split(&self.run(&["split-tunnel", "get"])?)
     }
 
-    /// Starts the tool itself, never a shell, with each argument as it is. It gets nothing
-    /// from this program's environment, because anyone can change that, but Windows' folder.
-    fn run(&self, arguments: &[impl AsRef<OsStr>]) -> Option<String> {
-        let folder = self.program.parent()?;
-        let mut child = Command::new(&self.program)
-            .args(arguments)
-            .env_clear()
-            .env("SystemRoot", alefwall_watch::apps::windows_folder())
-            .current_dir(folder)
-            .creation_flags(CREATE_NO_WINDOW.0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let out = child.stdout.take()?;
-        let answer = thread::spawn(move || {
-            let mut text = String::new();
-            out.take(1024 * 1024).read_to_string(&mut text).ok().map(|_| text)
-        });
-        let end = Instant::now() + PATIENCE;
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return answer.join().ok()?.filter(|_| status.success()),
-                Ok(None) if Instant::now() < end => thread::sleep(Duration::from_millis(10)),
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
+    fn run(&self, arguments: &[&str]) -> Option<String> {
+        #[cfg(any(test, feature = "trial"))]
+        return made_up::answer(&self.program, arguments);
+        #[cfg(not(any(test, feature = "trial")))]
+        start(&self.program, arguments, PATIENCE)
+    }
+}
+
+/// Starts the tool itself, never a shell, with each argument as it is. It gets nothing
+/// from this program's environment, because anyone can change that, but Windows' folder.
+#[cfg_attr(any(test, feature = "trial"), allow(dead_code))]
+fn start(program: &Path, arguments: &[&str], patience: Duration) -> Option<String> {
+    let mut child = Command::new(program)
+        .args(arguments)
+        .env_clear()
+        .env("SystemRoot", alefwall_watch::apps::windows_folder())
+        .current_dir(program.parent()?)
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let out = child.stdout.take()?;
+    let answer = thread::spawn(move || {
+        let mut text = String::new();
+        out.take(1024 * 1024).read_to_string(&mut text).ok().map(|_| text)
+    });
+    let end = Instant::now() + patience;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return answer.join().ok()?.filter(|_| status.success()),
+            Ok(None) if Instant::now() < end => thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
             }
         }
+    }
+}
+
+/// Stands in for the VPN's tool in tests. It notes how it was called and keeps its settings
+/// in a folder. No program is started.
+#[cfg(any(test, feature = "trial"))]
+mod made_up {
+    use std::{fs, io::Write, path::Path};
+
+    pub fn answer(folder: &Path, call: &[&str]) -> Option<String> {
+        let read = |name| fs::read_to_string(folder.join(name)).unwrap_or_default();
+        let mut calls = fs::File::options().create(true).append(true).open(folder.join("calls.txt")).ok()?;
+        writeln!(calls, "{}", call.join("\t")).ok()?;
+
+        let (mood, state) = (read("mood.txt"), read("state.txt"));
+        let mut lines = state.lines();
+        let (mut on, mut apps) = (lines.next() == Some("on"), lines.collect::<Vec<_>>());
+        match *call {
+            ["split-tunnel", "get"] if mood == "mute" => return None,
+            ["split-tunnel", "get"] => {
+                let list: String = apps.iter().map(|app| format!("    {app}\n")).collect();
+                return Some(format!("Split tunneling state: {}\nExcluded applications:\n{list}", if on { "on" } else { "off" }));
+            }
+            _ if mood == "lies" => return Some(String::new()),
+            _ if mood == "no" => return None,
+            ["split-tunnel", "set", _] if mood == "no set" => return None,
+            ["split-tunnel", "app", "remove", _] | ["split-tunnel", "set", "on"] if mood == "stuck" => return None,
+            ["split-tunnel", "app", "add", path] => apps.push(path),
+            ["split-tunnel", "app", "remove", path] => apps.retain(|app| *app != path),
+            ["split-tunnel", "set", to] => on = to == "on",
+            _ => return None,
+        }
+        let all: String = [if on { "on" } else { "off" }].iter().chain(&apps).map(|line| format!("{line}\n")).collect();
+        fs::write(folder.join("state.txt"), all).ok().map(|()| String::new())
     }
 }
 
@@ -514,7 +553,7 @@ mod tests {
 
     const GAME: &str = "Ünï & co %PATH%\\it's a \u{201c}game\u{201d} ^1 --help.exe";
 
-    /// A folder with a copy of the made-up tool, which writes down how it was called.
+    /// The folder of a made-up tool, which writes down how it was called.
     struct Made(PathBuf);
 
     impl Made {
@@ -522,15 +561,12 @@ mod tests {
             let folder = std::env::temp_dir().join(format!("alefwall-skip-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&folder);
             fs::create_dir_all(&folder).unwrap();
-            let test = std::env::current_exe().unwrap();
-            let built = test.ancestors().map(|folder| folder.join("examples/made_up_vpn.exe")).find(|file| file.is_file()).expect("cargo test builds the example");
-            fs::copy(built, folder.join("tool.exe")).unwrap();
             fs::write(folder.join("state.txt"), state).unwrap();
             Self(folder)
         }
 
         fn skips(&self) -> Skips {
-            Skips { pretend: Some(self.0.join("tool.exe")), ..Skips::open(Some(&self.0.join("person"))) }
+            Skips { pretend: Some(self.0.clone()), ..Skips::open(Some(&self.0.join("person"))) }
         }
 
         fn state(&self) -> String {
@@ -567,6 +603,39 @@ mod tests {
         assert_eq!(again.undo(game), Ok(()));
         assert_eq!(made.state(), "off\n");
         assert!(!made.skips().is_ours(game));
+    }
+
+    /// Windows' own programs show what arrives in one that is started.
+    #[test]
+    fn a_program_gets_each_argument_as_it_is_and_nothing_else() {
+        let system = Path::new(&alefwall_watch::apps::windows_folder()).join("System32");
+        let run = |name: &str, arguments: &[&str]| start(&system.join(name), arguments, PATIENCE);
+        let made = Made::new("start", "off\n");
+        let game = made.0.join(GAME);
+        fs::create_dir_all(game.parent().unwrap()).unwrap();
+        let other = made.0.join("it's");
+        fs::write(&game, "").and_then(|()| fs::write(&other, "")).unwrap();
+        let locked = |file: &Path| fs::metadata(file).unwrap().permissions().readonly();
+        assert_eq!(run("attrib.exe", &["+r", game.to_str().unwrap()]).as_deref(), Some(""));
+        assert!(locked(&game) && !locked(&other));
+        assert_eq!(run("attrib.exe", &["-r", game.to_str().unwrap()]).as_deref(), Some(""));
+        assert!(!locked(&game));
+
+        let all = run("cmd.exe", &["/d", "/c", "set"]).unwrap().to_lowercase();
+        assert!(all.contains("systemroot=") && std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        assert!(!all.contains("cargo") && !all.contains("temp="), "{all}");
+        let folder = run("cmd.exe", &["/d", "/c", "cd"]).unwrap();
+        assert_eq!(folder.trim().to_lowercase(), system.to_str().unwrap().to_lowercase());
+    }
+
+    #[test]
+    fn a_program_that_fails_or_never_ends_gives_no_answer() {
+        let system = Path::new(&alefwall_watch::apps::windows_folder()).join("System32");
+        assert_eq!(start(&system.join("cmd.exe"), &["/d", "/c", "echo yes& exit 3"], PATIENCE), None);
+        assert_eq!(start(&system.join("no such program.exe"), &[], PATIENCE), None);
+        let begun = Instant::now();
+        assert_eq!(start(&system.join("ping.exe"), &["-n", "30", "127.0.0.1"], Duration::from_millis(300)), None);
+        assert!(begun.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
@@ -730,9 +799,7 @@ mod tests {
                 }
             }
         }
-        // The other one is the made-up tool of the tests.
-        found.sort();
-        assert_eq!(found, ["made_up_vpn.rs", "skip.rs"]);
+        assert_eq!(found, ["skip.rs"]);
         let code = include_str!("skip.rs").split("\nmod tests {").next().unwrap();
         assert_eq!(code.matches("Command::new").count(), 1);
     }

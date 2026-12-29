@@ -115,7 +115,7 @@ impl Guarding {
                 State::On if status.mode == Mode::AskFirst => "Only apps you allowed can go online".into(),
                 State::On => match (status.blocks.saturating_sub(status.unheld), status.unheld) {
                     (0, 0) if !status.shield.is_off() => "Only the privacy shield blocks".into(),
-                    (0, 0) => "No app is blocked yet".into(),
+                    (0, 0) => "No app is blocked".into(),
                     (0, loose) => format!("{} can't be blocked", apps(loose)),
                     (1, 0) => "1 app is blocked".into(),
                     (more, 0) => format!("{more} apps are blocked"),
@@ -212,7 +212,7 @@ mod tests {
         for (guarding, title, fact) in [
             (Guarding::None, "Alefwall is off", "Nothing is blocked"),
             (said(State::Off, 3, 0), "Alefwall is off", "Nothing is blocked"),
-            (said(State::On, 0, 0), "Alefwall is on", "No app is blocked yet"),
+            (said(State::On, 0, 0), "Alefwall is on", "No app is blocked"),
             (said(State::On, 1, 0), "Alefwall is on", "1 app is blocked"),
             (said(State::Paused(241), 1, 9), "Alefwall is paused", "Blocking is back in 5 minutes"),
             (said(State::Paused(0), 1, 9), "Alefwall is paused", "Blocking is back in 1 minute"),

@@ -13,13 +13,15 @@ fn run(test: &str, owners: [i32; 4], stubborn: bool) -> (String, String, i32) {
 }
 
 /// The copy under Program Files. `Broken` passes the check of its rights but can't run,
-/// and `Old` doesn't know the guard. `AllOld` is none, and an old tool in this folder.
+/// `Old` doesn't know the guard, and `Before` can't say whether a service has stopped.
+/// `AllOld` is none, and an old tool in this folder.
 #[derive(Clone, Copy, PartialEq)]
 enum Safe {
     Missing,
     Fine,
     Broken,
     Old,
+    Before,
     AllOld,
 }
 
@@ -46,11 +48,10 @@ fn run_all(test: &str, owners: [i32; 4], stubborn: bool, safe: Safe, admin: bool
         .replace(r"%SAFE%\alefwall-guard.exe", r"%SAFE%\guard.cmd")
         .replace("\"%GUARD%\" --", "call \"%GUARD%\" --")
         .replace(r"%ProgramFiles%\Alefwall", &format!(r"{here}\safe"))
-        .replace(r#""%SAFE%\alefwall-recovery.exe" --knows"#, r#"call "%SAFE%\tool.cmd" --knows"#)
+        .replace(r#""%SAFE%\alefwall-recovery.exe" --"#, r#"call "%SAFE%\tool.cmd" --"#)
         .replace(r"%SAFE%\alefwall-recovery.exe", r"%SAFE%\tool.cmd")
         .replace(r#""%SYS%\WindowsPowerShell\v1.0\powershell.exe""#, r#"call "%SYS%\powershell.cmd""#)
-        .replace("\"%TOOL%\" --", "call \"%TOOL%\" --").replace("\"%TOOL%\" %ACTION%", "call \"%TOOL%\" %ACTION%")
-        .replace(r"%SYS%\sc.exe queryex", r"%SYS%\sc.cmd queryex");
+        .replace("\"%TOOL%\" --", "call \"%TOOL%\" --").replace("\"%TOOL%\" %ACTION%", "call \"%TOOL%\" %ACTION%");
     for tool in ["fltmc", "sc", "ping", "taskkill", "logman"] {
         script = script.replace(
             &format!("\"%SYS%\\{tool}.exe\""),
@@ -86,23 +87,21 @@ fn run_all(test: &str, owners: [i32; 4], stubborn: bool, safe: Safe, admin: bool
     write(
         "sc.cmd",
         &format!(
-            "{}{stop}if not \"%1\"==\"queryex\" exit /b 0\n\
-             set S=4\nif exist \"%~dp0stopped\" set S=1\n\
-             echo SERVICE_NAME: x\necho  TYPE : 10 OWN\necho  STATE : %S% NOW\necho  (flags)\n\
-             echo  A : 0\necho  B : 0\necho  C : 0\necho  D : 0\necho  PID : 4242\n",
-            "@echo off\nif not \"%1\"==\"queryex\" >>\"%~dp0log.txt\" echo sc %*\n"
+            "{log} sc %*\n{stop}exit /b 0\n"
         ),
     );
     let [guard, a, b, c] = owners;
-    let tool = |name: &str, log: &str| {
+    // What it says about a service that is ours: stopped or not, and the number of its process.
+    let tool = |name: &str, log: &str, place: &str, stopped: &str| {
         format!(
-            "{log} {name} %*\nif \"%~2\"==\"AlefwallGuard\" exit /b {guard}\nif \"%~2\"==\"Alefwall\" exit /b {a}\n\
+            "@if \"%~1\"==\"--stopped\" {stopped}\n@if \"%~1\"==\"--stopped\" if exist \"%~dp0{place}stopped\" (exit /b 0) else (exit /b 5)\n\
+             @if \"%~1\"==\"--process\" exit /b 4242\n{log} {name} %*\nif \"%~2\"==\"AlefwallGuard\" exit /b {guard}\nif \"%~2\"==\"Alefwall\" exit /b {a}\n\
              if \"%~2\"==\"PortholeFirewall\" exit /b {b}\nif \"%~2\"==\"Porthole\" exit /b {c}\n\
              exit /b 0\n"
         )
     };
     let knows = if safe == Safe::AllOld { 2 } else { 0 };
-    write("tool.cmd", &format!("@if \"%~1\"==\"--knows\" exit /b {knows}\n{}", tool("tool", log)));
+    write("tool.cmd", &format!("@if \"%~1\"==\"--knows\" exit /b {knows}\n{}", tool("tool", log, "", "rem")));
     if !matches!(safe, Safe::Missing | Safe::AllOld) {
         fs::create_dir_all(folder.join("safe")).unwrap();
         let knows = match safe { Safe::Broken => 9, Safe::Old => 2, _ => 0 };
@@ -110,7 +109,7 @@ fn run_all(test: &str, owners: [i32; 4], stubborn: bool, safe: Safe, admin: bool
         if let Some(code) = devices {
             write("safe\\guard.cmd", &format!("{log} safe guard %*\nexit /b {code}\n"));
         }
-        write("safe\\tool.cmd", &format!("@if \"%~1\"==\"--knows\" exit /b {knows}\n{}", tool("safe tool", log)));
+        write("safe\\tool.cmd", &format!("@if \"%~1\"==\"--knows\" exit /b {knows}\n{}", tool("safe tool", log, "..\\", if safe == Safe::Before { "exit /b 2" } else { "rem" })));
     }
 
     let output = Command::new("cmd")
@@ -209,7 +208,7 @@ fn rules_that_were_turned_off_go_on_again_after_ours_are_gone() {
 
 #[test]
 fn without_a_working_protected_copy_it_goes_on_as_before() {
-    for (test, safe) in [("nosafe", Safe::Missing), ("broken", Safe::Broken), ("old", Safe::Old)] {
+    for (test, safe) in [("nosafe", Safe::Missing), ("broken", Safe::Broken), ("old", Safe::Old), ("before", Safe::Before)] {
         let (changes, printed, code) = run_with(test, [4, 4, 4, 4], false, safe, true);
         assert_eq!((changes.as_str(), code), ("tool --reset", 0), "{printed}");
         assert!(printed.contains("There is no protected copy"), "{printed}");

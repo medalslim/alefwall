@@ -49,9 +49,6 @@ pub struct Settings {
     pub bars: i32,
     pub order: i32,
     pub hide_verified: bool,
-    pub tips: bool,
-    /// The tip shown last.
-    pub tip: usize,
     /// The List view was open.
     pub list: bool,
 }
@@ -62,8 +59,6 @@ impl Default for Settings {
             bars: 0,
             order: 0,
             hide_verified: false,
-            tips: true,
-            tip: 0,
             list: false,
         }
     }
@@ -87,10 +82,10 @@ impl Settings {
             hide_verified: lines.next()?.strip_prefix("hide_verified=")?.parse().ok()?,
             ..Self::default()
         };
-        // Files from before there were tips end here.
+        // Files from before there were tips end here. There are none any more.
         if let Some(tips) = lines.next() {
-            settings.tips = tips.strip_prefix("tips=")?.parse().ok()?;
-            settings.tip = lines.next()?.strip_prefix("tip=")?.parse().ok()?;
+            tips.strip_prefix("tips=")?.parse::<bool>().ok()?;
+            lines.next()?.strip_prefix("tip=")?.parse::<usize>().ok()?;
         }
         // And these are from before there was a List view.
         if let Some(list) = lines.next() {
@@ -126,11 +121,8 @@ impl Settings {
         fs::create_dir_all(folder)?;
         let new = folder.join("settings.new");
         let mut file = fs::File::create(&new)?;
-        write!(
-            file,
-            "bars={}\nhide_verified={}\ntips={}\ntip={}\nlist={}\norder={}\n",
-            self.bars, self.hide_verified, self.tips, self.tip, self.list, self.order
-        )?;
+        // The two about tips are only for older versions, which expect them.
+        write!(file, "bars={}\nhide_verified={}\ntips=true\ntip=0\nlist={}\norder={}\n", self.bars, self.hide_verified, self.list, self.order)?;
         file.sync_all()?;
         drop(file);
         fs::rename(new, folder.join("settings.txt"))
@@ -325,8 +317,6 @@ mod tests {
             bars: 2,
             order: 1,
             hide_verified: true,
-            tips: false,
-            tip: 7,
             list: true,
         };
         wanted.save(&folder).unwrap();

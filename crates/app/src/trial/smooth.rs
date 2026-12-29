@@ -219,7 +219,7 @@ impl CustomApplicationHandler for Watcher {
 pub fn run() -> Result<(), PlatformError> {
     like_a_real_desktop();
     crate::backend().with_winit_custom_application_handler(Watcher).select()?;
-    let (window, traffic, _) = prepare(&folder(), false, super::from())?;
+    let (window, traffic) = prepare(&folder(), false, super::from())?;
     // As large as on a whole screen, for example "1920x1009".
     if let Some((w, h)) = env::var("ALEFWALL_TRIAL_SIZE").ok().and_then(|size| size.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))) {
         window.window().set_size(slint::PhysicalSize::new(w, h));

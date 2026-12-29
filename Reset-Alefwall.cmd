@@ -2,9 +2,11 @@
 setlocal EnableExtensions DisableDelayedExpansion
 title Alefwall emergency reset
 rem cmd.exe itself says where Windows is, and a person's settings for .NET are left out.
+rem No command inside "for /f" here.
 set "__APPDIR__="
+set "ERRORLEVEL="
 set "ComSpec=%__APPDIR__%cmd.exe"
-for %%p in (COR_ COMPLUS_ DOTNET_) do for /f "delims==" %%v in ('set %%p 2^>nul') do set "%%v="
+for %%v in (COR_ENABLE_PROFILING COR_PROFILER COR_PROFILER_PATH COR_PROFILER_PATH_32 COR_PROFILER_PATH_64 COMPLUS_Version COMPLUS_InstallRoot APPDOMAIN_MANAGER_ASM APPDOMAIN_MANAGER_TYPE) do set "%%v="
 set "SYS=%__APPDIR__:~0,-1%"
 set "ComSpec=%SYS%\cmd.exe"
 set "SystemRoot=%SYS:~0,-9%"
@@ -129,8 +131,11 @@ if not "%ERRORLEVEL%"=="0" exit /b 1
 rem Whether it runs at all, and is new enough to know the service that blocks.
 rem An older one would leave that service running.
 "%SAFE%\alefwall-recovery.exe" --knows AlefwallGuard >nul 2>&1
-if "%ERRORLEVEL%"=="0" exit /b 0
-exit /b 1
+if not "%ERRORLEVEL%"=="0" exit /b 1
+rem And to say whether a service has stopped. One before 0.15.2 says 2.
+"%SAFE%\alefwall-recovery.exe" --stopped AlefwallGuard >nul 2>&1
+if "%ERRORLEVEL%"=="2" exit /b 1
+exit /b 0
 
 rem Turns off one service, but only after checking that it is ours.
 :service
@@ -160,19 +165,19 @@ if errorlevel 1 (
 )
 "%SYS%\sc.exe" stop "%SERVICE%" >nul 2>&1
 for /l %%i in (1,1,10) do (
-  call :state
-  call :stopped && goto service_off
+  "%TOOL%" --stopped "%SERVICE%" >nul 2>&1 && goto service_off
   "%SYS%\ping.exe" -n 2 127.0.0.1 >nul
 )
 rem Still not stopped. End its process, but only one it does not share.
-call :state
-if "%TYPE%"=="10" if defined SPID if not "%SPID%"=="0" (
+rem An older tool answers 2 here, which is no process.
+"%TOOL%" --process "%SERVICE%" >nul 2>&1
+set "SPID=%ERRORLEVEL%"
+if %SPID% GTR 4 (
   echo   It did not stop by itself. Ending its process...
   "%SYS%\taskkill.exe" /F /PID %SPID% >nul 2>&1
   "%SYS%\ping.exe" -n 3 127.0.0.1 >nul
 )
-call :state
-call :stopped && goto service_off
+"%TOOL%" --stopped "%SERVICE%" >nul 2>&1 && goto service_off
 echo   The service could not be stopped.
 set "PROBLEM=1"
 exit /b 0
@@ -182,25 +187,3 @@ if /i "%SERVICE%"=="Alefwall" "%SYS%\logman.exe" stop "Alefwall watcher" -ets >n
 echo   The service is stopped, and will not start with Windows.
 exit /b 0
 
-rem Reads the type, state and process number. Labels differ between Windows
-rem languages, so this counts the lines that have a value after a colon.
-:state
-set "N=0"
-set "TYPE="
-set "STATE="
-set "SPID="
-for /f "tokens=2 delims=:" %%a in ('%SYS%\sc.exe queryex "%SERVICE%"') do (
-  set /a N+=1 >nul
-  call :field %%a
-)
-exit /b 0
-
-:field
-if "%N%"=="2" set "TYPE=%1"
-if "%N%"=="3" set "STATE=%1"
-if "%N%"=="8" set "SPID=%1"
-exit /b 0
-
-:stopped
-if "%STATE%"=="1" exit /b 0
-exit /b 1

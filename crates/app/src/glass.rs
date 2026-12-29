@@ -53,7 +53,6 @@ const FADE: f32 = 26.0;
 const STEPS: usize = 12;
 /// Steps of a still bar, from nothing to the longest one.
 pub const LEVELS: usize = 24;
-const LINE: f32 = 36.0;
 
 pub fn mix(a: f32, b: f32, p: f32) -> f32 {
     a + (b - a) * p
@@ -643,63 +642,6 @@ fn rim(c: &mut Canvas, end: f32, light: f32, line: f32) {
         let ring = ((1.0 - (dx.hypot(dy) - middle + 1.0).abs()) * s + 0.5).clamp(0.0, 1.0);
         ring * ((1.2 - dy.atan2(dx).abs()) * 8.0).clamp(0.0, 1.0) * line
     });
-}
-
-/// History as a thin line, oldest first, each level from 0 to 1. It ends in a bright
-/// dot, or for a blocked app at a glass pane with a red edge. Below 0 nothing was recorded,
-/// and the line has a gap.
-pub fn line(levels: &[f32], blocked: bool, w: f32, h: f32, s: f32) -> Image {
-    let mut c = Canvas::new(pixels(w, s), pixels(h, s), s);
-    let (base, end) = (h - 15.0, w - if blocked { 24.0 } else { 14.0 });
-    let tall = 35.0 * h / LINE;
-    let last = levels.len() - 1;
-    let step = end / last as f32;
-    let y_of = |i: usize| base - levels[i.min(last)].max(0.0) * tall;
-    let known = |i: usize| levels[i.min(last)] >= 0.0;
-    // The curve's height and how steep it is there, once per column.
-    let curve: Vec<(f32, f32, f32)> = (0..c.w)
-        .map(|px| {
-            let place = ((px as f32 + 0.5) / s / step).min(last as f32);
-            let (i, u) = (place as usize, place.fract());
-            // A known point beside a gap is drawn a little way into it, level.
-            match (known(i), known(i + 1)) {
-                (true, true) => {}
-                (true, false) if u < 0.4 => return (y_of(i), 1.0, 1.0),
-                (false, true) if u > 0.6 => return (y_of(i + 1), 1.0, 1.0),
-                _ => return (base, 1.0, 0.0),
-            }
-            let (from, rise) = (y_of(i), y_of(i + 1) - y_of(i));
-            let mut t = u;
-            for _ in 0..3 {
-                t -= (1.5 * t - 1.5 * t * t + t * t * t - u) / (1.5 - 3.0 * t + 3.0 * t * t);
-            }
-            let slope = rise * 6.0 * t * (1.0 - t) / (1.5 - 3.0 * t + 3.0 * t * t) / step;
-            (from + rise * t * t * (3.0 - 2.0 * t), 1.0 / slope.hypot(1.0), 1.0)
-        })
-        .collect();
-    c.blend([0.0, 0.0, end, base + 2.0], WHITE, |px, py| {
-        let (y, narrow, shown) = curve[((px * s) as usize).min(curve.len() - 1)];
-        let under = ((py - y) * s + 0.5).clamp(0.0, 1.0);
-        let fill = under * 0.3 * (1.0 - (py - 6.0) / (base - 4.0)).clamp(0.0, 1.0);
-        let ink = stops(px / end, &[(0.0, 0.25), (0.25, 0.5), (1.0, 1.0)]);
-        let stroke = ink * (0.875 * s + 0.5 - (py - y).abs() * narrow * s).clamp(0.0, 1.0);
-        shown * (fill + (1.0 - fill) * stroke)
-    });
-    if blocked {
-        let (cut, middle, tall) = (w - 14.0, h / 2.0, h - 8.0);
-        let shine = glow(cut - 6.0, middle, 60.0, 0.26, 0.46);
-        c.blend([cut - 66.0, 0.0, cut - 2.0, h], RED, shine);
-        c.capsule(cut - 8.0, middle - tall / 2.0, 14.0, tall);
-        let (top, foot) = (middle - tall / 2.0 + 5.0, middle + tall / 2.0 - 5.0);
-        c.blend([cut - 6.0, top, cut - 4.0, foot], RED, |_, _| 0.8);
-    } else if known(last) {
-        let y = y_of(last);
-        c.blend([end - 14.0, y - 14.0, end + 14.0, y + 14.0], WHITE, glow(end, y, 14.0, 0.6, 1.0));
-        c.blend([end - 4.0, y - 4.0, end + 4.0, y + 4.0], WHITE, |px, py| {
-            ((3.0 - (px - end).hypot(py - y)) * s + 0.5).clamp(0.0, 1.0)
-        });
-    }
-    c.image()
 }
 
 #[cfg(test)]

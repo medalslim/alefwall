@@ -211,8 +211,17 @@ pub fn is_cut(text: &str) -> bool {
 impl Diary {
     /// Notes that an app was online in this minute. Returns whether that was new.
     pub fn mark(&mut self, key: &str, path: &str, name: &str, minute: u64) -> bool {
+        let Some(page) = self.meet(key, path, name, minute) else { return false };
+        let bits = page.hours.entry(hour(minute)).or_default();
+        let before = *bits;
+        *bits |= 1 << (minute % 60);
+        *bits != before
+    }
+
+    /// Gives an app its page, but doesn't say that it was online.
+    pub fn meet(&mut self, key: &str, path: &str, name: &str, minute: u64) -> Option<&mut Page> {
         if [key, path, name].iter().any(|text| text.contains(['\t', '\n', '\r'])) {
-            return false;
+            return None;
         }
         self.began = Some(self.began.map_or(minute, |began| began.min(minute)));
         let (mut key, mut path, mut name) = (short(key), short(path), short(name));
@@ -225,10 +234,7 @@ impl Diary {
         page.first = page.first.min(minute);
         (page.path != path).then(|| page.path = path.into_owned());
         (page.name != name).then(|| page.name = name.into_owned());
-        let bits = page.hours.entry(hour(minute)).or_default();
-        let before = *bits;
-        *bits |= 1 << (minute % 60);
-        *bits != before
+        Some(page)
     }
 
     /// The row of an app, or the one that it shares.

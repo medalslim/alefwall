@@ -28,7 +28,7 @@ mod show;
 mod skip;
 mod signs;
 mod status;
-mod tips;
+mod strip;
 mod traffic;
 #[cfg(feature = "trial")]
 mod trial;
@@ -125,7 +125,7 @@ fn launch(folder: PathBuf) -> Result<(), PlatformError> {
         _ => None,
     };
     backend().select()?;
-    let (window, traffic, tip) = prepare(&folder, unfinished, from)?;
+    let (window, traffic) = prepare(&folder, unfinished, from)?;
     // It asks for the mode, so without the part that blocks there is nothing to ask.
     if first && window.get_guard_there() {
         welcome(&window);
@@ -140,14 +140,6 @@ fn launch(folder: PathBuf) -> Result<(), PlatformError> {
     let opened = opening.clone();
     Timer::single_shot(Duration::from_secs(1), move || opened.finished());
 
-    // The tip fades in once, just after the window has opened.
-    window.set_tip_shown(false);
-    let weak = window.as_weak();
-    Timer::single_shot(Duration::from_millis(250), move || {
-        if let Some(window) = weak.upgrade() {
-            window.set_tip_shown(true);
-        }
-    });
     let _beat = motion::start(&window, traffic);
     window.run()?;
     opening.finished();
@@ -158,8 +150,6 @@ fn launch(folder: PathBuf) -> Result<(), PlatformError> {
         bars: window.get_bars_kind(),
         order: window.get_order(),
         hide_verified: window.get_hide_verified(),
-        tips: window.get_tips(),
-        tip,
         list: window.get_listing(),
     }
     .save(&folder);
@@ -183,12 +173,10 @@ fn prepare(
     folder: &std::path::Path,
     unfinished: bool,
     from: From,
-) -> Result<(MainWindow, Shared, usize), PlatformError> {
+) -> Result<(MainWindow, Shared), PlatformError> {
     let (settings, damaged) = Settings::load(folder);
-    let tip = tips::next(settings.tip, alefwall_tray::vpn::Memory::open(folder).seen, matches!(from, From::Here(_)) && blocking::find().is_some());
     let lost = matches!(&from, From::Here(here) if here.damaged);
-    let (window, traffic) = open(!unfinished, tip, from, Some(folder))?;
-    window.set_tips(settings.tips);
+    let (window, traffic) = open(!unfinished, from, Some(folder))?;
     window.set_bars_kind(settings.bars);
     window.set_order(settings.order);
     window.set_hide_verified(settings.hide_verified);
@@ -223,7 +211,7 @@ fn prepare(
         safety::must_close_soon(folder.clone());
         CloseRequestResponse::HideWindow
     });
-    Ok((window, traffic, tip))
+    Ok((window, traffic))
 }
 
 /// Which of the apps in the list are on screen.
@@ -272,7 +260,7 @@ fn show_vpn(window: &MainWindow, conflicts: &Conflicts, state: &State, world: &W
         (_, Some(Conflict::VpnOff)) => Vpn::Off,
         _ => Vpn::On,
     };
-    let (shield, name, (note, ink)) = match vpn {
+    let (shield, name, (note, _)) = match vpn {
         _ if state.blocked.contains(sample::MULLVAD) => {
             let note = still("Internet may stop", red);
             (Shield::Blocked, "VPN blocked", note)
@@ -288,7 +276,25 @@ fn show_vpn(window: &MainWindow, conflicts: &Conflicts, state: &State, world: &W
     window.set_vpn(shield);
     window.set_vpn_name(name.into());
     window.set_vpn_note(note.into());
-    window.set_vpn_note_ink(ink);
+    // The same in one short sentence, for the corner.
+    let two = world.live.as_ref().is_some_and(|live| live.two_vpns);
+    let around = world.skipping_vpn(state);
+    let (line, ink) = match vpn {
+        _ if state.blocked.contains(sample::MULLVAD) => ("VPN blocked. Your internet may stop.".into(), red),
+        Vpn::Connecting => ("Your VPN is reconnecting.".into(), amber),
+        Vpn::Blocking => ("Your VPN blocks the internet.".into(), amber),
+        _ if two => ("Two VPNs are on.".into(), amber),
+        Vpn::Off => ("VPN off.".into(), grey),
+        Vpn::Missing => ("No VPN found.".into(), grey),
+        Vpn::Unknown => ("Can't tell about a VPN.".into(), grey),
+        Vpn::Part => ("VPN on for some traffic.".into(), grey),
+        Vpn::On if around == 0 || world.live.as_ref().is_some_and(|live| !live.vpn_known) => ("VPN on.".into(), grey),
+        Vpn::On if around == 1 => ("VPN on, 1 app around it.".into(), grey),
+        Vpn::On => (format!("VPN on, {around} apps around it."), grey),
+    };
+    window.set_vpn_warns(ink != grey);
+    window.set_vpn_line(line.into());
+    window.set_vpn_line_ink(ink);
 }
 
 /// The menu, the main part and the details, as laid out in main.slint.
@@ -401,8 +407,6 @@ fn draw_glass(window: &MainWindow, traffic: &Shared) {
     glass.on_busy(move |app, _| t.borrow().busy(app as usize));
     let t = traffic.clone();
     glass.on_attempt(move |app, _, w, s| t.borrow().attempt(app as usize, w, s));
-    let t = traffic.clone();
-    glass.on_hour(move |app, _, w, h, s| t.borrow().hour(app as usize, w, h, s));
 }
 
 type Shared = Rc<RefCell<Traffic>>;
@@ -456,7 +460,7 @@ impl Choices {
 
 /// Creates the window. It redraws only when something in it changes.
 /// Without a folder, or in the demo, it remembers nothing.
-fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Path>) -> Result<(MainWindow, Shared), PlatformError> {
+fn open(with_icons: bool, from: From, folder: Option<&std::path::Path>) -> Result<(MainWindow, Shared), PlatformError> {
     let window = MainWindow::new()?;
     let rows = Rc::new(VecModel::<Item>::default());
     window.set_items(ModelRc::from(rows.clone()));
@@ -676,7 +680,6 @@ fn open(with_icons: bool, tip: usize, from: From, folder: Option<&std::path::Pat
             let state = choices.borrow().now.clone();
             words();
             window.set_service_note(health().words().into());
-            window.set_tip(if window.get_tips() { tips::text(tip) } else { "" }.into());
             #[cfg(feature = "trial")]
             let conflicts = trial::conflicts(&conflicts);
             let world = traffic.borrow().world();

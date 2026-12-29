@@ -7,6 +7,9 @@ export struct AppRow {
     name: string,
     icon-key: string,
     maker: string,
+    // What it does now and what it moved today, each in a sentence.
+    now: string,
+    sum: string,
     doing: string,
     to: string,
     land: string,
@@ -52,7 +55,7 @@ export struct AppRow {
 
 // One thing in the list. What it is stands in `kind`, as in page.rs: 0 the chart, 1 a group,
 // 2 an app with its tube, 3 a heading, 4 something worth a look, 5 an app in one line, 6 an
-// app and its share of a time, 7 what is folded away, 8 words.
+// app and its share of a time, 7 what is folded away, 8 words, 9 the first heading.
 export struct Item {
     // Its place in the whole list. Only the ones in view are in the window.
     index: int,
@@ -62,6 +65,7 @@ export struct Item {
     title: string,
     note: string,
     group: int,
+    // For an app in one line: it is quiet, which its heading says already.
     folded: bool,
     look: bool,
     share: float,
@@ -74,14 +78,13 @@ export struct Item {
     app: AppRow,
 }
 
-// Which columns fit. Shared by the rows and the small labels above them.
-export struct Columns { name: length, place: length, route: length, switch: length }
+// How wide the columns are.
+export struct Columns { name: length, switch: length }
 
 // Why nobody can say who made an app. Grey, because it says nothing about what the app does.
 component Tag inherits Rectangle {
     in property <string> text;
     height: 16px;
-    y: 1px;
     horizontal-stretch: 0;
     border-radius: 5px;
     background: #FFFFFF17;
@@ -163,7 +166,7 @@ export component Row inherits Press {
     callback flip();
     callback way(length, length);
     property <string> amounts: app.down == "" ? root.measure + " " + app.amount : "Downloading " + (app.down == "–" ? "nothing" : app.down) + ", uploading " + (app.up == "–" ? "nothing" : app.up);
-    height: 46px;
+    height: 50px;
     radius: 12px;
     rest: root.chosen ? Theme.selected : transparent;
     over: root.chosen ? Theme.selected : Theme.hover;
@@ -179,12 +182,12 @@ export component Row inherits Press {
         source: Glass.still(root.app.id, root.still-turn[0], self.width / 1px, 1px / 1phx);
     }
     // Beside the two amounts on the right: the upper lane and the upper amount are downloads.
-    Lane { x: root.lane-x + 12px; y: 12px; width: root.lane-width - 24px; height: 6px; app: root.app.id; turn: root.light-turn[0]; ink: root.app.route-ink; top: root.list-top; bottom: root.list-bottom; }
-    Lane { x: root.lane-x + 12px; y: 28px; width: root.lane-width - 24px; height: 6px; app: root.app.id; turn: root.light-turn[0]; ink: root.app.route-ink; top: root.list-top; bottom: root.list-bottom; up: true; }
+    Lane { x: root.lane-x + 12px; y: 14px; width: root.lane-width - 24px; height: 6px; app: root.app.id; turn: root.light-turn[0]; ink: root.app.route-ink; top: root.list-top; bottom: root.list-bottom; }
+    Lane { x: root.lane-x + 12px; y: 30px; width: root.lane-width - 24px; height: 6px; app: root.app.id; turn: root.light-turn[0]; ink: root.app.route-ink; top: root.list-top; bottom: root.list-bottom; up: true; }
     if Glass.busy(root.app.id, root.light-turn[0]): Image {
         accessible-role: none;
         x: root.lane-x;
-        y: 7px;
+        y: 9px;
         width: root.lane-width;
         height: 32px;
         source: Glass.attempt(root.app.id, root.light-turn[0], self.width / 1px, 1px / 1phx);
@@ -200,24 +203,29 @@ export component Row inherits Press {
         VerticalLayout {
             width: root.columns.name;
             alignment: center;
-            title := Quiet {
-                accessible-role: none;
-                text: root.app.name;
-                font-size: 14px;
-                font-weight: 600;
-                // A row that was just made hasn't got its place yet.
-                property <bool> hint: root.pointed && self.preferred-width > self.width && root.absolute-position.y > 0px;
-                changed hint => { if (self.hint) { Hover.show(root.app.name, root.absolute-position.x + root.pad, root.absolute-position.y + root.height); } else { Hover.hide(root.app.name); } }
+            HorizontalLayout {
+                spacing: 8px;
+                title := Quiet {
+                    accessible-role: none;
+                    text: root.app.name;
+                    font-size: 14px;
+                    font-weight: 600;
+                    // A row that was just made hasn't got its place yet.
+                    // And it can go on to another app while someone points at it.
+                    property <string> hint: root.pointed && self.preferred-width > self.width && root.absolute-position.y > 0px ? root.app.name : "";
+                    property <string> shown;
+                    changed hint => {
+                        if (self.hint != "") { Hover.show(self.hint, root.absolute-position.x + root.pad, root.absolute-position.y + root.height); } else { Hover.hide(self.shown); }
+                        self.shown = self.hint;
+                    }
+                }
+                // Where it is narrow, the name matters more than what the line below says as well.
+                if root.app.tag != "" && (root.app.warning == "" || root.columns.name >= 220px): VerticalLayout { alignment: center; Tag { text: root.app.tag; } }
+                Rectangle { horizontal-stretch: 1; }
             }
-            // A warning takes the place of what it is doing, which the details still say.
-            // Without room for a column of its own, the way it goes stands here too.
-            if root.app.warning == "": HorizontalLayout {
-                spacing: 6px;
-                if root.app.tag != "": Tag { text: root.app.tag; }
-                // That it only looks blocked matters more than its way.
-                if root.columns.route == 0px && root.app.route != "" && !root.app.chosen: Way { app: root.app; size: 12px; height: 18px; horizontal-stretch: 1; menu(x, y) => { root.way(x, y); } }
-                if root.columns.route > 0px || root.app.route == "" || root.app.chosen: QuietSoft { accessible-role: none; text: root.app.marked ? "Marked, not blocked" : root.app.doing; font-size: 12px; horizontal-stretch: 1; }
-            }
+            // The way it goes. A warning takes its place, and so does that it isn't blocked yet.
+            if root.app.warning == "" && root.app.route != "" && !root.app.chosen: Way { app: root.app; size: 12px; height: 18px; menu(x, y) => { root.way(x, y); } }
+            if root.app.warning == "" && (root.app.route == "" || root.app.chosen): QuietSoft { accessible-role: none; text: root.app.marked ? "Marked, not blocked" : root.app.doing; font-size: 12px; }
             if root.app.warning != "": HorizontalLayout {
                 spacing: 5px;
                 VerticalLayout { alignment: center; Image { accessible-role: none; width: 12px; height: 12px; source: Glass.sign("look", 12px / 1phx); } }
@@ -225,17 +233,6 @@ export component Row inherits Press {
             }
         }
         Rectangle { horizontal-stretch: 1; }
-        if root.columns.place > 0px: VerticalLayout {
-            width: root.columns.place;
-            alignment: center;
-            Quiet { accessible-role: none; text: root.app.to; }
-            if root.app.land != "": QuietSoft { accessible-role: none; text: root.app.land; font-size: 12px; }
-        }
-        if root.columns.route > 0px: VerticalLayout {
-            width: root.columns.route;
-            alignment: center;
-            Way { app: root.app; size: 13px; menu(x, y) => { root.way(x, y); } }
-        }
         VerticalLayout {
             width: 84px;
             alignment: center;
@@ -295,27 +292,41 @@ export component GroupHeading inherits Press {
 // An app in one line, without a tube.
 export component ShortRow inherits Press {
     in property <Item> item;
-    in property <length> name-width;
     in property <length> pad;
     radius: 10px;
     rest: root.chosen ? Theme.selected : transparent;
     over: root.chosen ? Theme.selected : Theme.hover;
     accessible-role: list-item;
-    label: item.app.name + ". " + item.note + (item.app.today != "" ? ". " + item.app.today + " today" : "") + (item.app.tag != "" ? ". " + item.app.tag : "") + (item.app.warning != "" ? ". " + item.app.warning : "");
+    callback flip();
+    in property <Columns> columns;
+    label: item.app.name + ". " + item.note + (item.folded ? "" : item.app.today != "" ? ". " + item.app.today + " today" : "") + (item.look ? ". " + item.app.route : "") + (item.app.tag != "" ? ". " + item.app.tag : "") + (item.app.warning != "" ? ". " + item.app.warning : "");
     HorizontalLayout {
         padding-left: root.pad;
         padding-right: root.pad;
         spacing: 14px;
         VerticalLayout { width: 34px; alignment: center; HorizontalLayout { alignment: center; AppIcon { size: 24px; app: root.item.app.icon-key; } } }
-        Quiet { accessible-role: none; width: root.name-width; text: root.item.app.name; }
+        Quiet { accessible-role: none; width: root.columns.name; text: root.item.app.name; }
         HorizontalLayout {
             horizontal-stretch: 1;
             spacing: 6px;
             if root.item.app.warning != "": VerticalLayout { alignment: center; Image { accessible-role: none; width: 12px; height: 12px; source: Glass.sign("look", 12px / 1phx); } }
             if root.item.app.warning == "" && root.item.app.tag != "": VerticalLayout { alignment: center; Tag { text: root.item.app.tag; } }
-            QuietSoft { accessible-role: none; text: root.item.app.warning != "" ? root.item.app.warning : root.item.note; color: root.item.app.warning != "" ? Theme.look : Theme.soft; horizontal-stretch: 1; }
+            QuietSoft { accessible-role: none; text: root.item.app.warning != "" ? root.item.app.warning : root.item.look ? root.item.app.route : root.item.folded ? "" : root.item.note; color: root.item.app.warning != "" ? Theme.look : root.item.look ? root.item.app.route-ink : Theme.soft; horizontal-stretch: 1; }
         }
-        QuietSoft { accessible-role: none; text: root.item.app.today != "" ? root.item.app.today + " today" : ""; horizontal-alignment: right; }
+        if !root.item.folded && root.item.app.today != "": QuietSoft { accessible-role: none; text: root.item.app.today + " today"; horizontal-alignment: right; }
+        if root.columns.switch > 0px: VerticalLayout {
+            alignment: center;
+            if root.item.app.cannot != "": Rectangle { width: 48px; }
+            if root.item.app.cannot == "": Switch {
+                tall: 34px;
+                app: root.item.app.id;
+                on: !root.item.app.blocked && !root.item.app.chosen;
+                waiting: root.item.app.marked;
+                label: (root.item.app.marked ? "Unmark " : root.item.app.blocked || root.item.app.chosen ? "Allow " : "Block ") + root.item.app.name;
+                hint: root.item.app.marked ? root.item.app.doing : "";
+                flip => { root.flip(); }
+            }
+        }
     }
 }
 
@@ -409,7 +420,7 @@ export component LookCard inherits Rectangle {
     }
 }
 
-// "12 more open but quiet". A press unfolds them.
+// "12 other apps, doing nothing now". A press unfolds them.
 export component FoldLine inherits Press {
     in property <Item> item;
     in property <length> pad;
@@ -425,119 +436,108 @@ export component FoldLine inherits Press {
     }
 }
 
-// One bar of the chart. Its parts are shares of the whole height.
-// A piece of a bar: where it begins, counted from the line, and how large it is.
-export struct BarPart { from: float, size: float, up: bool, ink: color, unclear: bool, dotted: bool }
-export struct Bar { down: float, up: float, parts: [BarPart], shares: [string], unknown: bool, look: bool, label: string, line: string, text: string }
-export struct BarKey { name: string, way: int, ink: color, unclear: bool, dotted: bool }
+// One bar of the chart: what came and what went, as shares of the whole height.
+export struct Bar { down: float, up: float, unknown: bool, look: bool, label: string, name: string, came: string, went: string, text: string }
+
+// Opens a list of choices below it.
+export component Drop inherits Press {
+    in property <string> text;
+    in property <bool> open;
+    height: 36px;
+    radius: 18px;
+    label: root.text;
+    hint: "Opens a list of choices";
+    expandable: true;
+    expanded: root.open;
+    rest: root.open ? Theme.selected : transparent;
+    changed open => { if (!self.open) { self.take-focus(); } }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        Quiet { accessible-role: none; text: root.text; font-size: 13px; font-weight: 600; color: Theme.soft; overflow: clip; }
+        VerticalLayout { alignment: center; Image { accessible-role: none; width: 12px; height: 12px; source: Glass.sign("open", 12px / 1phx); } }
+    }
+}
+
+component Dotted inherits HorizontalLayout {
+    in property <string> text;
+    in property <color> ink;
+    spacing: 7px;
+    VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.ink; } }
+    Quiet { accessible-role: none; text: root.text; font-size: 13px; color: Theme.soft; overflow: clip; }
+}
 
 // What came above the line and what went below it, on one scale.
 export component Chart inherits Rectangle {
     in property <[Bar]> bars;
-    in property <int> kind;
     // Which bar is chosen, as many as there are for all of them, or less than 0 for none.
     in property <int> chosen;
-    in property <string> total;
-    // Where the line is, and what the highest bars above and below it stand for.
+    // The whole time, and what came and went in it.
+    in property <string> name;
+    in property <string> came;
+    in property <string> went;
+    // Where the line is.
     in property <float> base;
-    in property <string> most-down;
-    in property <string> most-up;
-    // What the colours mean, if there are any.
-    in property <[BarKey]> key;
     in property <length> pad;
-    in property <bool> narrow;
-    callback pick(kind: int);
+    in property <bool> choosing;
+    callback times(length, length);
     callback choose(bar: int);
     callback move(by: int);
     out property <bool> focused: keys.has-focus;
     out property <bool> pointed: touch.has-hover;
     property <int> count: root.bars.length;
-    property <length> lower: root.key.length > 0 ? 18px : 0px;
     property <int> cursor: -1;
     property <int> at: root.count == 0 ? -1 : touch.has-hover ? clamp(floor(touch.mouse-x / plot.step), 0, root.count - 1) : keys.has-focus ? root.here : -1;
     // Where the keyboard is: at first on the newest.
     property <int> here: root.cursor < 0 || root.cursor >= root.count ? root.count - 1 : root.cursor;
+    property <color> light: #D2D2D7;
+    property <color> dark: #77777D;
     public function take-focus() { keys.focus(); }
     function go(to: int) { root.cursor = clamp(to, 0, root.count - 1); }
 
     HorizontalLayout {
-        x: root.pad;
+        // The words begin where everything else does.
+        x: root.pad - 12px;
         y: 0;
-        width: root.width - 2 * root.pad;
+        width: root.width - 2 * root.pad + 24px;
         height: 36px;
-        spacing: 12px;
-        HorizontalLayout {
-            spacing: 2px;
-            accessible-role: groupbox;
-            accessible-label: "Time";
-            for name[i] in ["24 hours", "Week", "Month", "Year"]: Press {
-                height: 36px;
-                radius: 18px;
-                label: name;
-                accessible-role: tab;
-                chosen: root.kind == i;
-                activated => { root.pick(i); }
-                move(by) => { root.move(by); }
-                if self.chosen: Pane { width: parent.width; height: parent.height; radius: 18px; }
-                HorizontalLayout {
-                    padding-left: root.narrow ? 9px : 12px;
-                    padding-right: self.padding-left;
-                    Label { text: name; font-size: 13px; font-weight: 600; color: root.kind == i ? Theme.text : Theme.dim; overflow: clip; }
-                }
-            }
+        time := Drop {
+            text: root.name;
+            open: root.choosing;
+            activated => { root.times(self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
+            move(by) => { root.move(by); }
         }
+        Rectangle { horizontal-stretch: 1; }
         Press {
-            horizontal-stretch: 1;
+            horizontal-stretch: 0;
             height: 36px;
             radius: 18px;
-            label: root.total + ". Show the apps";
+            label: root.name + ": " + root.came + ", " + root.went + ". Show the apps";
             chosen: root.count > 0 && root.chosen == root.count;
+            rest: self.chosen ? Theme.selected : transparent;
             activated => { root.choose(root.count); }
             move(by) => { root.move(by); }
-            Soft { x: 12px; width: parent.width - 24px; text: root.at >= 0 ? root.bars[root.at].line : root.total; color: root.at >= 0 ? Theme.text : Theme.soft; horizontal-alignment: right; vertical-alignment: center; wrap: word-wrap; height: parent.height; }
-        }
-    }
-    if root.key.length > 0: HorizontalLayout {
-        x: root.pad;
-        y: 38px;
-        height: 18px;
-        alignment: start;
-        for one in root.key: place := Rectangle {
-            // For the bar under the mouse, how much of it that was.
-            property <string> share: root.at >= 0 ? root.bars[root.at].shares[one.way] : "";
-            property <bool> absent: root.at >= 0 && self.share == "";
-            // In a narrow window the shares need the room of the others.
-            visible: !(root.narrow && self.absent);
-            width: self.visible ? entry.preferred-width : 0px;
-            opacity: self.absent ? 0.45 : 1;
-            entry := HorizontalLayout {
-                padding-right: root.narrow ? 10px : 16px;
-                spacing: 6px;
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 8px;
-                        height: 8px;
-                        border-radius: 2px;
-                        background: one.unclear ? transparent : one.ink;
-                        if one.unclear: Image { accessible-role: none; width: 100%; height: 100%; source: @image-url("stripes.svg"); vertical-tiling: repeat; horizontal-tiling: repeat; colorize: one.ink; }
-                        if one.dotted: Image { accessible-role: none; width: 100%; height: 100%; source: @image-url("dots.svg"); vertical-tiling: repeat; horizontal-tiling: repeat; colorize: #101012; }
-                    }
-                }
-                Soft { text: place.share == "" ? one.name : one.name + " " + place.share; font-size: 11px; vertical-alignment: center; accessible-role: text; }
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 16px;
+                if root.at >= 0: Quiet { accessible-role: none; text: root.bars[root.at].name; font-size: 13px; font-weight: 600; }
+                Dotted { ink: root.light; text: root.at >= 0 ? root.bars[root.at].came : root.came; }
+                if root.at < 0 || !root.bars[root.at].unknown: Dotted { ink: root.dark; text: root.at >= 0 ? root.bars[root.at].went : root.went; }
             }
         }
     }
     plot := Rectangle {
         property <length> step: self.width / max(1, root.count);
         // Room for a mark above the highest bar.
-        property <length> top: 16px;
+        property <length> top: 14px;
         property <length> tall: self.height - self.top;
         property <length> line: self.top + round(self.tall * root.base / 1phx) * 1phx;
         x: root.pad;
-        y: 36px + root.lower;
-        width: root.width - 2 * root.pad - 60px;
-        height: 112px;
+        y: 40px;
+        width: root.width - 2 * root.pad;
+        height: 150px;
         border-radius: 6px;
         border-width: keys.has-focus ? 2px : 0px;
         border-color: #FFFFFF;
@@ -551,29 +551,33 @@ export component Chart inherits Rectangle {
             background: self.which == root.chosen ? #FFFFFF24 : #FFFFFF12;
         }
         for bar[i] in root.bars: Rectangle {
+            property <length> rises: bar.down == 0 ? 0px : max(2px, bar.down * plot.tall - 1px);
+            property <length> falls: bar.up == 0 ? 0px : max(2px, bar.up * plot.tall - 1px);
+            property <length> round: min(5px, self.width / 2);
             x: i * plot.step + (plot.step - self.width) / 2;
             y: 0;
-            width: min(28px, plot.step * 0.7);
+            width: min(20px, plot.step * 0.6);
             height: plot.height;
             // Dimmed while another one is chosen.
             opacity: root.chosen >= 0 && root.chosen < root.count && root.chosen != i ? 0.45 : 1;
             if bar.unknown: Rectangle { x: 0; y: plot.line - 1px; width: parent.width; height: 2px; background: #FFFFFF2E; }
-            for part in bar.parts: Rectangle {
-                property <length> size: part.size * plot.tall;
-                // A thin gap to the one before, if there is room.
-                property <length> gap: part.from > 0 && self.size > 4px ? 1.5px : 0px;
-                x: 0;
-                y: part.up ? plot.line + 1px + part.from * plot.tall + self.gap : plot.line - part.from * plot.tall - self.gap - self.height;
-                width: parent.width;
-                height: max(part.from > 0 ? 1px : 2px, self.size - self.gap);
-                border-radius: min(2px, self.height / 2);
-                background: part.unclear ? transparent : part.ink;
-                if part.unclear: Image { accessible-role: none; width: 100%; height: 100%; source: @image-url("stripes.svg"); vertical-tiling: repeat; horizontal-tiling: repeat; colorize: part.ink; }
-                if part.dotted: Image { accessible-role: none; width: 100%; height: 100%; source: @image-url("dots.svg"); vertical-tiling: repeat; horizontal-tiling: repeat; colorize: #101012; }
+            // Only the outer ends are round.
+            if bar.down > 0: Rectangle {
+                y: plot.line - 1px - parent.rises;
+                height: parent.rises;
+                border-top-left-radius: min(parent.round, self.height);
+                border-top-right-radius: self.border-top-left-radius;
+                background: root.light;
+            }
+            if bar.up > 0: Rectangle {
+                y: plot.line + 1px;
+                height: parent.falls;
+                border-bottom-left-radius: min(parent.round, self.height);
+                border-bottom-right-radius: self.border-bottom-left-radius;
+                background: root.dark;
             }
             if bar.look: Image { accessible-role: none; width: 12px; height: 12px; y: max(0px, plot.line - bar.down * plot.tall - 14px); source: Glass.sign("look", 12px / 1phx); }
         }
-        Rectangle { x: 0; y: plot.line; width: parent.width; height: 1px; background: #FFFFFF3D; }
         touch := TouchArea { clicked => { root.go(root.at); root.choose(root.at); } }
         keys := FocusScope {
             focus-on-click: false;
@@ -597,14 +601,41 @@ export component Chart inherits Rectangle {
             }
         }
     }
-    // The scale, the same above and below the line.
-    if root.most-down != "": Soft { x: root.width - root.pad - 54px; y: 50px + root.lower; width: 54px; height: 14px; text: root.most-down; font-size: 11px; color: Theme.dim; horizontal-alignment: right; }
-    if root.most-up != "" && root.base < 0.86: Soft { x: root.width - root.pad - 54px; y: 134px + root.lower; width: 54px; height: 14px; text: root.most-up; font-size: 11px; color: Theme.dim; horizontal-alignment: right; }
     for bar[i] in root.bars: Rectangle {
         x: root.pad + (i + 0.5) * plot.step;
-        y: 150px + root.lower;
+        y: 194px;
         width: 0px;
         height: 16px;
-        if bar.label != "" && (!root.narrow || root.kind != 3 || mod(i, 2) == 1): Soft { x: -self.width / 2; width: self.preferred-width; height: 16px; text: bar.label; font-size: 11px; color: Theme.dim; overflow: clip; }
+        // The last one ends where the chart does.
+        if bar.label != "": Soft { x: min(-self.width / 2, root.width - root.pad - parent.x - self.width); width: self.preferred-width; height: 16px; text: bar.label; font-size: 11px; color: Theme.dim; overflow: clip; }
+    }
+}
+
+// A piece of the last hour, from 0 to 1.
+export struct Stretch { from: float, size: float, blocked: bool }
+
+// When an app was online in the last hour, and when it was blocked.
+export component Strip inherits VerticalLayout {
+    in property <[Stretch]> pieces;
+    in property <int> online;
+    in property <int> blocked;
+    spacing: 6px;
+    Rectangle {
+        height: 8px;
+        border-radius: 4px;
+        background: #FFFFFF17;
+        clip: true;
+        accessible-role: image;
+        accessible-label: "The last hour. Online for " + root.online + (root.online == 1 ? " minute" : " minutes") + (root.blocked > 0 ? ", blocked for " + root.blocked + (root.blocked == 1 ? " minute" : " minutes") : "");
+        for piece in root.pieces: Rectangle {
+            x: piece.from * parent.width;
+            width: piece.size * parent.width;
+            background: piece.blocked ? Theme.blocked : #D2D2D7;
+        }
+    }
+    HorizontalLayout {
+        Soft { text: "1 hour ago"; font-size: 12px; color: Theme.dim; }
+        Soft { text: root.blocked > 0 ? "Blocked " + root.blocked + " min" : ""; font-size: 12px; color: Theme.blocked; horizontal-alignment: center; horizontal-stretch: 1; }
+        Soft { text: "Now"; font-size: 12px; color: Theme.dim; }
     }
 }

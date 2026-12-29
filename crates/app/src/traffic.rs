@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// The height of a row.
-const ROW: f32 = 46.0;
+pub const ROW: f32 = 50.0;
 /// A lane reaches a larger amount in about half a second, and lets go of one more slowly, so
 /// that a short burst is not over at once. It takes three times these seconds.
 const EASE: [f64; 2] = [0.5 / 3.0, 0.9 / 3.0];
@@ -254,11 +254,6 @@ impl Traffic {
         if self.busy(app) { self.tube(app).attempt(w, s) } else { Image::default() }
     }
 
-    pub fn hour(&self, app: usize, w: f32, h: f32, s: f32) -> Image {
-        let Some(of) = self.world.apps.get(app) else { return Image::default() };
-        glass::line(&of.hour, self.blocked(app), w, h, s)
-    }
-
     /// Picks up new amounts, if any are ready.
     pub fn listen(&mut self) {
         let Some(new) = self.feed.newest() else { return };
@@ -466,11 +461,11 @@ mod tests {
         let mut t = new();
         assert_eq!(t.in_view(0.0, 500.0), 0..0);
         // Two groups, with a heading of 36 above each.
-        t.place(vec![36.0, 82.0, 164.0, 210.0]);
+        t.place(vec![36.0, 86.0, 172.0, 222.0]);
         assert_eq!(t.in_view(0.0, 500.0), 0..4);
         assert_eq!(t.in_view(0.0, 36.0), 0..0);
-        assert_eq!(t.in_view(81.0, 83.0), 0..2);
-        assert_eq!(t.in_view(82.0, 83.0), 1..3);
+        assert_eq!(t.in_view(85.0, 87.0), 0..2);
+        assert_eq!(t.in_view(86.0, 87.0), 1..3);
         assert_eq!(t.in_view(900.0, 100.0), 4..4);
         // A view past the end, as just after a search, is harmless.
         t.show(&[0], &sample::state(), true);
@@ -504,7 +499,7 @@ mod tests {
         let world = Arc::new(World::default());
         let t = Traffic::new(world.clone(), Feed::start(world.clone(), || Duration::from_secs(9), move || world.clone()));
         let empty = Image::default().size();
-        assert_eq!([t.still(1, 90.0, 1.0), t.attempt(1, 90.0, 1.0), t.hour(1, 90.0, 20.0, 1.0)].map(|i| i.size()), [empty; 3]);
+        assert_eq!([t.still(1, 90.0, 1.0), t.attempt(1, 90.0, 1.0)].map(|i| i.size()), [empty; 2]);
         assert!(t.level(1, false) == 0 && !t.busy(1) && t.picture(1, true, 90, 1.0).is_none());
         t.turns(1);
     }

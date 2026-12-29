@@ -89,16 +89,16 @@ try {
     Check 'that part goes off alone' ($said['shield less'] -match 'part of the privacy shield is off .*shield \[false, false, false\]$') $true
     Check 'and the rest after it' (($said['shield off'] -match 'The privacy shield is off') -and $said['shield off'] -notmatch 'shield \[') $true
     Check 'the rules are saved in a file' "$($said['saved'] -match 'Saved as Alefwall rules.json') $(Test-Path "$mine\Alefwall rules.json")" 'True True'
-    Check 'forgotten' ($said['forgotten'] -match 'No app is blocked yet') $true
-    Check 'loading shows what is in it first' ($said['loading'] -match 'No app is blocked yet .* new rules') $true
+    Check 'forgotten' ($said['forgotten'] -match 'No app is blocked') $true
+    Check 'loading shows what is in it first' ($said['loading'] -match 'No app is blocked .* new rules') $true
     Check 'and then adds it' ($said['loaded'] -match 'app(s are| is) blocked .* The rules were added') $true
     Check 'an hour' ($said['long pause'] -match '^Alefwall is paused \| Blocking is back in 60 minutes') $true
     Check 'turned off' ($said['turned off'] -match '^Alefwall is off \| Nothing is blocked \| Turn on') $true
     Check 'two apps wait for one question' ($said['unblocking'] -match 'Windows will ask you once for 2 apps .*(Steam\?, Google Chrome\?|Google Chrome\?, Steam\?)$') $true
     Check 'and both are free after it' ($said['allowed'] -match ' 2 apps are allowed .*\| $') $true
     Check 'starting with Off changes nothing' "$($said['begun off'] -match '^Alefwall is off \| Nothing is blocked') $($said['begun off status'] -match ' \| open$')" 'True True'
-    Check 'the top of the page names the mode' ($said['begun on status'] -match 'No app is blocked yet\.') $true
-    Check 'starting with "Block chosen apps" turns it on' ($said['kept at last'] -match '^Alefwall is on \| No app is blocked yet') $true
+    Check 'the top of the page names the mode' ($said['begun on status'] -match 'No app is blocked\.') $true
+    Check 'starting with "Block chosen apps" turns it on' ($said['kept at last'] -match '^Alefwall is on \| No app is blocked') $true
     Check 'nobody is asked where somebody has chosen' ($said['not asked status'] -match ' \| open$') $true
     Check 'an app with a rule of its own can be closed to other devices' ($said['port port'] -match '^setup_helper \| 1 \| .*may stop working\. Windows asks you first\.') $true
     Check 'afterwards the same place allows it again' ($said['stopped port'] -match '^setup_helper \| 2 \| .*You stopped other devices connecting to this app\.') $true

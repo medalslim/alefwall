@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use alefwall_core::{EARLIER_SERVICE_NAMES, GUARD_NAME, INSTALL_FOLDER, SERVICE_NAME};
 use windows::Win32::System::Services::{
     CloseServiceHandle, OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW,
-    SC_HANDLE, SC_MANAGER_CONNECT, SERVICE_QUERY_CONFIG,
+    QueryServiceStatusEx, SC_HANDLE, SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_QUERY_CONFIG,
+    SERVICE_QUERY_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS,
 };
 use windows::core::{HRESULT, HSTRING, PCWSTR};
 
@@ -33,6 +34,24 @@ pub fn owner(name: &str) -> windows::core::Result<Owner> {
     } else {
         Owner::SomeoneElse
     })
+}
+
+/// Whether a service of ours is stopped, or gone.
+pub fn is_stopped(name: &str) -> windows::core::Result<bool> {
+    Ok(owner(name)? != Owner::SomeoneElse && status_of(name)?.is_none_or(|now| now.dwCurrentState == SERVICE_STOPPED))
+}
+
+/// The number of the process of a service of ours, or 0 if it has none for itself.
+pub fn process(name: &str) -> windows::core::Result<u32> {
+    if owner(name)? != Owner::Ours {
+        return Ok(0);
+    }
+    Ok(status_of(name)?.map_or(0, |now| own_process(&now)))
+}
+
+/// Not the number of a process that several services share.
+fn own_process(now: &SERVICE_STATUS_PROCESS) -> u32 {
+    if now.dwServiceType == SERVICE_WIN32_OWN_PROCESS { now.dwProcessId } else { 0 }
 }
 
 fn is_todays(name: &str) -> bool {
@@ -102,20 +121,35 @@ impl Drop for Handle {
     }
 }
 
+/// None if there is no such service.
+fn open(name: &str, rights: u32) -> windows::core::Result<Option<Handle>> {
+    // SAFETY: the names live through the calls, and each handle is closed once.
+    unsafe {
+        let manager = Handle(OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT)?);
+        match OpenServiceW(manager.0, &HSTRING::from(name), rights) {
+            Ok(service) => Ok(Some(Handle(service))),
+            Err(error) if error.code() == NOT_INSTALLED => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn status_of(name: &str) -> windows::core::Result<Option<SERVICE_STATUS_PROCESS>> {
+    let Some(service) = open(name, SERVICE_QUERY_STATUS)? else { return Ok(None) };
+    let (mut now, mut needed) = (SERVICE_STATUS_PROCESS::default(), 0);
+    // SAFETY: Windows fills exactly this structure, and gets its size.
+    unsafe {
+        let bytes = std::slice::from_raw_parts_mut((&raw mut now).cast::<u8>(), size_of_val(&now));
+        QueryServiceStatusEx(service.0, SC_STATUS_PROCESS_INFO, Some(bytes), &mut needed)?;
+    }
+    Ok(Some(now))
+}
+
 /// The command line Windows would start the service with, or None if there is no
 /// such service.
 fn command_of(name: &str) -> windows::core::Result<Option<String>> {
+    let Some(service) = open(name, SERVICE_QUERY_CONFIG)? else { return Ok(None) };
     unsafe {
-        let manager = Handle(OpenSCManagerW(
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SC_MANAGER_CONNECT,
-        )?);
-        let service = match OpenServiceW(manager.0, &HSTRING::from(name), SERVICE_QUERY_CONFIG) {
-            Ok(service) => Handle(service),
-            Err(error) if error.code() == NOT_INSTALLED => return Ok(None),
-            Err(error) => return Err(error),
-        };
         // 8 KB is the most Windows ever returns here. u64 keeps it aligned.
         let mut buffer = [0u64; 1024];
         let config: *mut QUERY_SERVICE_CONFIGW = buffer.as_mut_ptr().cast();
@@ -224,5 +258,19 @@ mod tests {
         let command = command_of("EventLog").unwrap().expect("EventLog exists");
         assert!(command.to_lowercase().contains("svchost.exe"), "{command}");
         assert_eq!(command_of("Alefwall-does-not-exist").unwrap(), None);
+        let now = status_of("EventLog").unwrap().expect("EventLog exists");
+        assert!(now.dwCurrentState != SERVICE_STOPPED && now.dwProcessId > 4);
+        assert!(status_of("Alefwall-does-not-exist").unwrap().is_none());
+    }
+
+    #[test]
+    fn only_a_process_of_its_own_has_a_number_here() {
+        let mut now = SERVICE_STATUS_PROCESS { dwServiceType: SERVICE_WIN32_OWN_PROCESS, dwProcessId: 4242, ..Default::default() };
+        assert_eq!(own_process(&now), 4242);
+        now.dwServiceType = windows::Win32::System::Services::SERVICE_WIN32_SHARE_PROCESS;
+        assert_eq!(own_process(&now), 0);
+        // Another program's service is never looked at.
+        assert_eq!(process("EventLog").unwrap(), 0);
+        assert!(!is_stopped("EventLog").unwrap());
     }
 }

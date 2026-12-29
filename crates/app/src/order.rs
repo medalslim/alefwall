@@ -1,7 +1,7 @@
-//! Which apps are active, which were earlier and which are only open, and in what order. Rows
-//! change places seldom, and never under the pointer.
+//! Which apps are active, which are online but quiet, and which others there are, and in what
+//! order. Rows change places seldom, and never under the pointer.
 
-use std::{collections::HashSet, mem};
+use std::{collections::{HashMap, HashSet}, mem};
 
 use crate::book::{App, World};
 
@@ -10,7 +10,9 @@ const BEGINS: f64 = 500.0;
 const ENDS: f64 = 100.0;
 /// Seconds between two times that rows change places.
 const EACH: f64 = 5.0;
-/// Minutes that an app counts as earlier.
+/// So long, in seconds, an app stays where it is before it goes to a calmer heading.
+const CALM: f64 = 10.0;
+/// Minutes that an app stays in the list after it was online.
 const EARLIER: u64 = 24 * 60;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,9 +27,12 @@ pub enum By {
 #[derive(Debug, Default)]
 pub struct Order {
     pub active: Vec<usize>,
-    pub earlier: Vec<usize>,
-    /// Open, but nothing worth a line went through.
+    /// Connected, but next to nothing goes through.
     pub quiet: Vec<usize>,
+    /// Online at some time today, or only waiting for others.
+    pub earlier: Vec<usize>,
+    /// Since when each app belongs under a calmer heading.
+    calmer: HashMap<usize, f64>,
     by: By,
     at: Option<f64>,
 }
@@ -48,10 +53,10 @@ fn part(app: &App, was_active: bool, blocked: bool, now: u64) -> Option<Part> {
     if busy || blocked {
         return Some(Part::Active);
     }
-    if app.last.is_some_and(|last| last + EARLIER > now) {
-        return Some(Part::Earlier);
+    if app.online && !app.to.is_empty() {
+        return Some(Part::Quiet);
     }
-    app.online.then_some(Part::Quiet)
+    (app.online || app.last.is_some_and(|last| last + EARLIER > now)).then_some(Part::Earlier)
 }
 
 /// Only what is clearly busier goes up.
@@ -70,6 +75,7 @@ impl Order {
         let same = mem::replace(&mut self.by, by) == by;
         let wait = same && self.at.is_some_and(|at| held || (at..at + EACH).contains(&time));
         let active: HashSet<_> = self.active.iter().copied().collect();
+        let quiet: HashSet<_> = self.quiet.iter().copied().collect();
         let known: HashSet<_> = self.earlier.iter().chain(&self.quiet).chain(&self.active).copied().collect();
         if !wait {
             [&mut self.earlier, &mut self.quiet].into_iter().for_each(Vec::clear);
@@ -77,7 +83,11 @@ impl Order {
         let mut now = Vec::new();
         for &app in world.order.iter().filter(|app| !wait || !known.contains(app)) {
             let of = &world.apps[app];
-            match part(of, active.contains(&app), blocked(of), world.minute) {
+            let new = part(of, active.contains(&app), blocked(of), world.minute);
+            let was = if active.contains(&app) { Some(Part::Active) } else { quiet.contains(&app).then_some(Part::Quiet) };
+            let calmer = was.is_some() && new != Some(Part::Active) && new != was;
+            let since = if calmer { *self.calmer.entry(app).or_insert(time) } else { self.calmer.remove(&app); time };
+            match if calmer && (since..since + CALM).contains(&time) { was } else { new } {
                 Some(Part::Active) => now.push(app),
                 Some(Part::Earlier) => self.earlier.push(app),
                 Some(Part::Quiet) => self.quiet.push(app),
@@ -139,9 +149,9 @@ mod tests {
         let world = world(&[("quiet", 0.0, true, None), ("slow", 900.0, true, None), ("old", 0.0, false, Some(90)), ("fast", 9e6, true, None), ("late", 40.0, true, Some(3)), ("gone", 0.0, false, Some(2_000))]);
         let mut order = Order::default();
         sort(&mut order, &world, false, 0.0);
-        assert_eq!((&*order.active, &*order.earlier, &*order.quiet), (&[3, 1][..], &[4, 2][..], &[0][..]));
+        assert_eq!((&*order.active, &*order.earlier, &*order.quiet), (&[3, 1][..], &[2][..], &[4, 0][..]));
         order.sort(&world, By::Name, false, 0.1, |app| app.name == "gone");
-        assert_eq!((&*order.active, &*order.earlier), (&[3, 5, 1][..], &[4, 2][..]), "another order comes at once");
+        assert_eq!((&*order.active, &*order.earlier), (&[3, 5, 1][..], &[2][..]), "another order comes at once");
     }
 
     #[test]
@@ -161,8 +171,19 @@ mod tests {
         // One that has nearly stopped stays a little.
         sort(&mut order, &of(150.0, 90_000.0), false, 70.0);
         assert_eq!(order.active, [1, 0]);
+        // And one that has stopped stays for ten seconds more, unless it starts again.
         sort(&mut order, &of(50.0, 90_000.0), false, 80.0);
+        assert_eq!(order.active, [1, 0]);
+        sort(&mut order, &of(50.0, 90_000.0), false, 86.0);
+        assert_eq!(order.active, [1, 0]);
+        sort(&mut order, &of(50.0, 90_000.0), false, 92.0);
         assert_eq!((&*order.active, &*order.quiet), (&[1][..], &[0][..]));
+        sort(&mut order, &of(900.0, 90_000.0), false, 98.0);
+        assert_eq!(order.active, [1, 0], "what begins is shown at once");
+        sort(&mut order, &of(50.0, 90_000.0), false, 104.0);
+        sort(&mut order, &of(900.0, 90_000.0), false, 110.0);
+        sort(&mut order, &of(50.0, 90_000.0), false, 116.0);
+        assert_eq!(order.active, [1, 0], "the ten seconds begin anew");
     }
 
     #[test]
