@@ -65,7 +65,8 @@ and uses no network. If Alefwall is open it asks to close it.
 If you stopped other devices connecting to some apps, uninstalling first asks whether to allow it again. Then it
 removes the services, runs the emergency reset, ends a leftover event
 session by its exact name and removes our files. If the reset fails, it stays and the uninstaller says where. It asks
-before deleting history and settings, and a silent uninstall keeps them.
+before deleting history and settings. A silent uninstall asks nothing: it lets other devices connect again and keeps
+history and settings.
 
 The two scripts above leave an installed copy alone. They know it by its `unins000.exe`.
 
