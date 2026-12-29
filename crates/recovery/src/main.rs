@@ -2,22 +2,22 @@
 //! Exit codes: 0 done, 1 failed, 2 wrong option, 3 partly done. For --service:
 //! 0 ours, 1 could not tell, 4 not installed, 5 belongs to something else. For --knows:
 //! 0 yes, 5 no, and 2 from a version that is too old to know. For --stopped: 0 yes, 5 no,
-//! 1 could not tell. For --process: its number, or 0. Never 2, which an older version says.
+//! 1 could not tell. For --end: 0 ended, 5 nothing of its own to end, 1 could not.
 
 use std::{thread::sleep, time::Duration};
 
 use alefwall_recovery::{
     Engine, Kind, Object, WfpError, is_elevated, mark::{self, Mark}, ours,
-    service::{Owner, is_stopped, known, owner, process},
+    service::{Owner, end, is_stopped, known, owner},
 };
 
-const HELP: &str = "Usage: alefwall-recovery [--remove | --reset | --service NAME | --stopped NAME | --process NAME | --knows NAME]
+const HELP: &str = "Usage: alefwall-recovery [--remove | --reset | --service NAME | --stopped NAME | --end NAME | --knows NAME]
   (no option)  List Alefwall's own firewall rules. Changes nothing.
   --remove     Remove them. Needs administrator approval.
   --reset      The same, and blocking stays off until it is turned on again.
   --service    Say whether a Windows service is ours. Changes nothing.
   --stopped    Say whether that service has stopped. Changes nothing.
-  --process    Say the number of its process. Changes nothing.
+  --end        End the process of that service, if it is ours and doesn't stop by itself.
   --knows      Say whether this version knows a service of that name.";
 
 fn main() {
@@ -38,8 +38,11 @@ fn main() {
             Ok(false) => 5,
             Err(_) => 1,
         }),
-        // Windows' process numbers are multiples of 4.
-        ["--process", name] => std::process::exit(process(name).map_or(0, |number| number as i32)),
+        ["--end", name] => std::process::exit(match end(name) {
+            Ok(true) => 0,
+            Ok(false) => 5,
+            Err(_) => 1,
+        }),
         _ => {
             eprintln!("{HELP}");
             std::process::exit(2);

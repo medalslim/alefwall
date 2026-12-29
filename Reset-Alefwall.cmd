@@ -6,7 +6,10 @@ rem No command inside "for /f" here.
 set "__APPDIR__="
 set "ERRORLEVEL="
 set "ComSpec=%__APPDIR__%cmd.exe"
-for %%v in (COR_ENABLE_PROFILING COR_PROFILER COR_PROFILER_PATH COR_PROFILER_PATH_32 COR_PROFILER_PATH_64 COMPLUS_Version COMPLUS_InstallRoot APPDOMAIN_MANAGER_ASM APPDOMAIN_MANAGER_TYPE) do set "%%v="
+for %%v in (COR_ENABLE_PROFILING COR_PROFILER COR_PROFILER_PATH COR_PROFILER_PATH_32 COR_PROFILER_PATH_64 COMPLUS_Version COMPLUS_InstallRoot COMPLUS_DefaultVersion COMPLUS_BuildFlavor COMPLUS_ShimHookLibrary COMPLUS_JitName COMPLUS_AltJit COMPLUS_AltJitName APPDOMAIN_MANAGER_ASM APPDOMAIN_MANAGER_TYPE) do set "%%v="
+rem Any other that is left. Then the administrator part goes on without PowerShell.
+set "OTHER="
+for %%p in (COR_ COMPLUS_ APPDOMAIN_MANAGER_) do (set %%p) >nul 2>&1 && set "OTHER=1"
 set "SYS=%__APPDIR__:~0,-1%"
 set "ComSpec=%SYS%\cmd.exe"
 set "SystemRoot=%SYS:~0,-9%"
@@ -26,6 +29,10 @@ echo This stops Alefwall's services and removes only Alefwall's own firewall rul
 echo In Windows Firewall it only turns on again what Alefwall turned off there.
 echo It does not change your VPN or any other program.
 echo.
+set "ADMIN="
+"%SYS%\fltmc.exe" >nul 2>&1 && set "ADMIN=1"
+rem No path stands in a block or after "echo" without quotes: a folder can be called "(1) & x".
+if defined ADMIN if defined OTHER goto folder
 call :protected
 if errorlevel 1 (
   echo There is no protected copy of Alefwall that is new enough, so this uses the files in this folder.
@@ -33,19 +40,21 @@ if errorlevel 1 (
   set "RUN=%SAFE%\Reset-Alefwall.cmd"
   set "TOOL=%SAFE%\alefwall-recovery.exe"
   set "GUARD=%SAFE%\alefwall-guard.exe"
-  echo This uses the protected copy in %SAFE%.
+  echo This uses the protected copy in Program Files.
 )
+goto chosen
+:folder
+echo This uses the files in this folder.
+:chosen
 echo.
-
-"%SYS%\fltmc.exe" >nul 2>&1
-if not errorlevel 1 goto admin
+if defined ADMIN goto admin
 echo Next, Windows asks for permission to run this as administrator:
-echo   %RUN%
+echo   "%RUN%"
 echo Only an administrator can remove firewall rules.
 echo Windows may call it "Windows Command Processor". Choose No to change nothing.
 echo.
 pause
-"%SYS%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "try { Start-Process -FilePath ($env:SYS + '\cmd.exe') -ArgumentList ('/d /s /c \"\"' + $env:RUN + '\"\"') -Verb RunAs -ErrorAction Stop } catch { exit 1 }"
+"%SYS%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "try { Start-Process -FilePath ($env:SYS + '\cmd.exe') -ArgumentList ('/e:on /v:off /d /s /c \"\"' + $env:RUN + '\"\"') -Verb RunAs -ErrorAction Stop } catch { exit 1 }"
 if errorlevel 1 (
   echo.
   echo NOT DONE: approval was not given, so nothing was changed.
@@ -132,8 +141,8 @@ rem Whether it runs at all, and is new enough to know the service that blocks.
 rem An older one would leave that service running.
 "%SAFE%\alefwall-recovery.exe" --knows AlefwallGuard >nul 2>&1
 if not "%ERRORLEVEL%"=="0" exit /b 1
-rem And to say whether a service has stopped. One before 0.15.2 says 2.
-"%SAFE%\alefwall-recovery.exe" --stopped AlefwallGuard >nul 2>&1
+rem And to end a service that is stuck. One before 0.16.2 says 2. With no name it ends nothing.
+"%SAFE%\alefwall-recovery.exe" --end "" >nul 2>&1
 if "%ERRORLEVEL%"=="2" exit /b 1
 exit /b 0
 
@@ -168,15 +177,10 @@ for /l %%i in (1,1,10) do (
   "%TOOL%" --stopped "%SERVICE%" >nul 2>&1 && goto service_off
   "%SYS%\ping.exe" -n 2 127.0.0.1 >nul
 )
-rem Still not stopped. End its process, but only one it does not share.
-rem An older tool answers 2 here, which is no process.
-"%TOOL%" --process "%SERVICE%" >nul 2>&1
-set "SPID=%ERRORLEVEL%"
-if %SPID% GTR 4 (
-  echo   It did not stop by itself. Ending its process...
-  "%SYS%\taskkill.exe" /F /PID %SPID% >nul 2>&1
-  "%SYS%\ping.exe" -n 3 127.0.0.1 >nul
-)
+rem Still not stopped. The tool ends its process, but only one it does not share.
+echo   It did not stop by itself. Ending its process...
+"%TOOL%" --end "%SERVICE%" >nul 2>&1
+"%SYS%\ping.exe" -n 3 127.0.0.1 >nul
 "%TOOL%" --stopped "%SERVICE%" >nul 2>&1 && goto service_off
 echo   The service could not be stopped.
 set "PROBLEM=1"

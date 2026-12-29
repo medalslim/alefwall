@@ -3,10 +3,18 @@
 use std::path::{Path, PathBuf};
 
 use alefwall_core::{EARLIER_SERVICE_NAMES, GUARD_NAME, INSTALL_FOLDER, SERVICE_NAME};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID, WAIT_OBJECT_0};
+use windows::Win32::Security::{
+    AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME, SE_PRIVILEGE_ENABLED,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+};
 use windows::Win32::System::Services::{
     CloseServiceHandle, OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW,
     QueryServiceStatusEx, SC_HANDLE, SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_QUERY_CONFIG,
     SERVICE_QUERY_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 use windows::core::{HRESULT, HSTRING, PCWSTR};
 
@@ -41,12 +49,57 @@ pub fn is_stopped(name: &str) -> windows::core::Result<bool> {
     Ok(owner(name)? != Owner::SomeoneElse && status_of(name)?.is_none_or(|now| now.dwCurrentState == SERVICE_STOPPED))
 }
 
-/// The number of the process of a service of ours, or 0 if it has none for itself.
-pub fn process(name: &str) -> windows::core::Result<u32> {
+/// Ends the process of a service of ours that doesn't stop by itself. False if there was nothing
+/// to end: the service isn't ours, has no process, or shares it.
+pub fn end(name: &str) -> windows::core::Result<bool> {
     if owner(name)? != Owner::Ours {
-        return Ok(0);
+        return Ok(false);
     }
-    Ok(status_of(name)?.map_or(0, |now| own_process(&now)))
+    may_end_services();
+    let number = || Ok(status_of(name)?.map_or(0, |now| own_process(&now)));
+    end_process(number()?, number)
+}
+
+/// While it is held open, Windows gives its number to no other process. So it is asked once more
+/// whose number that is, and only then ended.
+fn end_process(number: u32, still: impl Fn() -> windows::core::Result<u32>) -> windows::core::Result<bool> {
+    if number == 0 {
+        return Ok(false);
+    }
+    // SAFETY: the handle is valid through the calls, and closed once.
+    unsafe {
+        let process = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, number)?;
+        let done = still().and_then(|now| {
+            if now != number {
+                return Ok(false);
+            }
+            TerminateProcess(process, 1)?;
+            Ok(WaitForSingleObject(process, 5000) == WAIT_OBJECT_0)
+        });
+        let _ = CloseHandle(process);
+        done
+    }
+}
+
+/// An administrator may end a service of Windows only after asking for this right. If that
+/// doesn't work, opening the process fails and says so.
+fn may_end_services() {
+    let mut token = HANDLE::default();
+    let mut right = LUID::default();
+    // SAFETY: the structures live through the calls, and the handle is closed once.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token).is_err() {
+            return;
+        }
+        if LookupPrivilegeValueW(PCWSTR::null(), SE_DEBUG_NAME, &mut right).is_ok() {
+            let wanted = TOKEN_PRIVILEGES {
+                PrivilegeCount: 1,
+                Privileges: [LUID_AND_ATTRIBUTES { Luid: right, Attributes: SE_PRIVILEGE_ENABLED }],
+            };
+            let _ = AdjustTokenPrivileges(token, false, Some(&wanted), 0, None, None);
+        }
+        let _ = CloseHandle(token);
+    }
 }
 
 /// Not the number of a process that several services share.
@@ -270,7 +323,37 @@ mod tests {
         now.dwServiceType = windows::Win32::System::Services::SERVICE_WIN32_SHARE_PROCESS;
         assert_eq!(own_process(&now), 0);
         // Another program's service is never looked at.
-        assert_eq!(process("EventLog").unwrap(), 0);
+        assert!(!end("EventLog").unwrap() && !end("").unwrap());
         assert!(!is_stopped("EventLog").unwrap());
+    }
+
+    /// A program of our own that only waits: this one, with one test that does nothing else.
+    fn waiting() -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "service::tests::only_waits", "--ignored"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    #[ignore = "started by the next test"]
+    fn only_waits() {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+
+    #[test]
+    fn ends_a_process_only_while_the_number_is_still_the_same() {
+        let mut child = waiting();
+        let number = child.id();
+        assert!(!end_process(0, || Ok(number)).unwrap());
+        // Meanwhile the service has stopped, or runs as another one.
+        assert!(!end_process(number, || Ok(0)).unwrap());
+        assert!(!end_process(number, || Ok(number + 4)).unwrap());
+        assert!(end_process(number, || Err(windows::core::Error::from_hresult(NOT_INSTALLED))).is_err());
+        assert!(child.try_wait().unwrap().is_none(), "it must still run");
+        assert!(end_process(number, || Ok(number)).unwrap());
+        assert_eq!(child.wait().unwrap().code(), Some(1));
     }
 }

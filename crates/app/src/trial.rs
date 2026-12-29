@@ -410,7 +410,7 @@ fn folder() -> PathBuf {
 #[cfg(feature = "software")]
 type Screen = (&'static str, fn(&MainWindow));
 #[cfg(feature = "software")]
-const SCREENS: [Screen; 50] = [
+const SCREENS: [Screen; 52] = [
     ("activity", |w| {
         w.set_tech(false);
         w.set_order(0);
@@ -435,7 +435,14 @@ const SCREENS: [Screen; 50] = [
     }),
     ("month", |w| w.set_bars_kind(2)),
     ("year", |w| w.set_bars_kind(3)),
+    ("year-short", |w| {
+        // Totals are kept for three months only.
+        w.set_keep(92);
+        let bars = w.get_bars();
+        (0..9).filter_map(|at| Some((at, bars.row_data(at)?))).for_each(|(at, bar)| bars.set_row_data(at, crate::Bar { down: 0.0, up: 0.0, unknown: true, look: false, ..bar }));
+    }),
     ("name", |w| {
+        w.set_keep(366);
         w.set_bars_kind(0);
         w.set_order(1);
         w.set_quiet_shown(true);
@@ -471,7 +478,13 @@ const SCREENS: [Screen; 50] = [
         w.set_hide_verified(false);
         w.set_view(2);
     }),
+    ("settings-saved", |w| {
+        w.set_live(true);
+        w.set_kept_shown(true);
+    }),
     ("settings-asking", |w| {
+        w.set_live(false);
+        w.set_kept_shown(false);
         w.set_can_count(true);
         w.set_shorter(8);
         w.set_count_sure(true);

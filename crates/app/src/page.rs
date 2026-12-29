@@ -640,7 +640,7 @@ impl Page {
                 Some(live) if live.private_twice => "Data in your private network may be counted twice.".into(),
                 Some(_) => String::new(),
             };
-            let active = self.order.active.iter().chain(&self.order.quiet).filter(|&&app| !state.blocks(&world.apps[app])).count();
+            let active = self.order.active.iter().chain(&self.order.quiet).filter(|&&app| !state.blocks(&world.apps[app]) && !world.apps[app].unanswered).count();
             return self.now(window, world, state, notes, active, line, about);
         };
         window.set_status_kind(-1);
@@ -655,6 +655,7 @@ fn now(app: &App, state: &State, quiet: bool) -> String {
         Some(words) if state.lists(app) => format!("{}.", words.trim_end_matches('.')),
         _ if state.blocks(app) => "Blocked.".into(),
         _ if state.marked.contains(&app.key) => "Marked, but not blocked yet.".into(),
+        _ if app.unanswered => "Sending, but nothing comes back.".into(),
         _ if quiet => "Online, but quiet right now.".into(),
         _ if app.online && !app.to.is_empty() => "Active right now.".into(),
         _ if app.online => "Open, and waiting for others to connect.".into(),

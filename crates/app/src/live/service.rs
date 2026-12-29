@@ -119,7 +119,7 @@ impl Service {
     /// The service keeps the history from now on, and the window shows what it has.
     fn entrust(&self, kept: &mut Kept) {
         let mine = self.clone();
-        kept.entrust(Diary::load_only(&self.file), Box::new(move |wish| mine.wish(wish)));
+        kept.entrust(Diary::load_only(&self.file).or_new(&self.file), Box::new(move |wish| mine.wish(wish)));
     }
 
     /// At the start: shows what the service kept last, even before it answers. If it never

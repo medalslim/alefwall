@@ -190,6 +190,7 @@ fn world(kb: &[f64]) -> World {
             tool: None,
             reaches_out: true,
             online: true,
+            unanswered: false,
             steady: Some(down + up),
             last: (kb < LEAST).then(|| local_minute() - app.name.len() as u64 * 7),
             print: String::new(),

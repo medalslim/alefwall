@@ -87,7 +87,7 @@ mod tests {
 
         // It asks whether the service is ours before anything that changes it.
         let asks = script.find("--service \"%SERVICE%\"").expect("check");
-        for command in ["sc.exe\" config ", "sc.exe\" stop ", "taskkill.exe"] {
+        for command in ["sc.exe\" config ", "sc.exe\" stop ", "--end \"%SERVICE%\""] {
             assert!(asks < script.find(command).expect(command));
         }
         // Windows' service tool is only ever given that one checked name.
@@ -99,8 +99,8 @@ mod tests {
                 .map(|n| n.trim_end_matches("')"));
             assert_eq!(name, Some("\"%SERVICE%\""));
         }
-        // It may end a process by number only, never by program name.
-        assert!(script.contains("/PID") && !script.to_lowercase().contains("/im"));
+        // Only the tool ends a process, after it has checked whose it is.
+        assert!(!script.to_lowercase().contains("taskkill"));
     }
 
     /// A person's own settings have no say in what runs as administrator.
@@ -116,7 +116,7 @@ mod tests {
                 assert!(!line.contains("for /f") && !line.contains("{cmd}"), "{line}");
                 assert!(n > 2 || !line.contains('|'), "{line}");
                 for (at, _) in line.match_indices("/c ").chain(line.match_indices("/k ")) {
-                    assert!(line[..at].ends_with("/d ") || line[..at].ends_with("/d /s "), "{line}");
+                    assert!(line[..at].ends_with("/e:on /v:off /d /s "), "{line}");
                     starts += 1;
                 }
             }
@@ -129,9 +129,25 @@ mod tests {
         });
         let names = [
             "COR_ENABLE_PROFILING", "COR_PROFILER", "COR_PROFILER_PATH", "COR_PROFILER_PATH_32", "COR_PROFILER_PATH_64",
-            "COMPLUS_Version", "COMPLUS_InstallRoot", "APPDOMAIN_MANAGER_ASM", "APPDOMAIN_MANAGER_TYPE",
+            "COMPLUS_Version", "COMPLUS_InstallRoot", "COMPLUS_DefaultVersion", "COMPLUS_BuildFlavor", "COMPLUS_ShimHookLibrary",
+            "COMPLUS_JitName", "COMPLUS_AltJit", "COMPLUS_AltJitName", "APPDOMAIN_MANAGER_ASM", "APPDOMAIN_MANAGER_TYPE",
         ];
         assert_eq!(lists, [names, names]);
+        assert!(files[0].contains("(COR_ COMPLUS_ APPDOMAIN_MANAGER_)") && files[3].contains("$NetStarts = 'COR_', 'COMPLUS_', 'APPDOMAIN_MANAGER_'"));
+    }
+
+    /// Such as "Alefwall (1) & x": a bracket would end a block, and what follows an & would run.
+    #[test]
+    fn a_folder_with_any_name_breaks_no_script() {
+        for script in [include_str!("../../../Reset-Alefwall.cmd"), include_str!("../../../Add-Alefwall.cmd"), include_str!("../../../Remove-Alefwall.cmd"), include_str!("../../../build.cmd"), include_str!("../../../test.cmd")] {
+            for line in script.lines().filter(|line| !line.starts_with("rem ")) {
+                for path in ["%~", "%RUN%", "%SELF%", "%TOOL%", "%GUARD%", "%SAFE%", "%SYS%", "%__APPDIR__", "%SystemRoot%", "%ProgramFiles%", "%USERPROFILE%", "%PATH%", "%CD%", "%windir%"] {
+                    for (at, _) in line.match_indices(path) {
+                        assert_eq!(line[..at].matches('"').count() % 2, 1, "not in quotes: {line}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

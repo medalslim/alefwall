@@ -975,6 +975,7 @@ fn open(with_icons: bool, from: From, folder: Option<&std::path::Path>) -> Resul
         let gone = history.as_ref().is_none_or(|kept| locked(kept).delete());
         if let Some(folder) = folder.as_ref().filter(|_| gone) {
             live::makers::forget(folder);
+            safety::forget_log(folder);
         }
         if gone {
             apps.borrow_mut().forget();

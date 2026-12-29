@@ -42,6 +42,7 @@ $Why = @{
     9 = 'You said no, so nothing was changed.'
     10 = 'This copy came with the installer, so it was left alone. Remove or update it in Settings, Apps, Installed apps.'
     11 = 'The programs are in place, but not both services started. Alefwall works without them, but then it may watch only while it is open, or block nothing.'
+    15 = 'Nothing was changed. This PC has a setting for .NET that Alefwall doesn''t know, so the part with administrator rights did not start. See below.'
     13 = 'Nothing was changed. The rules on this PC were made by a newer Alefwall. This older one can''t read them, so it would block nothing. Keep the newer one. To go back anyway, choose Forget all under Your rules in its Settings first, and turn the privacy shield off.'
     14 = 'Nothing was removed: the rules that Alefwall turned off in Windows Firewall could not be turned on again. Try again, or type no to that question.'
     12 = 'Another program has a service with the name Alefwall or AlefwallGuard, so it was left alone. Alefwall works without its own.'
@@ -291,11 +292,13 @@ function Get-Order([string]$Script, [string]$What, [string]$Path, [string]$Sourc
 }
 # Through cmd.exe, which leaves out a person's settings for .NET before PowerShell starts. Always
 # with /d and with no command inside "for /f".
-$NetSettings = 'COR_ENABLE_PROFILING', 'COR_PROFILER', 'COR_PROFILER_PATH', 'COR_PROFILER_PATH_32', 'COR_PROFILER_PATH_64', 'COMPLUS_Version', 'COMPLUS_InstallRoot', 'APPDOMAIN_MANAGER_ASM', 'APPDOMAIN_MANAGER_TYPE'
+$NetSettings = 'COR_ENABLE_PROFILING', 'COR_PROFILER', 'COR_PROFILER_PATH', 'COR_PROFILER_PATH_32', 'COR_PROFILER_PATH_64', 'COMPLUS_Version', 'COMPLUS_InstallRoot', 'COMPLUS_DefaultVersion', 'COMPLUS_BuildFlavor', 'COMPLUS_ShimHookLibrary', 'COMPLUS_JitName', 'COMPLUS_AltJit', 'COMPLUS_AltJitName', 'APPDOMAIN_MANAGER_ASM', 'APPDOMAIN_MANAGER_TYPE'
+# If any other is left after that, PowerShell doesn't start at all: 15.
+$NetStarts = 'COR_', 'COMPLUS_', 'APPDOMAIN_MANAGER_'
 function Invoke-Order([string]$Order, [bool]$AsAdministrator) {
     $cmd = Join-Path $System 'cmd.exe'; $windows = Split-Path $System
-    $clear = "set `"ComSpec=$cmd`" & set `"SystemRoot=$windows`" & set `"windir=$windows`" & " + (($NetSettings | ForEach-Object { "set `"$_=`"" }) -join ' & ')
-    $order = "/d /s /c `"$clear & `"$(Join-Path $System 'WindowsPowerShell\v1.0\powershell.exe')`" $Order`""
+    $clear = "set `"ComSpec=$cmd`" & set `"SystemRoot=$windows`" & set `"windir=$windows`" & " + (($NetSettings | ForEach-Object { "set `"$_=`"" }) -join ' & ') + ' & ' + (($NetStarts | ForEach-Object { "(set $_) >nul 2>&1 && exit 15" }) -join ' & ')
+    $order = "/e:on /v:off /d /s /c `"$clear & `"$(Join-Path $System 'WindowsPowerShell\v1.0\powershell.exe')`" $Order`""
     # Windows would cut a longer one.
     if ($order.Length -gt 8000) { return 6 }
     $how = @{ FilePath = $cmd; ArgumentList = $order; Wait = $true; PassThru = $true; WindowStyle = 'Hidden' }
@@ -436,6 +439,12 @@ function Start-Work([string]$What, [string]$Path, [string]$Source, [string]$Scri
         }
     }
     Write-Host $(if ($Why.ContainsKey($code)) { $Why[$code] } else { "It stopped with code $code." })
+    if ($code -eq 15) {
+        $all = foreach ($where in 'Process', 'User', 'Machine') { [Environment]::GetEnvironmentVariables($where).Keys }
+        $left = @($all | Where-Object { $name = $_; $NetSettings -notcontains $name -and @($NetStarts | Where-Object { $name -like ($_.Replace('_', '[_]') + '*') }).Count } | Sort-Object -Unique)
+        foreach ($name in $left) { Write-Host "  $name" }
+        Write-Host 'Tools for developers sometimes leave one. In the Start menu, search for "environment variables", remove it there, sign out and in, and try again. If you don''t know it, ask someone who looks after this PC.'
+    }
     if ($code -eq 4) { foreach ($one in $Path, "$Path.old", "$Path.new") { foreach ($name in @(Get-Others $one)) { Write-Host "  not ours: $(Join-Path $one $name)" } } }
     if ($code -in 0, 11, 12 -and $What -eq 'Add') {
         # Looked at again from here, without administrator rights.

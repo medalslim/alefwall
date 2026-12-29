@@ -481,6 +481,10 @@ export component Chart inherits Rectangle {
     in property <float> base;
     in property <length> pad;
     in property <bool> choosing;
+    // For how many days totals are kept, and how many days this shows.
+    in property <int> kept: 366;
+    in property <int> shown;
+    callback settings();
     callback times(length, length);
     callback choose(bar: int);
     callback move(by: int);
@@ -598,6 +602,23 @@ export component Chart inherits Rectangle {
                 if (event.text == Key.DownArrow) { root.move(1); return accept; }
                 if (event.text == Key.UpArrow) { root.move(-1); return accept; }
                 reject
+            }
+        }
+        // What is older isn't missing. It stands where nothing is drawn.
+        if root.kept < root.shown: Press {
+            x: -8px;
+            y: max(0px, (plot.line - self.height) / 2);
+            width: min(300px, plot.width * (1 - root.kept / root.shown) - 8px);
+            height: 48px;
+            radius: 10px;
+            label: note.text + " Change this in Settings";
+            activated => { root.settings(); }
+            move(by) => { root.move(by); }
+            VerticalLayout {
+                alignment: center;
+                padding-left: 8px;
+                note := Soft { accessible-role: none; text: root.kept == 8 ? "Totals are kept for 8 days." : "Totals are kept for 3 months."; font-size: 13px; }
+                Quiet { accessible-role: none; text: "Change this in Settings"; font-size: 13px; }
             }
         }
     }

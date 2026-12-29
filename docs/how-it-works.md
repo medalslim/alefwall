@@ -138,14 +138,16 @@ conflict card.
 
 ## What is saved
 
-All of it is on this PC only. "Delete history" in Settings deletes the first list.
+All of it is on this PC only. "Delete history" in Settings deletes the first list, and the
+log of faults. "What is saved" there shows a short version of this list.
 
 For each person, in `%ProgramData%\Alefwall`, or in `%LOCALAPPDATA%\Alefwall` without the service:
 
 - `history.txt`: for 8 days, in which minutes each app was online and which companies' networks it reached.
   1 MB at most. No addresses and no sites.
-- `history.days`: for each app and day, the connections opened and the data sent and received. For 8 days,
-  3 months or 1 year, as chosen in Settings. 2 MB at most.
+- `history.days`: for each app and day, the connections opened and the data sent and received. For
+  3 months, or for 8 days or 1 year if you choose that in Settings. A history from before 0.16.2 is kept for
+  a year unless you chose otherwise. 2 MB at most.
 - `history.hours`: data for each app and hour, for 8 days.
 - `history.ways`: for 8 days, how much went through a VPN, around it or without one in each hour, and one
   total a day of what Windows had to send again because it didn't arrive. No apps or addresses.

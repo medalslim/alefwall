@@ -50,7 +50,7 @@ fn part(app: &App, was_active: bool, blocked: bool, now: u64) -> Option<Part> {
         // Without amounts, a connection is all there is to go by.
         None => app.online,
     };
-    if busy || blocked {
+    if busy || blocked || app.unanswered {
         return Some(Part::Active);
     }
     if app.online && !app.to.is_empty() {

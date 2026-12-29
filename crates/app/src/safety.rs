@@ -171,6 +171,13 @@ pub fn note(folder: &Path, text: &str) {
     }
 }
 
+/// Goes with the history.
+pub fn forget_log(folder: &Path) {
+    for file in ["log.txt", "log-older.txt"] {
+        let _ = fs::remove_file(folder.join(file));
+    }
+}
+
 /// What this process uses. Private memory rather than the working set, because
 /// Windows trims the working set of minimised windows, which would hide a leak.
 #[derive(Clone, Copy, Default)]
@@ -299,7 +306,7 @@ mod tests {
         // The icon near the clock and a start that ended too early leave these.
         fs::write(folder.join("vpn"), "").unwrap();
         let _ = Opening::begin(&folder);
-        log_faults(folder.clone());
+        note(&folder, "Something.");
         assert!(first_time(&folder));
         for file in ["settings.txt", "settings-damaged.txt", "window.txt", "groups.txt", "history.txt"] {
             fs::write(folder.join(file), "").unwrap();
@@ -349,6 +356,31 @@ mod tests {
                 damaged
             );
         }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn no_name_reaches_the_log() {
+        let folder = empty_folder("names");
+        log_faults(folder.clone());
+        let names = ["C:\\Users\\Somebody\\Private App.exe", "private-site.example", "203.0.113.77", "2001:db8::77"];
+        for name in names {
+            assert!(contained(|| panic!("could not read {name}")).is_none());
+            assert!(contained(|| Err::<(), _>(name).unwrap()).is_none());
+        }
+        let log = fs::read_to_string(folder.join("log.txt")).unwrap();
+        assert!(log.matches("Something failed at ").count() >= 2 * names.len(), "{log}");
+        for name in names.into_iter().chain(["Somebody", "Private", "could not read"]) {
+            assert!(!log.contains(name), "{name}");
+        }
+        // Faults of other tests are still written here, so it may not go away.
+        let _ = fs::remove_dir_all(folder);
+        let folder = empty_folder("forget");
+        for file in ["log.txt", "log-older.txt", "settings.txt"] {
+            fs::write(folder.join(file), "x").unwrap();
+        }
+        forget_log(&folder);
+        assert_eq!(fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>(), ["settings.txt"]);
         fs::remove_dir_all(folder).unwrap();
     }
 

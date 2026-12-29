@@ -78,13 +78,26 @@ try {
     } finally { $env:PSModulePath = $usual; [IO.File]::Delete($mark) }
 
     # A person's settings for .NET, and for where Windows is, are left out too.
-    $said = "$root\settings.txt"; $planted = @{ COR_PROFILER = 'x'; COR_ENABLE_PROFILING = '1'; APPDOMAIN_MANAGER_ASM = 'x'; APPDOMAIN_MANAGER_TYPE = 'y'; COMPLUS_Version = 'a&b"c'; windir = $root; ComSpec = "$root\cmd.exe" }; $kept = @{}
+    $said = "$root\settings.txt"; $toTold = "$root\told\Alefwall"; $planted = @{ COR_PROFILER = 'x'; COR_ENABLE_PROFILING = '1'; APPDOMAIN_MANAGER_ASM = 'x'; APPDOMAIN_MANAGER_TYPE = 'y'; COMPLUS_Version = 'a&b"c'; windir = $root; ComSpec = "$root\cmd.exe" }; $kept = @{}
     try {
         foreach ($name in $planted.Keys) { $kept[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $planted[$name]) }
         $ask = '[IO.File]::WriteAllText(''' + $said + ''', (@(Get-ChildItem env: | Where-Object Name -match "^(COR|COMPLUS|APPDOMAIN)_").Count, $env:windir, $env:ComSpec -join "|")); exit 7'
         $code = Invoke-Order ('-NoProfile -NonInteractive -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($ask))) $false
     } finally { foreach ($name in $planted.Keys) { [Environment]::SetEnvironmentVariable($name, $kept[$name]) } }
     Check 'settings for .NET do not reach the administrator part' "$code $([IO.File]::ReadAllText($said))" "7 0|$(Split-Path $System)|$System\cmd.exe"
+    # One that isn't known keeps PowerShell from starting. Those of newer .NET, which it doesn't read, don't.
+    foreach ($name in 'COMPLUS_Test', 'cor_test', 'APPDOMAIN_MANAGER_X') {
+        try { [IO.File]::Delete($said); [Environment]::SetEnvironmentVariable($name, '1'); $code = Invoke-Order ('-NoProfile -NonInteractive -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($ask))) $false } finally { [Environment]::SetEnvironmentVariable($name, $null) }
+        Check "$name keeps the administrator part from starting" "$code $(Test-Path $said)" '15 False'
+    }
+    try { [Environment]::SetEnvironmentVariable('DOTNET_Test', '1'); $code = Invoke-Order ('-NoProfile -NonInteractive -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($ask))) $false } finally { [Environment]::SetEnvironmentVariable('DOTNET_Test', $null) }
+    Check 'DOTNET_Test does not' "$code" '7'
+    # The names are only found with command extensions on.
+    $whole = ${function:Invoke-Order}
+    try { [Environment]::SetEnvironmentVariable('COMPLUS_Test', '1'); ${function:Invoke-Order} = [scriptblock]::Create("$whole".Replace('/e:on', '/e:off')); $code = Invoke-Order ('-NoProfile -NonInteractive -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($ask))) $false } finally { [Environment]::SetEnvironmentVariable('COMPLUS_Test', $null); ${function:Invoke-Order} = $whole }
+    Check 'so cmd.exe always starts with them' "$code" '7'
+    try { [Environment]::SetEnvironmentVariable('COMPLUS_Test', '1'); $told = Start-Work 'Add' $toTold $from $script 6>&1 | Out-String } finally { [Environment]::SetEnvironmentVariable('COMPLUS_Test', $null) }
+    Check 'it says which one, and changes nothing' "$($told -match 'Nothing was changed' -and $told -match '(?m)^  COMPLUS_Test') $(Test-Path $toTold)" 'True False'
     $tree = [Management.Automation.Language.Parser]::ParseFile($script, [ref]$null, [ref]$null)
     $set = $tree.EndBlock.Statements | Where-Object { $_.Extent.Text -like '$env:PSModulePath = *' } | Select-Object -First 1
     $early = $tree.EndBlock.FindAll({ param($part) $part -is [Management.Automation.Language.CommandAst] -and $part.Extent.StartOffset -lt $set.Extent.EndOffset }, $true)
@@ -99,6 +112,11 @@ try {
         $code = Invoke-Order (Get-Order $copyOfScript 'Add' $toOdd $from @(Get-Listed)) $false
         Check "a folder with the sign $('{0:X4}' -f $sign) in its name" "$code $(Test-There "$toOdd\alefwall.exe")" '0 True'
     }
+
+    $odd = "$root\Alefwall (1) & x"; $toOdd = "$odd\Alefwall"
+    [void][IO.Directory]::CreateDirectory($odd); $copyOfScript = "$odd\it.ps1"; [IO.File]::Copy($script, $copyOfScript, $true)
+    $code = Invoke-Order (Get-Order $copyOfScript 'Add' $toOdd $from @(Get-Listed)) $false
+    Check 'a folder with brackets and an & in its name' "$code $(Test-There "$toOdd\alefwall.exe")" '0 True'
 
     New-Source 'two'; [void](Run Add); New-Source 'three'
 

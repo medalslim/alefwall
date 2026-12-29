@@ -632,6 +632,8 @@ export component MainWindow inherits Window {
     in property <bool> counting-now;
     in property <string> count-note;
     in-out property <bool> count-sure;
+    // The list of what is saved, in Settings.
+    in-out property <bool> kept-shown;
     callback count-data(on: bool);
     callback count-words();
     property <bool> sure;
@@ -797,6 +799,14 @@ export component MainWindow inherits Window {
     }
     function menu-step(from: int, by: int) {
         root.menu-at = root.menu-has(mod(from + by, 5)) ? mod(from + by, 5) : root.menu-has(mod(from + 2 * by, 5)) ? mod(from + 2 * by, 5) : root.menu-has(mod(from + 3 * by, 5)) ? mod(from + 3 * by, 5) : root.menu-has(mod(from + 4 * by, 5)) ? mod(from + 4 * by, 5) : from;
+    }
+    function go(view: int) {
+        root.view = view;
+        root.sure = false;
+        root.count-sure = false;
+        root.shorter = 0;
+        root.history-note = "";
+        root.count-words();
     }
     // A list of choices below a button: 1 the time, 2 the order, 3 what to show. 0 is none.
     out property <int> drop;
@@ -1039,7 +1049,7 @@ export component MainWindow inherits Window {
                         accessible-role: tab;
                         chosen: root.view == i;
                         over: root.view == i ? transparent : Theme.hover;
-                        activated => { root.view = i; root.sure = false; root.count-sure = false; root.shorter = 0; root.history-note = ""; root.count-words(); }
+                        activated => { root.go(i); }
                         Quiet { accessible-role: none; x: 14px; text: parent.name; font-weight: 600; color: root.view == i ? Theme.text : Theme.soft; }
                     }
                 }
@@ -1275,6 +1285,9 @@ export component MainWindow inherits Window {
                                     base: root.bars-base;
                                     pad: root.pad;
                                     choosing: root.drop == 1;
+                                    kept: root.keep;
+                                    shown: [1, 7, 30, 365][root.bars-kind];
+                                    settings => { root.go(2); }
                                     times(x, y) => { root.open-drop(1, x, y); }
                                     choose(bar) => { root.choose-bar(bar); }
                                     move(by) => { place.step(by); }
@@ -1556,7 +1569,7 @@ export component MainWindow inherits Window {
                             SettingRow { name: "Report"; note: "Two files with your apps and who they connect to"; ready: true; action: "Save report"; flip => { root.saving = true; Theme.asking = true; } }
                             if root.live: SettingRow {
                                 name: "History";
-                                note: root.history-note != "" ? root.history-note : root.sure ? "This can't be undone" : root.tiny ? "Only on this PC" : "Times, companies, amounts, VPN use and data sent again for 8 days, then totals. Only on this PC";
+                                note: root.history-note != "" ? root.history-note : root.sure ? "This can't be undone" : "Only on this PC";
                                 ready: true;
                                 action: root.sure ? "Yes, delete it" : "Delete history";
                                 flip => {
@@ -1593,6 +1606,20 @@ export component MainWindow inherits Window {
                                 ready: true;
                                 action: "Yes, delete it";
                                 flip => { root.keep-for(root.shorter); root.shorter = 0; }
+                            }
+                            if root.live: SettingRow { name: "What is saved"; note: "What, for how long, and where"; ready: true; action: root.kept-shown ? "Hide list" : "Show list"; flip => { root.kept-shown = !root.kept-shown; } }
+                            if root.live && root.kept-shown: VerticalLayout {
+                                padding-top: 14px;
+                                padding-bottom: 14px;
+                                spacing: 10px;
+                                for line in [
+                                    "For 8 days: when each app was online, the companies it reached, how much it sent and received, VPN use, and data that had to be sent again.",
+                                    root.keep == 8 ? "Daily totals for each app: 8 days too." : root.keep == 92 ? "For 3 months: one total a day for each app." : "For 1 year: one total a day for each app.",
+                                    "Until you delete them: your settings, your rules, who made your apps, and the apps you said you know.",
+                                    "If something in Alefwall fails: the time and the place in its code. No names of apps or sites.",
+                                    "Not saved: addresses, sites, and when something was blocked. They are gone when Alefwall closes or the PC restarts.",
+                                    "All of it is on this PC, in the folders named Alefwall in ProgramData and in your AppData\\Local.",
+                                ]: Text { text: line; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
                             }
                             if root.live && root.service-note != "": SettingRow { name: "Alefwall service"; note: root.service-note; }
                             if root.live && root.has-tray: SettingRow { name: "Icon near the clock"; note: "Shows how Alefwall is doing. The service goes on without it"; ready: true; on: root.tray-on; flip => { root.show-tray(!root.tray-on); } }

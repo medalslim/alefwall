@@ -22,6 +22,8 @@ const SECOND: &str = "alefwall history 2";
 const OLDER: &str = "alefwall history 1";
 /// What can be chosen for how many days totals are kept. The last is the usual one.
 pub const KEEP: [u32; 3] = [8, 92, 366];
+/// The one a new history begins with.
+const USUAL: u32 = KEEP[1];
 /// Programs that came when there were already too many share this row.
 pub const OTHERS: &str = "*others";
 /// More new programs in a day than this are only counted together.
@@ -157,7 +159,8 @@ pub struct Diary {
     began: Option<u64>,
     /// Days on which Alefwall was open, and how long bytes were counted then.
     open: BTreeMap<u32, Counted>,
-    /// For how many days totals are kept, once chosen.
+    /// For how many days totals are kept, once chosen. A history from before there was a
+    /// shorter usual time has none, and keeps the longest.
     keep: Option<u32>,
     /// The last minute in which different apps could share a row, if any did.
     shared: Option<u64>,
@@ -729,7 +732,11 @@ impl Diary {
     /// Adds a newer history to this one, for the day on which the service takes over. As in
     /// `add`, the larger number counts where both know something.
     pub fn join(&mut self, newer: Self) {
-        self.keep = newer.keep.or(self.keep);
+        self.keep = match newer.keep {
+            // Only the usual time of a new history. It mustn't shorten an older one.
+            Some(USUAL) if self.keep.is_none() && !self.pages.is_empty() => None,
+            keep => keep.or(self.keep),
+        };
         self.shared = self.shared.max(newer.shared);
         for (key, new) in &newer.pages {
             let Some(page) = self.pages.get_mut(key) else { continue };
@@ -826,12 +833,21 @@ impl Diary {
     /// What was kept, or an empty one and whether a damaged file was set aside.
     pub fn load(file: &Path) -> (Self, bool) {
         let (diary, damaged) = Self::load_as_it_is(file);
+        let diary = if damaged { diary } else { diary.or_new(file) };
         // If the files can't be written, the rows keep their names until the next start.
         let new = diary.clone();
         match new.move_rows(file) {
             Some(new) => (new, damaged),
             None => (diary, damaged),
         }
+    }
+
+    /// If nothing was ever kept there, it begins with the usual time to keep totals.
+    pub fn or_new(mut self, file: &Path) -> Self {
+        if ["txt", "days", "recent"].iter().all(|part| matches!(file.with_extension(part).try_exists(), Ok(false))) {
+            self.keep = Some(USUAL);
+        }
+        self
     }
 
     /// Writes the history with the names that rows have now. It can stop anywhere: `load`
@@ -1222,6 +1238,37 @@ mod tests {
     }
 
     #[test]
+    fn a_new_history_keeps_three_months_and_an_older_one_all_it_has() {
+        let folder = std::env::temp_dir().join(format!("alefwall-keep-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("history.txt");
+        assert_eq!(Diary::load(&file).0.keep(), 92);
+        assert_eq!(Diary::load_only(&file).keep(), 366, "only a look, and nothing is known");
+        // One from before, in which nobody chose.
+        let mut old = Diary::default();
+        for back in [0, 200, 300] {
+            old.mark("a", "", "A", NOW - back * 24 * 60);
+            old.count("a", NOW - back * 24 * 60, 5, 50);
+        }
+        old.save(&file).unwrap();
+        assert_eq!(Diary::load(&file).0.keep(), 366);
+        // A new one of the service that takes it over, and one with a choice.
+        for (newer, keep) in [(Some(92), 366), (Some(8), 8), (None, 366)] {
+            let mut joined = old.clone();
+            joined.join(Diary { keep: newer, ..Diary::default() });
+            assert_eq!(joined.keep(), keep, "{newer:?}");
+        }
+        let mut chosen = Diary { keep: Some(366), ..old.clone() };
+        chosen.join(Diary { keep: Some(92), ..Diary::default() });
+        assert_eq!(chosen.keep(), 92);
+        // What is left without its main part isn't new.
+        fs::remove_file(&file).unwrap();
+        fs::write(file.with_extension("days"), "x").unwrap();
+        assert_eq!(Diary::load(&file).0.keep(), 366);
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
     fn keeps_amounts_by_day() {
         const DAY: u64 = 24 * 60;
         let mut diary = Diary::default();
@@ -1259,7 +1306,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("alefwall-diary-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join("history.txt");
-        assert_eq!(Diary::load(&file), (Diary::default(), false));
+        assert_eq!(Diary::load(&file), (Diary { keep: Some(USUAL), ..Diary::default() }, false));
         let mut diary = Diary::default();
         diary.mark("ä", "C:\\ä b.exe", "Ä B", NOW);
         assert!(!diary.mark("x\ty", "", "", NOW), "nothing that would break the file");

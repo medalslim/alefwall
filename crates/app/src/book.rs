@@ -79,6 +79,8 @@ pub struct App {
     pub reaches_out: bool,
     /// It has any connection, or an open UDP port.
     pub online: bool,
+    /// It sends, and nothing comes back.
+    pub unanswered: bool,
     /// Bytes each second, evened out over some time. None if they are not counted.
     pub steady: Option<f64>,
     /// The last minute in which it did something worth a line.
@@ -453,8 +455,8 @@ impl World {
         if self.live.as_ref().is_some_and(|live| !live.data) { "Time" } else { "Data" }
     }
 
-    /// How many running apps go around the VPN.
+    /// How many running apps go around the VPN: those on its own list, and those seen doing it.
     pub fn skipping_vpn(&self, state: &State) -> usize {
-        self.apps.iter().filter(|app| app.skips_vpn && app.shown && !state.blocks(app)).count()
+        self.apps.iter().filter(|app| ((app.skips_vpn && app.shown) || (app.online && app.route == Route::Around)) && !state.blocks(app)).count()
     }
 }

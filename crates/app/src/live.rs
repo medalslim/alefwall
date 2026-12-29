@@ -101,6 +101,9 @@ const FOLLOW: f64 = 30.0;
 
 /// An app that went quiet stays in the list this long, so rows do not jump about.
 const LINGER: f64 = 60.0;
+/// So long, in seconds, an app may wait for an answer before the window says that none comes.
+/// After as long without another try it has given up.
+const UNANSWERED: (f64, f64) = (10.0, 40.0);
 /// Speeds are the average of this many seconds, so that they can be read.
 const EVEN: f64 = 3.0;
 /// And for the order of the list, of this many, so that rows stay where they are.
@@ -122,6 +125,8 @@ struct Known {
     earlier: String,
     path: String,
     online_at: Option<f64>,
+    /// Since when it sends without any answer, and when it last sent something.
+    asks: Option<(f64, f64)>,
     /// Bytes received and sent each second, and the looks they come from: how many seconds
     /// each took, and what moved in it.
     rate: (f64, f64),
@@ -271,7 +276,7 @@ impl Book {
             return Some(at);
         }
         (self.known.len() < MOST_APPS).then(|| {
-            self.known.push(Known { key, earlier: programs::earlier(path), path: path.into(), online_at: None, rate: (0.0, 0.0), moved: Vec::new(), steady: 0.0, active_at: None });
+            self.known.push(Known { key, earlier: programs::earlier(path), path: path.into(), online_at: None, asks: None, rate: (0.0, 0.0), moved: Vec::new(), steady: 0.0, active_at: None });
             self.known.len() - 1
         })
     }
@@ -353,8 +358,12 @@ impl Book {
         for (&pid, amount) in &look.counted.amounts {
             if let Some(at) = place(self, pid) {
                 amounts.entry(at).or_default().join(*amount);
+                let known = &mut self.known[at];
                 if amount.down > 0 {
-                    self.known[at].online_at = Some(look.time);
+                    known.online_at = Some(look.time);
+                    known.asks = None;
+                } else if amount.up > 0 {
+                    known.asks = Some((known.asks.map_or(look.time, |(since, _)| since), look.time));
                 }
             }
         }
@@ -673,6 +682,7 @@ fn describe(
         says: about.and_then(|about| about.says).unwrap_or_default(),
         steady: look.counted.on.then_some(if rate.is_some() { known.steady } else { 0.0 }),
         online: !links.is_empty() || udp,
+        unanswered: links.is_empty() && known.asks.is_some_and(|(since, last)| last - since >= UNANSWERED.0 && look.time - last < UNANSWERED.1),
         last,
         mixed: kept.diary.mixed(&known.key, look.minute, 1),
         tool,
@@ -1245,8 +1255,16 @@ mod tests {
         let world = book.write(&look(1.0, 0), &mut kept, |_| None);
         let online = |world: &World| (world.apps[0].hour.last().copied(), world.live.as_ref().unwrap().online);
         assert_eq!((online(&world), kept.diary.today(&world.apps[0].key, 224_000_000).sent), ((Some(0.0), 0), 70));
-        let world = book.write(&look(2.0, 9), &mut kept, |_| None);
-        assert_eq!(online(&world), (Some(0.2), 1));
+        assert!(!world.apps[0].unanswered, "the answer may still come");
+        assert!(book.write(&look(12.0, 0), &mut kept, |_| None).apps[0].unanswered);
+        let world = book.write(&look(13.0, 9), &mut kept, |_| None);
+        assert_eq!((online(&world), world.apps[0].unanswered), ((Some(0.2), 1), false));
+        assert!(!book.write(&look(14.0, 0), &mut kept, |_| None).apps[0].unanswered, "it counts from the last answer");
+        // After that it doesn't try any more.
+        assert!(book.write(&look(30.0, 0), &mut kept, |_| None).apps[0].unanswered);
+        let still = Look { counted: Counted { on: true, seconds: 1, ..Counted::default() }, ..look(69.0, 0) };
+        assert!(book.write(&still, &mut kept, |_| None).apps[0].unanswered);
+        assert!(!book.write(&Look { time: 71.0, ..still }, &mut kept, |_| None).apps[0].unanswered);
     }
 
     #[test]

@@ -26,7 +26,7 @@ copy /y "Reset-Alefwall.cmd" "dist\for-program-files\Reset-Alefwall.cmd" >nul ||
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$ErrorActionPreference = 'Stop'; cd dist\for-program-files; $lines = Get-ChildItem *.exe, *.cmd | ForEach-Object { (Get-FileHash $_).Hash.ToLower() + ' *' + $_.Name }; [IO.File]::WriteAllLines((Join-Path $PWD 'sha256.txt'), [string[]]$lines)" || goto failed
 
 echo.
-echo SUCCESS: Alefwall was built: %~dp0dist\alefwall.exe
+echo SUCCESS: Alefwall was built: "%~dp0dist\alefwall.exe"
 pause
 exit /b 0
 
