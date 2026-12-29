@@ -71,12 +71,18 @@ conflict card.
 - **Data** (`crates/app/src/feed.rs`) comes in on its own thread. The window picks up what is ready
   and never waits for it.
 - **Long lists.** Only the rows in view exist and are drawn, and only their icons are read.
-- **Apps page.** On top, bars of what came and went in the last 24 hours, week, month or year. A click on
-  one lists the apps of that time, the most data first. Below, "Worth a look" says in a sentence why, for
-  at most five at once. Then come the apps that are active, those from the last 24 hours, and one line that
-  opens the quiet ones. Rows change places at most every 5 seconds and never under the pointer. The order
-  can also be by name or by groups. An app that is worth a look or that nobody can vouch for is never
-  green. The details show the last hour as a still line.
+- **Activity page.** On top, bars of what came and went in the last 24 hours, week, month or year, in two
+  greys on one scale: down above the line, up below it. Pointing at one says its hour and amounts. A click
+  lists the apps of that time, the most data first, and says which way it went: through the VPN, around it,
+  without one, at home, or through a private network. Below, "Worth a look" says in a sentence why, for at
+  most five at once. Then come the apps that are active, those that are blocked, those that are online but
+  quiet, and one line that opens the others of the last 24 hours. An app goes to a calmer heading only after
+  10 seconds. Rows change places at most every 5 seconds and never under the pointer. The order can also be
+  by name or by groups. "Show" can pick the blocked or hidden apps, or list every connection. An app that is
+  worth a look or that nobody can vouch for is never green.
+- **Last hour** (`strip.rs`). A strip in the details: light where the app was online, red where it was
+  blocked. An app that only tries to send, without an answer, doesn't count as online. Only the open window
+  remembers when an app was blocked, and none of that is saved. What isn't known is empty.
 - **Worth a look** (`notes.rs`). An app without a valid signature that is new, or one that sent much more
   than usual. A note goes after eight days or with "This is fine", which holds for that exact file and
   never makes it count as verified.
@@ -84,8 +90,8 @@ conflict card.
   background is kept at half detail to save memory; its edges stay sharp.
 - **Colours.** Only for meaning, always with a word. Green goes through the VPN, blue around it,
   amber is worth a look, red is blocked. White means that no VPN is in use, and dim grey that it
-  can't be told. If two hold, red comes first, then amber, and the words still say the rest. The bars of the
-  last 8 days have the same colours, and grey stripes where it can't be told. Switches and main buttons are
+  can't be told. If two hold, red comes first, then amber, and the words still say the rest. The bars on
+  top have no colours, only two greys. Switches and main buttons are
   white. Small blue words are a little lighter than the blue in the tubes, to be readable. A test keeps text at 4.5 to 1 or more against the brightest glass under it.
 - **Switches** block or allow an app. In the sample data nothing is really blocked. With the guard, blocking
   is one click and allowing needs a yes to Windows. See [the guard](guard.md).
@@ -95,11 +101,9 @@ conflict card.
   network, and what couldn't be matched to a company, stand below in a line of their own.
 - **Skip the VPN for this app** (`skip.rs`). See [security](security.md#what-skip-the-vpn-does). A row says
   "Around the VPN" only when its connections really leave outside the tunnel.
-- **Did you know?** (`crates/app/src/tips.rs`). The next tip at each start, never while running.
-  The VPN one needs a VPN.
 - **Hide verified** (`verified`, `signature` and `publishers.txt` in `crates/core`). An app is
   verified when Windows finds its signature valid **and** the exact publisher name is on our
-  short list. That doesn't mean that the file is safe or unchanged. A click on "Signature" in an app's
+  short list. That doesn't mean that the file is safe or unchanged. A click on "Program and signature" in an app's
   details shows who signed it, who confirmed that, and when. The check stays on this PC: nothing is looked up online, and revocation uses
   only what Windows already has. So a very recent revocation can be missed. Blocked, new,
   unsigned and unknown apps always stay in the list. This changes the list only. **It must
@@ -128,7 +132,7 @@ conflict card.
   "Other devices may connect", "Kept in by Windows Firewall" or "Only this PC". Nothing is tested, and a VPN
   or another firewall may still stop a connection. The one warning is for an app without a signature that
   other devices may connect to. "I know this app" quiets it until its file changes or it opens a new port.
-- **Save report** (`crates/app/src/report.rs`). A page to read and a CSV table, written by the window with
+- **Save report**, in Settings (`crates/app/src/report.rs`). A page to read and a CSV table, written by the window with
   the person's own rights and never over another file. Only the table has addresses. Cells that a
   spreadsheet could take for a formula are made harmless.
 
@@ -174,7 +178,7 @@ In `crates/app/src/safety.rs`. No network, no pop-ups, and it never restarts its
 - **Safe start.** A small `opening` file exists until the window has run for a second. If
   it is still there at the next start, app icons are left out and one line says so. Drawing
   is always in software, so there is no safer drawing mode to switch to.
-- **Settings** (the order of the list, "Hide verified", Tips and the last tip shown) are written to a new file that then
+- **Settings** (the chosen time, the order of the list, "Hide verified" and the view) are written to a new file that then
   replaces the old one. A damaged file is kept as `settings-damaged.txt`.
 - **One window.** A second start brings the open window to the front and ends. If that window
   doesn't answer within 2 seconds, a new one opens anyway. This holds for each signed-in person, and

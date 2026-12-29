@@ -59,8 +59,8 @@ Build Tools with a Windows SDK.
 After that, counting data needs no more permission questions. The services and the icon start with
 Windows. The icon's menu can turn off its own start; the services go on without it.
 
-To only have a look, start `dist\alefwall.exe` after building. It shows connections and the speed of the
-whole PC, and installs nothing. `dist\alefwall.exe --sample` shows made-up data.
+To only have a look, start `dist\alefwall.exe` after building. It shows your apps and their
+connections, and installs nothing. `dist\alefwall.exe --sample` shows made-up data.
 
 ## Remove
 
