@@ -5,7 +5,7 @@ use std::{os::windows::io::OwnedHandle, time::Duration};
 use alefwall_core::SERVICE_NAME;
 use windows::{
     Win32::{
-        Foundation::{ERROR_PIPE_BUSY},
+        Foundation::{ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY},
         Storage::FileSystem::{
             CreateFileW, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_SHARE_NONE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, OPEN_EXISTING,
             SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
@@ -62,6 +62,11 @@ fn service(name: &str) -> Option<Service> {
         let all = Service(OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT).ok()?);
         OpenServiceW(all.0, &HSTRING::from(name), SERVICE_QUERY_STATUS).ok().map(Service)
     }
+}
+
+/// Whether Windows runs it now.
+pub fn runs(name: &str) -> bool {
+    service_process(name).is_some()
 }
 
 /// The process that Windows runs our service in.
@@ -160,6 +165,8 @@ fn reach(name: &str) -> Result<End, Trouble> {
             // Everybody else's turn. A place is free again soon.
             Err(e) if e.code() == ERROR_PIPE_BUSY.to_hresult() => std::thread::sleep(Duration::from_millis(50)),
 
+            // Ours is open to everybody who is signed in, so this one is somebody else's.
+            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => return Err(Trouble::Stranger),
             Err(_) => return Err(Trouble::Away),
         }
     }

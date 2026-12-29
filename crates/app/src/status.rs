@@ -52,7 +52,7 @@ fn blocking(seen: &Seen) -> Option<Status> {
     const NOT: &str = "Alefwall can't block right now";
     let status = match seen.guarding {
         Guarding::Away => return told(Bad, NOT, "The part that blocks isn't answering, so your apps may go online.", RESTART),
-        Guarding::Stranger => return told(Bad, NOT, "Another program answered in place of the part that blocks.", "Alefwall doesn't listen to that program. Restart the PC. If it happens again, check the PC with Windows Security."),
+        Guarding::Stranger { runs } => return told(Bad, if runs { "Alefwall can't reach the part that blocks" } else { NOT }, if runs { "Another program took its place. What was blocked stays blocked, but you can't change it here." } else { "Another program answered in place of the part that blocks." }, "Alefwall doesn't listen to that program. Restart the PC. If it happens again, check the PC with Windows Security."),
         Guarding::Said(status) => status,
         Guarding::None | Guarding::Asking => return None,
     };
@@ -69,7 +69,8 @@ fn blocking(seen: &Seen) -> Option<Status> {
         Some(Notice::WasReset) if off => told(Look, "Alefwall turned itself off", "The emergency reset was used, so nothing is blocked.", "Turn Alefwall on again when your internet works."),
         Some(Notice::WasReset) => None,
         Some(Notice::Unconfirmed) if off => Some(Status { kind: Look, title: "Blocking was turned off because nobody confirmed it".into(), line: "Nothing is blocked. You can turn it on again.".into(), button: "Turn on", help: "", app: None, turns: true }),
-        Some(Notice::Unconfirmed) => None,
+        Some(Notice::TakenBack) if off => Some(Status { kind: Look, title: "Blocking was turned off again right after it was turned on".into(), line: "Nothing is blocked. You can turn it on again.".into(), button: "Turn on", help: "", app: None, turns: true }),
+        Some(Notice::Unconfirmed | Notice::TakenBack) => None,
         None if status.state == State::On && !seen.unheld.is_empty() => {
             let mut names: Vec<_> = seen.unheld.values().collect();
             names.sort();
@@ -156,7 +157,7 @@ pub fn mode(guarding: Guarding, until: Option<u64>) -> String {
             State::Problem => String::new(),
         },
         Guarding::None => "Blocking is off.".into(),
-        Guarding::Away | Guarding::Stranger => String::new(),
+        Guarding::Away | Guarding::Stranger { .. } => String::new(),
     }
 }
 
@@ -219,7 +220,7 @@ mod tests {
 
     #[test]
     fn it_says_that_nothing_is_blocked_only_when_that_is_true() {
-        for notice in [Notice::LostRules, Notice::NewerRules, Notice::WasReset, Notice::NoReset, Notice::Unconfirmed, Notice::OlderRules, Notice::SomeRules] {
+        for notice in [Notice::LostRules, Notice::NewerRules, Notice::WasReset, Notice::NoReset, Notice::Unconfirmed, Notice::TakenBack, Notice::OlderRules, Notice::SomeRules] {
             for state in [State::On, State::Paused(60), State::Problem] {
                 let said = all(Health::Fine, live::Health::Fine, &guard(state, Some(notice), 2));
                 assert!(said.is_none_or(|said| !said.line.contains("othing is blocked")), "{notice:?} {state:?}");
@@ -238,7 +239,7 @@ mod tests {
             assert!(said.kind == Kind::Bad && said.title.starts_with("Alefwall can't see") && !said.help.is_empty());
         }
         assert_eq!(trouble(Health::Fine, live::Health::Fine, None, Unread::All).unwrap().title, BLIND);
-        for guarding in [Guarding::Away, Guarding::Stranger] {
+        for guarding in [Guarding::Away, Guarding::Stranger { runs: false }] {
             assert_eq!(all(Health::Fine, live::Health::Fine, &Seen { guarding, ..Seen::default() }).unwrap().kind, Kind::Bad);
         }
     }

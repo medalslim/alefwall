@@ -13,7 +13,7 @@ pub enum Guarding {
     Asking,
     Said(Status),
     Away,
-    Stranger,
+    Stranger { runs: bool },
 }
 
 /// The four states that have a colour.
@@ -56,19 +56,20 @@ impl Button {
 }
 
 impl Guarding {
-    pub fn from(answer: Result<Status, Trouble>) -> Self {
+    /// `runs` is asked only if somebody else answered: whether Windows runs the guard all the same.
+    pub fn from(answer: Result<Status, Trouble>, runs: impl FnOnce() -> bool) -> Self {
         match answer {
             // In whole minutes, so that there is something new to show only once a minute.
             Ok(status) => Self::Said(Status { state: match status.state { State::Paused(left) => State::Paused(whole(left)), other => other }, pause_in: whole(status.pause_in), ..status }),
             Err(Trouble::Away) => Self::Away,
-            Err(_) => Self::Stranger,
+            Err(_) => Self::Stranger { runs: runs() },
         }
     }
 
     pub fn light(self) -> Light {
         match self {
             Self::None | Self::Asking => Light::Off,
-            Self::Away | Self::Stranger => Light::Problem,
+            Self::Away | Self::Stranger { .. } => Light::Problem,
             // Somebody chose what to block, and it isn't blocked.
             Self::Said(status) if status.state == State::Off && status.unread() => Light::Problem,
             Self::Said(status) => match status.state {
@@ -104,7 +105,7 @@ impl Guarding {
             Self::Asking => String::new(),
             Self::None => "Nothing is blocked".into(),
             Self::Away => "The guard isn't answering".into(),
-            Self::Stranger => "Another program answered for the guard".into(),
+            Self::Stranger { .. } => "Another program answered for the guard".into(),
             Self::Said(status) => match status.state {
                 State::Off if status.unread() => "Your rules can't be read, so nothing is blocked".into(),
                 State::Off => "Nothing is blocked".into(),
@@ -201,7 +202,7 @@ mod tests {
             assert_eq!((bad.light(), bad.fact().as_str(), bad.button()), (Light::Problem, "Your rules can't be read, so nothing is blocked", button));
             assert_eq!(of(State::On, notice).light(), Light::On);
         }
-        for notice in [Notice::WasReset, Notice::NoReset, Notice::Unconfirmed, Notice::OlderRules, Notice::SomeRules] {
+        for notice in [Notice::WasReset, Notice::NoReset, Notice::Unconfirmed, Notice::TakenBack, Notice::OlderRules, Notice::SomeRules] {
             assert_eq!(of(State::Off, notice).light(), Light::Off, "nobody has to be told in red");
         }
     }
@@ -220,7 +221,7 @@ mod tests {
         ] {
             assert_eq!((guarding.title(), guarding.fact().as_str()), (title, fact));
         }
-        for other in [Guarding::None, Guarding::Asking, Guarding::Away, Guarding::Stranger, said(State::Problem, 1, 0)] {
+        for other in [Guarding::None, Guarding::Asking, Guarding::Away, Guarding::Stranger { runs: true }, said(State::Problem, 1, 0)] {
             assert!(other.light() != Light::On && other.button().is_none() && !other.fact().contains("is blocked."));
         }
     }
@@ -239,7 +240,7 @@ mod tests {
         for on in [said(State::On, 0, 0), said(State::On, 1, 2_401), said(State::Paused(3), 0, 100), said(State::Problem, 1, 0)] {
             assert_eq!(on.off(), Some(Order::Propose(Big::TurnOff)));
         }
-        for nothing in [Guarding::None, Guarding::Asking, Guarding::Away, Guarding::Stranger, said(State::Off, 2, 0)] {
+        for nothing in [Guarding::None, Guarding::Asking, Guarding::Away, Guarding::Stranger { runs: true }, said(State::Off, 2, 0)] {
             assert_eq!(nothing.off(), None);
         }
     }

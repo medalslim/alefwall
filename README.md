@@ -4,7 +4,7 @@ Alefwall is a personal firewall app for Windows 11, written in Rust. It shows wh
 internet, how much they send and receive, and what they are probably doing, in plain words. It can also
 block the apps you choose.
 
-**This is version 0.15.0. Blocking is off until you turn it on. It works beside Windows Firewall and doesn't
+**This is version 0.15.1. Blocking is off until you turn it on. It works beside Windows Firewall and doesn't
 replace it, so keep Windows Firewall on.** [What was checked in real use](docs/guard.md#checked-in-real-use), and what
 has automatic tests only.
 
@@ -51,8 +51,9 @@ You need Windows 11, [Rust](https://rustup.rs) (tested with 1.101), and the Micr
 Build Tools with a Windows SDK.
 
 1. Run `build.cmd`. It builds the programs into `dist`.
-2. Run `Add-Alefwall.cmd`. Windows asks for permission once, for "Windows PowerShell". The programs go
-   to `C:\Program Files\Alefwall`, two small services start, and an icon appears near the clock.
+2. Run `Add-Alefwall.cmd`. Windows asks for permission once, for "Windows Command
+   Processor". The programs go to `C:\Program Files\Alefwall`, two small services start, and an icon
+   appears near the clock.
 3. Click the icon to open Alefwall.
 
 After that, counting data needs no more permission questions. The services and the icon start with

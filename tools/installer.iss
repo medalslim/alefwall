@@ -152,12 +152,31 @@ begin
     DeleteAll := True;
 end;
 
+{ Only our own program knows which rules it turned off, so this comes before it is removed. }
+procedure AskAboutDevices;
+var
+  Tool: String;
+begin
+  Tool := ExpandConstant('{app}\alefwall-guard.exe');
+  { It ends with another number if there are none. }
+  if not FileExists(Tool) or not Succeeds(Tool, '--stopped-devices') then
+    exit;
+  if not UninstallSilent then
+    if MsgBox('You stopped other devices connecting to some apps. Allow it again?' + #13#10#13#10 +
+      'If you choose No, their rules stay off in Windows Firewall, and you can turn them on there.',
+      mbConfirmation, MB_YESNO) <> IDYES then
+      exit;
+  if not Succeeds(Tool, '--allow-all-devices') and not UninstallSilent then
+    MsgBox('Some of these rules are still off. To turn them on, open Windows Firewall.', mbInformation, MB_OK);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   case CurUninstallStep of
     usUninstall:
       begin
         AskAboutData;
+        AskAboutDevices;
         if DeleteAll then StopOurs('--remove --with-history') else StopOurs('--remove');
         { Then our firewall rules, if there are any, while everything needed for it is there. }
         RulesGone := Succeeds(ExpandConstant('{app}\alefwall-recovery.exe'), '--remove');

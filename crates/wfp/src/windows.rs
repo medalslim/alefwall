@@ -21,7 +21,6 @@ use crate::{Filter, Layer, What, filters, lists::List};
 
 const NTLM: u32 = 10;
 const WAIT_MS: u32 = 15_000;
-const UDP: u8 = 17;
 const FILE_NOT_FOUND: u32 = 2;
 const PATH_NOT_FOUND: u32 = 3;
 const FILTER_NOT_FOUND: u32 = 0x8032_0003;
@@ -293,15 +292,9 @@ fn layer_key(layer: Layer) -> GUID {
 fn with_shape<T>(filter: &Filter, mut app: Vec<u8>, mut who: Vec<u8>, give: impl FnOnce(&FWPM_FILTER0) -> T) -> T {
     let mut blob = FWP_BYTE_BLOB { size: app.len() as u32, data: app.as_mut_ptr() };
     let mut list = FWP_BYTE_BLOB { size: who.len() as u32, data: who.as_mut_ptr() };
-    let port = |field, port| condition(field, FWP_MATCH_EQUAL, FWP_UINT16, FWP_CONDITION_VALUE0_0 { uint16: port });
     let program = |blob| condition(FWPM_CONDITION_ALE_APP_ID, FWP_MATCH_EQUAL, FWP_BYTE_BLOB_TYPE, FWP_CONDITION_VALUE0_0 { byteBlob: blob });
     let mut conditions = match filter.what {
         What::Loopback => vec![condition(FWPM_CONDITION_FLAGS, FWP_MATCH_FLAGS_ALL_SET, FWP_UINT32, FWP_CONDITION_VALUE0_0 { uint32: FWP_CONDITION_FLAG_IS_LOOPBACK })],
-        What::Address { here, there } => vec![
-            condition(FWPM_CONDITION_IP_PROTOCOL, FWP_MATCH_EQUAL, FWP_UINT8, FWP_CONDITION_VALUE0_0 { uint8: UDP }),
-            port(FWPM_CONDITION_IP_LOCAL_PORT, here),
-            port(FWPM_CONDITION_IP_REMOTE_PORT, there),
-        ],
         What::Kernel | What::Program(_) => vec![program(&mut blob)],
         // Both have to fit.
         What::Service(..) => vec![program(&mut blob), condition(FWPM_CONDITION_ALE_USER_ID, FWP_MATCH_EQUAL, FWP_SECURITY_DESCRIPTOR_TYPE, FWP_CONDITION_VALUE0_0 { sd: &mut list })],
@@ -439,12 +432,7 @@ impl Windows {
     /// Puts these filters in place of the ones before, all at once.
     fn give(&mut self, plan: &Plan, never: &[Vec<u8>]) -> Result<Vec<File>, Problem> {
         let (mut failed, mut names) = (Vec::new(), Names::new());
-        #[cfg_attr(not(feature = "real-check"), allow(unused_mut))]
-        let mut all = filters(plan);
-        #[cfg(feature = "real-check")]
-        if self.strict {
-            all.retain(|filter| filter.block);
-        }
+        let all = filters(plan);
         let all: Vec<_> = all.iter().filter_map(|filter| Some((filter, about(filter, never, &self.names, &mut names, &mut failed)?))).collect();
         let new = if self.session.is_none() { Some(Session::open()?) } else { None };
         let session = new.as_ref().or(self.session.as_ref()).expect("just opened");
@@ -480,7 +468,7 @@ impl Windows {
                 if ids.is_empty() || ids.len() != all.len() {
                     return Err(Problem::Windows(INVALID));
                 }
-                ids.iter().zip(&all).try_for_each(|((id, _), (filter, _))| session.read_back(*id, filter))?;
+                ids.iter().zip(&all).filter(|(_, (filter, _))| filter.block).try_for_each(|((id, _), (filter, _))| session.read_back(*id, filter))?;
             }
             #[cfg(feature = "real-check")]
             self.midway.map_or(Ok(()), |midway| midway())?;
@@ -674,7 +662,6 @@ mod tests {
         let program = What::Program(File::new(r"C:\a.exe").unwrap());
         for (what, fields) in [
             (What::Loopback, vec![FWPM_CONDITION_FLAGS]),
-            (What::Address { here: 68, there: 67 }, vec![FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_LOCAL_PORT, FWPM_CONDITION_IP_REMOTE_PORT]),
             (What::Kernel, vec![FWPM_CONDITION_ALE_APP_ID]),
             (program, vec![FWPM_CONDITION_ALE_APP_ID]),
             (What::Service(File::new(r"C:\s.exe").unwrap(), Service { name: "S", sid: "S-1-5-80-1" }), vec![FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_ALE_USER_ID]),

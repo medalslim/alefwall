@@ -11,7 +11,7 @@ use alefwall_core::inbound::{Place, Rule, is_on, is_same, turned_on};
 use alefwall_rules::{Essential, File, small};
 use alefwall_service::{fence, who::only_administrators_change};
 
-use crate::{careful, vpn};
+use crate::{careful, real::{Why, real}, vpn};
 
 /// How the guard's program is asked for it.
 pub const STOP: &str = "--stop-devices";
@@ -78,8 +78,16 @@ pub fn of_program(rules: &[Raw], file: &File) -> Vec<Raw> {
     rules.iter().filter(|rule| is_on(&rule.text) && rule.program().as_ref() == Some(file)).cloned().collect()
 }
 
-/// Why Alefwall leaves this program alone, or nothing.
+/// Why Alefwall leaves this program alone, or nothing. What a link leads to counts as well.
 pub fn never(file: &File, essential: Option<&Essential>) -> Option<&'static str> {
+    never_by_path(file, essential).or_else(|| match real(file) {
+        Ok(real) if real != *file => never_by_path(&real, essential),
+        Err(Why::Refused) => Some("Alefwall can't tell which program this path leads to, so it doesn't change its rule."),
+        _ => None,
+    })
+}
+
+fn never_by_path(file: &File, essential: Option<&Essential>) -> Option<&'static str> {
     let path = small(file.path());
     let name = path.rsplit('\\').next().unwrap_or_default();
     if FROM_AFAR.iter().any(|part| name.contains(part)) {
@@ -437,5 +445,16 @@ mod tests {
             assert!(never(path).is_some(), "{path}");
         }
         assert_eq!(never(r"C:\Apps\Talk\talk.exe"), None);
+        // Under another name, through a folder that is a link.
+        let place = std::env::temp_dir().join(format!("alefwall-never-{}", std::process::id()));
+        let (real, link) = (place.join("Tailscale"), place.join("Talk"));
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("talk.exe"), "").unwrap();
+        let made = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).args([&link, &real]).output().unwrap();
+        assert!(made.status.success());
+        let answer = never(link.join("talk.exe").to_str().unwrap());
+        fs::remove_dir(&link).unwrap();
+        fs::remove_dir_all(&place).unwrap();
+        assert!(answer.is_some());
     }
 }

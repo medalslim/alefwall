@@ -14,10 +14,6 @@ pub enum Layer {
 
 impl Layer {
     pub const ALL: [Self; 4] = [Self::Out4, Self::Out6, Self::In4, Self::In6];
-
-    pub fn is_v6(self) -> bool {
-        matches!(self, Self::Out6 | Self::In6)
-    }
 }
 
 /// What a filter is about.
@@ -25,8 +21,6 @@ impl Layer {
 pub enum What {
     /// This PC talking to itself.
     Loopback,
-    /// How the PC gets its address: UDP from this port here to that port there.
-    Address { here: u16, there: u16 },
     /// Windows' kernel. Kernel VPNs, and finding neighbours in the network, are in it too.
     Kernel,
     Program(File),
@@ -44,7 +38,8 @@ pub struct Filter {
     pub weight: u8,
 }
 
-/// All filters for this plan. None at all if there is nothing to block.
+/// All filters for this plan. None at all if there is nothing to block. Windows gets the PC's
+/// address in the program that its services share, which is never blocked, so that needs no filter.
 pub fn filters(plan: &Plan) -> Vec<Filter> {
     if plan.is_nothing() {
         return Vec::new();
@@ -53,9 +48,6 @@ pub fn filters(plan: &Plan) -> Vec<Filter> {
     for layer in Layer::ALL {
         let mut add = |what, block, weight| all.push(Filter { layer, what, block, weight });
         add(What::Loopback, false, 15);
-        // In both modes, so that no rule can ever take the PC's address or its neighbours away.
-        let (here, there) = if layer.is_v6() { (546, 547) } else { (68, 67) };
-        add(What::Address { here, there }, false, 14);
         add(What::Kernel, false, 14);
         if plan.others_blocked {
             plan.allowed().for_each(|file| add(What::Program(file.clone()), false, 10));

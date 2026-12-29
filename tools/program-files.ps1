@@ -289,8 +289,14 @@ function Get-Order([string]$Script, [string]$What, [string]$Path, [string]$Sourc
         '& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($b))) -Part -Action ' + $What + ' -Target ' + (& $quote $Path) + ' -From ' + (& $quote $Source) + ' -Hashes ' + (& $quote ($Expected -join ',')) + $(if ($Everything) { ' -History' }) + $(if ($Again) { ' -Devices' })
     '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
 }
+# Through cmd.exe, which leaves out a person's settings for .NET before PowerShell starts.
 function Invoke-Order([string]$Order, [bool]$AsAdministrator) {
-    $how = @{ FilePath = (Join-Path $System 'WindowsPowerShell\v1.0\powershell.exe'); ArgumentList = $Order; Wait = $true; PassThru = $true; WindowStyle = 'Hidden' }
+    $cmd = Join-Path $System 'cmd.exe'; $windows = Split-Path $System
+    $clear = "set `"ComSpec=$cmd`" & set `"SystemRoot=$windows`" & set `"windir=$windows`" & (for %p in (COR_ COMPLUS_ DOTNET_) do @for /f `"delims==`" %v in ('set %p 2^>nul') do @set `"%v=`")"
+    $order = "/d /s /c `"$clear & `"$(Join-Path $System 'WindowsPowerShell\v1.0\powershell.exe')`" $Order`""
+    # Windows would cut a longer one.
+    if ($order.Length -gt 8000) { return 6 }
+    $how = @{ FilePath = $cmd; ArgumentList = $order; Wait = $true; PassThru = $true; WindowStyle = 'Hidden' }
     if ($AsAdministrator) { $how.Verb = 'RunAs' }
     try { (Start-Process @how).ExitCode } catch { 9 }
 }
@@ -366,7 +372,8 @@ function Read-Skips([string]$Path, [string]$What, [string]$File = 'alefwall.exe'
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $Path $File), $What)
     $start.UseShellExecute = $false; $start.RedirectStandardOutput = $true; $start.StandardOutputEncoding = [Text.Encoding]::UTF8; $start.CreateNoWindow = $true
     $run = [Diagnostics.Process]::Start($start); $text = $run.StandardOutput.ReadToEnd(); $run.WaitForExit()
-    if ($run.ExitCode) { throw 'no answer' }
+    # 12: there are none.
+    if ($run.ExitCode -notin 0, 12) { throw 'no answer' }
     @($text -split "`n" | Where-Object { $_ })
 }
 function Test-Administrator { [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
@@ -415,7 +422,7 @@ function Start-Work([string]$What, [string]$Path, [string]$Source, [string]$Scri
                 Write-Host "This copies Alefwall and its emergency reset to $Path"
                 Write-Host 'It also adds two services that start with Windows. One watches connections, the other blocks the apps you choose, and nothing until you turn it on. If you kept your settings and blocking was on, it blocks those apps again.'
             } else { Undo-Skips $Path (Join-Path $env:LOCALAPPDATA 'Alefwall'); $again = Read-Devices $Path; Write-Host "This removes Alefwall, its services and its emergency reset from $Path" }
-            Write-Host 'Windows now asks for permission for "Windows PowerShell". Choose No to change nothing.'
+            Write-Host 'Windows now asks for permission for "Windows Command Processor". Choose No to change nothing.'
         }
         $first = -not (Test-There (Join-Path $Path $Tray)); $shown = $real -and (Test-Tray $Path)
         if ($shown) { Close-Tray $Path }

@@ -1,7 +1,15 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 title Alefwall emergency reset
-set "SYS=%SystemRoot%\System32"
+rem cmd.exe itself says where Windows is, and a person's settings for .NET are left out.
+set "__APPDIR__="
+set "ComSpec=%__APPDIR__%cmd.exe"
+for %%p in (COR_ COMPLUS_ DOTNET_) do for /f "delims==" %%v in ('set %%p 2^>nul') do set "%%v="
+set "SYS=%__APPDIR__:~0,-1%"
+set "ComSpec=%SYS%\cmd.exe"
+set "SystemRoot=%SYS:~0,-9%"
+set "windir=%SystemRoot%"
+set "PSModulePath=%SYS%\WindowsPowerShell\v1.0\Modules"
 set "SELF=%~f0"
 set "TOOL=%~dp0alefwall-recovery.exe"
 set "GUARD=%~dp0alefwall-guard.exe"

@@ -253,7 +253,7 @@ fn ask(teams: Teams, window: usize, say: Sender<Now>, asked: Receiver<Option<Ord
             // Once more, because it may only have been started anew.
             let mut ask = || guard.take().map_or_else(|| guard_link::Link::open(team), Ok).and_then(|mut open| open.status().inspect(|_| guard = Some(open)));
             // The menu shows no seconds, and shouldn't be drawn anew for each of them.
-            Guarding::from(ask().or_else(|_| ask()).map(|status| Status { unconfirmed: status.unconfirmed.map(|_| 60), ..status }))
+            Guarding::from(ask().or_else(|_| ask()).map(|status| Status { unconfirmed: status.unconfirmed.map(|_| 60), ..status }), || link::runs(GUARD_NAME))
         });
         let seen = Seen::from(answer, !team.guarded || link::installed(SERVICE_NAME), last.clone());
         let now = Now { seen, guarding, vpn };

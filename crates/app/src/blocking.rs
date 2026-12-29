@@ -20,7 +20,7 @@ use alefwall_guard::{
     wire::{App, Big, MOST_UNBLOCKED, No, Notice, Order, Reply, State, Status, Stop, Summary},
 };
 use alefwall_rules::{Action, Essential, File, MOST_BYTES, Mode, Refused, Shield};
-use alefwall_service::{link::installed, who::{Team, only_administrators_change}};
+use alefwall_service::{link::{installed, runs}, who::{Team, only_administrators_change}};
 use alefwall_tray::guarding::{Button, Guarding, Light, minutes};
 
 use crate::{live, safety::locked, web};
@@ -261,7 +261,8 @@ impl Seen {
     fn known_trouble(&self) -> &'static str {
         match self.guarding {
             Guarding::Away => "The part of Alefwall that blocks isn't answering, so apps may not be blocked.",
-            Guarding::Stranger => "Another program answered in place of the part that blocks, so Alefwall doesn't listen to it.",
+            Guarding::Stranger { runs: true } => "Another program took the place of the part that blocks. What was blocked stays blocked, but you can't change it here.",
+            Guarding::Stranger { runs: false } => "Another program answered in place of the part that blocks, so apps may not be blocked.",
             Guarding::Said(Status { state: State::Problem, .. }) => "Alefwall can't block right now, so apps may go online.",
             Guarding::Said(Status { notice: Some(notice), .. }) => match notice {
                 Notice::OlderRules => "Your rules couldn't be read, so the ones from before the last change are used.",
@@ -270,6 +271,7 @@ impl Seen {
                 Notice::NewerRules => "A newer Alefwall made your rules. This one can't read them, so nothing is blocked. Add the newer Alefwall again.",
                 Notice::WasReset => "The emergency reset was used, so Alefwall turned itself off.",
                 Notice::Unconfirmed => "Blocking was turned off because nobody confirmed it.",
+                Notice::TakenBack => "Blocking was turned off again right after it was turned on.",
                 Notice::NoReset => "The emergency reset is missing, so Alefwall blocks nothing. Add Alefwall again, then turn it on.",
             },
             _ => "",
@@ -396,7 +398,7 @@ impl Worker {
     fn look(&mut self) -> bool {
         let status = self.status();
         let before = locked(&self.seen).clone();
-        let mut now = Seen { guarding: Guarding::from(status), ..before.clone() };
+        let mut now = Seen { guarding: Guarding::from(status, || runs(GUARD_NAME)), ..before.clone() };
         let about = |seen: &Seen| seen.status().map(|status| (status.mode, status.rules, status.blocks, status.unheld, status.notice));
         self.rules_age += 1;
         // Others can take the place of those that can't be blocked, and their number stays.
@@ -676,6 +678,7 @@ fn refusal(no: No) -> String {
         No::Care => "This app is part of Windows or protects your PC, so Windows has to ask you first".into(),
         No::Vpn => "This looks like a VPN app. Blocking it could cut off your internet, so it wasn't blocked".into(),
         No::TooMany => "There are too many rules already".into(),
+        No::TooFast => "That was a lot of apps at once. Try again in a minute".into(),
         No::TooSoon(seconds) => format!("You can pause again in {}", minutes(seconds)),
         No::NotSaved => "This couldn't be saved, so nothing was changed".into(),
         No::Import(Refused::Newer) => "A newer Alefwall made this file".into(),
@@ -757,7 +760,7 @@ mod tests {
         for state in [State::Off, State::Paused(9), State::Problem] {
             assert_eq!(seen(state, Mode::BlockChosen, &block).hold(&app), Hold::Chosen);
         }
-        for guarding in [Guarding::None, Guarding::Asking, Guarding::Away, Guarding::Stranger] {
+        for guarding in [Guarding::None, Guarding::Asking, Guarding::Away, Guarding::Stranger { runs: true }] {
             assert_eq!(Seen { guarding, ..seen(State::On, Mode::BlockChosen, &block) }.hold(&app), Hold::Free, "nobody said so");
         }
         assert_eq!(seen(State::On, Mode::BlockChosen, &[]).hold(&app), Hold::Free);

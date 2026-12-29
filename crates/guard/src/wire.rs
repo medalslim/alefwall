@@ -116,6 +116,8 @@ pub enum Notice {
     NoReset,
     /// Blocking was turned on, and nobody said that everything still works. So it is off again.
     Unconfirmed,
+    /// Somebody turned blocking off again before it was confirmed.
+    TakenBack,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +232,8 @@ pub enum No {
     /// It is part of Windows or protects the PC, so Windows has to ask before it is blocked.
     Care,
     TooMany,
+    /// More new blocks in one minute than a person makes.
+    TooFast,
     /// Seconds until the short pause works again.
     TooSoon(u64),
     /// The disk did not take it, so nothing has changed.

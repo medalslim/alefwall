@@ -11,11 +11,17 @@ const ME: &str = "S-1-5-21-1";
 const OTHER: &str = "S-1-5-21-2";
 
 /// A folder with programs, removed at the end.
+/// Written out, because on some PCs it has a short name such as LONGNA~1.
+fn temporary() -> PathBuf {
+    let folder = fs::canonicalize(std::env::temp_dir()).unwrap();
+    folder.to_str().unwrap().trim_start_matches(r"\\?\").into()
+}
+
 struct Place(PathBuf);
 
 impl Place {
     fn new(name: &str) -> Self {
-        let folder = std::env::temp_dir().join(format!("alefwall-guard-{}-{name}", std::process::id()));
+        let folder = temporary().join(format!("alefwall-guard-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         Self(folder)
@@ -210,7 +216,7 @@ fn only_those_who_may_turn_it_on_confirm_it() {
     }
     // Taking it back needs no question. Nothing had counted yet.
     assert_eq!(guard.asked(Order::TakeBack, ME, false, 111), Reply::Done);
-    assert!(guard.passes(&app) && guard.about(111).notice.is_none() && place.guard().notice.is_none());
+    assert!(guard.passes(&app) && guard.about(111).notice == Some(Notice::TakenBack) && place.guard().notice.is_none());
     assert_eq!(guard.asked(Order::TakeBack, ME, false, 111), Reply::No(No::Unknown));
 
     // An ordinary account that Windows asked an administrator about answers for itself.
@@ -692,6 +698,21 @@ fn an_update_is_blocked_within_a_second() {
 }
 
 #[test]
+fn an_update_deeper_down_is_blocked_as_fast() {
+    let place = Place::new("deeper");
+    let old = place.program(r"suite-2.0\app-1.0\a.exe", "A");
+    let mut guard = place.guard();
+    guard.on(0);
+    guard.block(&old, 0);
+    guard.tick(10);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let new = place.program(r"suite-2.0\app-1.1\a.exe", "A");
+    guard.tick(11);
+    guard.tick(12);
+    assert!(!guard.passes(&new) && !guard.passes(&old));
+}
+
+#[test]
 fn a_block_follows_a_store_app_and_not_its_neighbours() {
     let place = Place::new("store");
     let app = |folder: &str| place.program(&format!(r"WindowsApps\{folder}\app\a.exe"), "A");
@@ -720,6 +741,18 @@ fn made_up_versions_do_not_free_the_real_one() {
     assert_eq!(guard.block(&made_up[0], 1), Reply::Done);
     guard.tick(10);
     assert!(!guard.passes(&real));
+    assert!(guard.about(10).unheld > 0, "and it says that some may not be blocked");
+}
+
+#[test]
+fn a_program_cannot_block_everything_within_a_minute() {
+    let place = Place::new("fast");
+    let all: Vec<_> = (0..MOST_NEW + 1).map(|n| place.program(&format!("{n}.exe"), "A")).collect();
+    let mut guard = place.guard();
+    assert!(all[..MOST_NEW].iter().all(|file| guard.block(file, 100) == Reply::Done));
+    assert_eq!(guard.block(&all[MOST_NEW], 159), Reply::No(No::TooFast));
+    assert_eq!(guard.block(&all[0], 159), Reply::Done, "it is blocked already");
+    assert_eq!(guard.block(&all[MOST_NEW], 160), Reply::Done);
 }
 
 #[test]
@@ -1048,7 +1081,7 @@ fn an_ordinary_account_changes_nothing_before_windows_has_asked() {
     let (one, two) = (place.program("one.exe", "A"), place.program("two.exe", "B"));
     let mut guard = place.guard();
     // The programs of this test are in the ordinary person's own folder.
-    guard.homes = || vec![(OTHER.into(), alefwall_rules::small(std::env::temp_dir().to_str().unwrap().trim_end_matches('\\')))];
+    guard.homes = || vec![(OTHER.into(), alefwall_rules::small(temporary().to_str().unwrap()))];
     guard.block(&one, 0);
     guard.on(0);
     guard.approved(Big::PauseFor { minutes: 60 }, 0);

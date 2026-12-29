@@ -100,7 +100,7 @@ mod tests {
         assert_eq!(tip(&Seen::Away(None), on, Vpn::On), "Alefwall has a problem\nThe service isn't answering\n2 apps are blocked\nVPN on");
         assert_eq!(tip(&well, Guarding::Away, Vpn::Unknown), "Alefwall has a problem\nThe guard isn't answering");
         assert_eq!(Now { seen: well, guarding: on, vpn: Vpn::On }.light(), Light::On);
-        assert!(tip(&Seen::Stranger, Guarding::Stranger, Vpn::Off).encode_utf16().count() < 128);
+        assert!(tip(&Seen::Stranger, Guarding::Stranger { runs: true }, Vpn::Off).encode_utf16().count() < 128);
     }
 
     #[test]

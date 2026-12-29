@@ -227,7 +227,7 @@ impl Book {
     /// Puts the versions of an app together: the same folder but for the number, and a valid
     /// signature from the same publisher. The newest one leads.
     fn join_versions(&mut self, world: &World, look: &Look, kept: &Kept) {
-        let running: HashSet<_> = look.paths.values().map(|path| text(path)).collect();
+        let running: HashSet<_> = look.paths.values().map(|path| programs::small(&text(path))).collect();
         let mut same: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
         for (at, known) in self.known.iter().enumerate() {
             let Some(folder) = programs::versions(&known.path).filter(|_| !is_odd(&known.path)) else { continue };
@@ -237,7 +237,7 @@ impl Book {
                     Some(maker.clone())
                 }
                 // What runs has to prove it itself. The file of an old version is gone.
-                Signature::Unknown if running.contains(&known.path) => None,
+                Signature::Unknown if running.contains(&programs::small(&known.path)) => None,
                 Signature::Unknown => self.makers.of(&known.key).map(String::from),
                 Signature::None | Signature::Bad => {
                     self.makers.note(&known.key, None);
@@ -276,28 +276,28 @@ impl Book {
         })
     }
 
-    /// Another file may have taken the place of one that shared a row. A file that couldn't be
-    /// checked just now changes nothing.
-    fn part_again(&mut self, world: &World) {
+    /// Another file may have taken the place of one that shared a row. What runs has to prove it
+    /// itself, so one in `unproven` leaves. A file that wasn't read yet, or is gone, changes nothing.
+    fn part_again(&mut self, world: &World, unproven: &HashSet<usize>) {
         let of = |at: usize| &world.apps[at].signature;
         let apart = |part: usize, main: usize| match (of(part), of(main)) {
             (Signature::Valid(one), Signature::Valid(other)) => one != other,
             (one, other) => [one, other].iter().any(|signature| matches!(signature, Signature::None | Signature::Bad)),
         };
-        self.parts.retain(|&part, main| !apart(part, *main));
+        self.parts.retain(|part, main| !apart(*part, *main) && !unproven.contains(part));
         self.versions.retain(|part| self.parts.contains_key(part));
     }
 
     /// Finds out which programs are parts of others, for the next look, and gives the rest
     /// names that tell them apart.
-    fn name(&mut self, world: &mut World, look: &Look, kept: &Kept) {
+    fn name(&mut self, world: &mut World, look: &Look, kept: &Kept, unproven: &HashSet<usize>) {
         let of = |(app, known): (&App, &Known)| {
             let maker = if let Signature::Valid(maker) = &app.signature { Some(maker.clone()) } else { None };
             (known.path.clone(), app.name.clone(), maker)
         };
         let all: Vec<_> = world.apps.iter().zip(&self.known).map(of).collect();
         let programs: Vec<_> = all.iter().map(|(path, name, maker)| parts::Program { path, name, maker: maker.as_deref() }).collect();
-        self.part_again(world);
+        self.part_again(world, unproven);
         for (part, main) in parts::parts(&programs) {
             if !self.parts.contains_key(&part) && !self.parts.contains_key(&main) && !self.parts.values().any(|&main| main == part) {
                 self.parts.insert(part, main);
@@ -410,7 +410,12 @@ impl Book {
             let app = describe(known, links, amounts.get(&at), counted, udp.contains(&at), recent, names.get(&at), look, kept, &about);
             world.apps.push(app);
         }
-        self.name(&mut world, look, kept);
+        let running: HashSet<_> = look.paths.values().map(|path| programs::small(&text(path))).collect();
+        let unproven = self.parts.keys().copied().filter(|&part| {
+            let path = &self.known[part].path;
+            running.contains(&programs::small(path)) && about(Path::new(path)).is_some_and(|about| about.signature == Signature::Unknown)
+        }).collect();
+        self.name(&mut world, look, kept, &unproven);
         world.renamed = self.renamed();
         let known: HashSet<_> = self.parts.iter().filter(|(_, main)| kept.diary.page(&self.known[**main].key).is_some()).map(|(part, _)| self.known[*part].key.as_str()).collect();
         self.makers.tidy(|key| known.contains(key) || kept.diary.page(key).is_some());
@@ -1248,10 +1253,11 @@ mod tests {
         assert_eq!(kept.diary.today(&world.apps[main].key, 224_000_000).received, 14_000_000);
         // Another file takes the helper's place. It gets a row of its own as soon as it was checked.
         let rows = |world: &World| world.order.len();
-        for (signature, count) in [(Signature::Unknown, 2), (Signature::None, 3), (Signature::Valid("Maker".into()), 2), (Signature::Valid("Somebody else".into()), 3)] {
+        for (signature, count) in [(Some(Signature::Unknown), 3), (Some(Signature::Valid("Maker".into())), 2), (None, 2), (Some(Signature::None), 3), (Some(Signature::Valid("Maker".into())), 2), (Some(Signature::Valid("Somebody else".into())), 3)] {
             let other = |path: &Path| {
                 let known = about(path)?;
-                Some(if path.ends_with("resources\\app.exe") { About { signature: signature.clone(), ..known } } else { known })
+                // None is one that wasn't read yet.
+                if path.ends_with("resources\\app.exe") { Some(About { signature: signature.clone()?, ..known }) } else { Some(known) }
             };
             book.write(&look(8.0), &mut kept, other);
             assert_eq!(rows(&book.write(&look(9.0), &mut kept, other)), count, "{signature:?}");

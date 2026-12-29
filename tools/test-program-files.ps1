@@ -76,6 +76,15 @@ try {
         [void](Run Add)
         Check 'nor when a person starts it' (Test-There $mark) $false
     } finally { $env:PSModulePath = $usual; [IO.File]::Delete($mark) }
+
+    # A person's settings for .NET, and for where Windows is, are left out too.
+    $said = "$root\settings.txt"; $planted = @{ COR_PROFILER = 'x'; COMPLUS_Test = 'a&b"c'; DOTNET_x = '1'; windir = $root; ComSpec = "$root\cmd.exe" }; $kept = @{}
+    try {
+        foreach ($name in $planted.Keys) { $kept[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $planted[$name]) }
+        $ask = '[IO.File]::WriteAllText(''' + $said + ''', (@(Get-ChildItem env: | Where-Object Name -match "^(COR|COMPLUS|DOTNET)_").Count, $env:windir, $env:ComSpec -join "|")); exit 7'
+        $code = Invoke-Order ('-NoProfile -NonInteractive -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($ask))) $false
+    } finally { foreach ($name in $planted.Keys) { [Environment]::SetEnvironmentVariable($name, $kept[$name]) } }
+    Check 'settings for .NET do not reach the administrator part' "$code $([IO.File]::ReadAllText($said))" "7 0|$(Split-Path $System)|$System\cmd.exe"
     $tree = [Management.Automation.Language.Parser]::ParseFile($script, [ref]$null, [ref]$null)
     $set = $tree.EndBlock.Statements | Where-Object { $_.Extent.Text -like '$env:PSModulePath = *' } | Select-Object -First 1
     $early = $tree.EndBlock.FindAll({ param($part) $part -is [Management.Automation.Language.CommandAst] -and $part.Extent.StartOffset -lt $set.Extent.EndOffset }, $true)

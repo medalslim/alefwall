@@ -38,7 +38,9 @@ fn run_all(test: &str, owners: [i32; 4], stubborn: bool, safe: Safe, admin: bool
 
     let mut script = include_str!("../../../Reset-Alefwall.cmd")
         .replace("\r\n", "\n")
-        .replace(r"%SystemRoot%\System32", here)
+        // The stand-ins are found where Windows' own tools would be.
+        .replace("set \"SYS=%__APPDIR__:~0,-1%\"\nset \"ComSpec=%SYS%\\cmd.exe\"\n", &format!("set \"SYS={here}\"\n"))
+        .replace("set \"SystemRoot=%SYS:~0,-9%\"\nset \"windir=%SystemRoot%\"\n", "")
         .replace(r"%~dp0alefwall-recovery.exe", r"%~dp0tool.cmd")
         .replace(r"%~dp0alefwall-guard.exe", r"%~dp0guard.cmd")
         .replace(r"%SAFE%\alefwall-guard.exe", r"%SAFE%\guard.cmd")
@@ -56,7 +58,7 @@ fn run_all(test: &str, owners: [i32; 4], stubborn: bool, safe: Safe, admin: bool
         );
     }
     // No real program is left, and so no permission prompt.
-    assert!(!script.contains("System32") && !script.contains(".exe\""), "{script}");
+    assert!(!script.contains("System32") && script.matches("__APPDIR__").count() == 2 && !script.replacen("%__APPDIR__%cmd.exe\"", "", 1).contains(".exe\""), "{script}");
     write("reset.cmd", &script);
 
     write("fltmc.cmd", if admin { "@exit /b 0\n" } else { "@exit /b 1\n" });

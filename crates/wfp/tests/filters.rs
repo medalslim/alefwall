@@ -9,13 +9,11 @@ use alefwall_wfp::{Filter, Layer, What, filters};
 struct Try<'a> {
     file: Option<&'a File>,
     loopback: bool,
-    udp: Option<(u16, u16)>,
 }
 
 fn passes(all: &[Filter], layer: Layer, this: &Try) -> bool {
     let fits = |filter: &&Filter| match &filter.what {
         What::Loopback => this.loopback,
-        What::Address { here, there } => this.udp == Some((*here, *there)),
         What::Kernel => this.file.is_none(),
         What::Program(file) => this.file == Some(file),
         // Told apart by another test. No program here is one of those services.
@@ -49,12 +47,13 @@ fn the_filters_do_what_the_rules_say() {
         for layer in Layer::ALL {
             for program in &seen {
                 let verdict = rules.decide(*program, &essential) == Verdict::Allow;
-                assert_eq!(passes(&all, layer, &Try { file: Some(program.file), loopback: false, udp: None }), verdict, "{mode:?} {layer:?} {program:?}");
-                assert!(passes(&all, layer, &Try { file: Some(program.file), loopback: true, udp: None }));
+                assert_eq!(passes(&all, layer, &Try { file: Some(program.file), loopback: false }), verdict, "{mode:?} {layer:?} {program:?}");
+                assert!(passes(&all, layer, &Try { file: Some(program.file), loopback: true }));
             }
-            assert!(passes(&all, layer, &Try { file: None, loopback: false, udp: None }), "the kernel");
-            let ports = if layer.is_v6() { (546, 547) } else { (68, 67) };
-            assert!(passes(&all, layer, &Try { file: Some(&files[2]), loopback: false, udp: Some(ports) }), "getting an address");
+            assert!(passes(&all, layer, &Try { file: None, loopback: false }), "the kernel");
+            assert!(passes(&all, layer, &Try { file: Some(&files[3]), loopback: false }), "getting an address");
+            // Whatever lets something through names whom.
+            assert!(all.iter().filter(|filter| !filter.block).all(|filter| matches!(filter.what, What::Loopback | What::Kernel | What::Program(_))));
         }
     }
 }
@@ -71,7 +70,7 @@ fn a_blocked_service_leaves_the_others_in_its_program_alone() {
         rules.shield.services().iter().for_each(|service| plan.block_service(shared.clone(), *service));
         let all = filters(&plan);
         for layer in Layer::ALL {
-            assert!(passes(&all, layer, &Try { file: Some(&shared), loopback: false, udp: None }), "the other services");
+            assert!(passes(&all, layer, &Try { file: Some(&shared), loopback: false }), "the other services");
             let here = || all.iter().filter(|filter| filter.layer == layer);
             let service = here().filter(|filter| matches!(filter.what, What::Service(..))).map(|filter| (filter.block, filter.weight));
             // It counts more than the program being allowed, and less than this PC talking to itself.

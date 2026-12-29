@@ -20,7 +20,7 @@ question from Windows to put it there, and one to take it away.
 `tools/program-files.ps1` then does this:
 
 1. As the person: look at everything first, so that Windows does not ask for nothing.
-2. As administrator, after one question for "Windows PowerShell": copy into `Alefwall.new` beside
+2. As administrator, after one question for "Windows Command Processor": copy into `Alefwall.new` beside
    the real folder, compare the hash of each **copy**, make administrators the owner, and check that
    nobody else may change the files. Only then stop an older service of ours, swap the folders with two
    renames, and start the new service.
@@ -62,8 +62,9 @@ What Windows itself may remember about any program that ran is Windows' and is n
 with the licences and one Start menu entry, and adds the service and the icon. It adds no firewall rule
 and uses no network. If Alefwall is open it asks to close it.
 
-Uninstalling first removes the service, then runs the emergency reset, then ends a leftover event
-session by its exact name, then removes our files. If the reset fails, it stays and the uninstaller says where. It asks
+If you stopped other devices connecting to some apps, uninstalling first asks whether to allow it again. Then it
+removes the services, runs the emergency reset, ends a leftover event
+session by its exact name and removes our files. If the reset fails, it stays and the uninstaller says where. It asks
 before deleting history and settings, and a silent uninstall keeps them.
 
 The two scripts above leave an installed copy alone. They know it by its `unins000.exe`.

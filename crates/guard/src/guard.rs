@@ -44,6 +44,8 @@ const MOST_STOPPED: usize = 200;
 const MOST_VERSIONS: usize = 40;
 /// Folders that are looked into for them.
 const MOST_FOLDERS: usize = 400;
+/// Programs that can be blocked in one minute without Windows asking. No person clicks as fast.
+const MOST_NEW: usize = 120;
 
 /// Who signed a file, if Windows finds that valid.
 pub type Publisher = fn(&Path) -> Option<String>;
@@ -138,6 +140,8 @@ pub struct Guard<E> {
     took: Duration,
     busy: u64,
     busy_since: u64,
+    /// When this minute of new blocks began, and how many there were.
+    minute: (u64, usize),
     /// Without these files it blocks nothing.
     needs: Vec<PathBuf>,
 }
@@ -176,6 +180,7 @@ impl<E: FilterEngine> Guard<E> {
             took: Duration::ZERO,
             busy: 0,
             busy_since: 0,
+            minute: (0, 0),
             needs: Vec::new(),
         };
         if guard.rules.mode == Mode::AskFirst && !guard.asks {
@@ -369,15 +374,20 @@ impl<E: FilterEngine> Guard<E> {
     }
 
     fn places(&self) -> Vec<(String, Option<SystemTime>)> {
-        let mut places: Vec<_> = self.rules.iter().filter(|rule| rule.action == Action::Block).filter_map(|rule| {
-            let key = rule.file.key();
-            let before = match key.find('*') {
-                Some(at) => &key[..at],
-                // One that was removed can be installed again.
-                None if stamp(&rule.file).is_none() => &key,
-                None => return None,
-            };
-            Some(before.rsplit_once('\\')?.0.to_string() + "\\")
+        let mut places: Vec<_> = self.rules.iter().filter(|rule| rule.action == Action::Block).flat_map(|rule| {
+            // Each folder that has one for every version. There can be several in one path.
+            let (key, mut folder, mut found) = (rule.file.key(), String::new(), Vec::new());
+            for (part, general) in small(rule.file.path()).split('\\').zip(key.split('\\')) {
+                if general.contains('*') {
+                    found.push(folder.clone());
+                }
+                folder = folder + part + "\\";
+            }
+            // One that was removed can be installed again.
+            if found.is_empty() && stamp(&rule.file).is_none() {
+                found.extend(rule.file.path().rsplit_once('\\').map(|(folder, _)| small(folder) + "\\"));
+            }
+            found
         }).collect();
         places.sort();
         places.dedup();
@@ -513,6 +523,17 @@ impl<E: FilterEngine> Guard<E> {
             return Err(No::Nonsense);
         }
         apps.into_iter().map(|App { name, file }| self.to_block(name, file, sure, asked)).collect()
+    }
+
+    /// The first of each minute always work, however many they are.
+    fn is_too_fast(&mut self, rules: &[Rule], now: u64) -> bool {
+        let new = rules.iter().filter(|rule| !self.blocks(&rule.file)).count();
+        if now >= self.minute.0 + 60 {
+            self.minute = (now, 0);
+        }
+        let too_fast = new > 0 && self.minute.1 > 0 && self.minute.1 + new > MOST_NEW;
+        self.minute.1 += if too_fast { 0 } else { new };
+        too_fast
     }
 
     /// All of them or none.
@@ -684,6 +705,7 @@ impl<E: FilterEngine> Guard<E> {
                 Reply::Done
             }
             Order::Block { apps, sure } => match self.all_to_block(apps, sure, false) {
+                Ok(rules) if self.is_too_fast(&rules, now) => Reply::No(No::TooFast),
                 Ok(rules) => self.add(rules, now),
                 Err(no) => Reply::No(no),
             },
@@ -714,7 +736,10 @@ impl<E: FilterEngine> Guard<E> {
                 self.switch_off();
                 self.pause.resume();
                 self.refresh(now);
-                self.seen_if(Reply::Done)
+                self.seen_if(Reply::Done);
+                // Windows didn't ask about it, so it is said where everybody sees it.
+                self.notice = Some(Notice::TakenBack);
+                Reply::Done
             }
             Order::Resume => {
                 self.pause.resume();
@@ -1009,9 +1034,16 @@ fn find_versions(file: &File) -> (Vec<File>, bool) {
         }).collect::<Vec<_>>();
         // The newest ones, if there are too many.
         next.sort_by_key(|(when, _)| std::cmp::Reverse(*when));
+        if next.len() > MOST_FOLDERS {
+            whole.set(false);
+        }
         found = next.into_iter().map(|(_, path)| path).take(MOST_FOLDERS).collect();
     }
-    let mut all: Vec<_> = found.iter().filter_map(|path| File::new(path)).filter(|other| real(other) != Err(Why::Missing)).take(MOST_VERSIONS).collect();
+    let mut all: Vec<_> = found.iter().filter_map(|path| File::new(path)).filter(|other| real(other) != Err(Why::Missing)).take(MOST_VERSIONS + 1).collect();
+    if all.len() > MOST_VERSIONS {
+        whole.set(false);
+        all.truncate(MOST_VERSIONS);
+    }
     if !all.contains(file) {
         all.push(file.clone());
     }

@@ -26,8 +26,9 @@ use crate::{
 use alefwall_service::who::fingerprint;
 use alefwall_watch::{apps::hands_off, net};
 use alefwall_core::{
-    exact::{capitals_matter, is_exact, open, open_as},
+    exact::{capitals_matter, is_exact, open, open_as, text},
     misused,
+    programs::small,
     signature::{self, Paper, Stamp},
     verified::{Doubt, Signature, is_on_list},
 };
@@ -201,7 +202,8 @@ type Known = Arc<Mutex<HashMap<PathBuf, Entry>>>;
 
 /// A program that runs, and its file as it was at the first look.
 struct Run {
-    path: PathBuf,
+    /// In small letters, because a file can come back with other capitals in its name.
+    path: String,
     file: Option<Stamp>,
     /// The file is newer than the program, so it can't be the one it was started from.
     newer: bool,
@@ -233,7 +235,7 @@ fn note(runs: &mut Runs, known: &Known, paths: &HashMap<u32, PathBuf>) {
         let Some(one) = running.get(&pid).filter(|one| !one.ended && !hands_off(path) && is_exact(path)) else { continue };
         runs.entry((pid, one.start)).or_insert_with(|| {
             let file = Stamp::of(path);
-            Run { path: path.clone(), file, newer: file.is_some_and(|file| file.changed_after(one.start)), asked: None }
+            Run { path: same(path), file, newer: file.is_some_and(|file| file.changed_after(one.start)), asked: None }
         });
     }
     // Windows is asked without holding what the window waits for.
@@ -246,14 +248,20 @@ fn note(runs: &mut Runs, known: &Known, paths: &HashMap<u32, PathBuf>) {
     }
 }
 
+/// Two paths with the same one lead to one file, and share a row.
+fn same(path: &Path) -> String {
+    small(&text(path))
+}
+
 /// Whether what is known of a file holds for all programs that run from there.
 fn doubt(runs: &mut Runs, path: &Path, stamp: Option<Stamp>, about: &About) -> Option<Doubt> {
-    if is_replaced(runs, path, stamp) {
+    let here = same(path);
+    if is_replaced(runs, &here, stamp) {
         return Some(Doubt::Replaced);
     }
     let stamp = stamp.filter(|_| is_on_list(&about.signature))?;
     let mut found = None;
-    for ((pid, start), run) in runs.iter_mut().filter(|(_, run)| run.path.as_os_str() == path.as_os_str()) {
+    for ((pid, start), run) in runs.iter_mut().filter(|(_, run)| run.path == here) {
         let answer = match run.asked {
             Some((asked, answer)) if asked == stamp && answer != Some(Doubt::FillsScreen) => answer,
             _ => own::doubt(*pid, *start, path, Some(stamp)),
@@ -265,8 +273,8 @@ fn doubt(runs: &mut Runs, path: &Path, stamp: Option<Stamp>, about: &About) -> O
 }
 
 /// One program that doesn't fit is enough, because all of them share a row.
-fn is_replaced(runs: &Runs, path: &Path, stamp: Option<Stamp>) -> bool {
-    runs.values().any(|run| run.path.as_os_str() == path.as_os_str() && !run.fits(stamp))
+fn is_replaced(runs: &Runs, here: &str, stamp: Option<Stamp>) -> bool {
+    runs.values().any(|run| run.path == here && !run.fits(stamp))
 }
 
 pub struct Files {
@@ -287,7 +295,8 @@ const AGAIN: Duration = Duration::from_secs(60);
 /// Those that are another file now, or another state of it. Their answers no longer count.
 /// Where nothing took the place of a file that is gone, the last answer stays.
 fn changed(known: &Known, some: Option<Vec<PathBuf>>) -> Vec<PathBuf> {
-    let paths = some.unwrap_or_else(|| locked(known).keys().cloned().collect());
+    let some: Option<HashSet<_>> = some.map(|paths| paths.iter().map(|path| same(path)).collect());
+    let paths: Vec<_> = locked(known).keys().filter(|path| some.as_ref().is_none_or(|some| some.contains(&same(path)))).cloned().collect();
     let mut changed = Vec::new();
     for path in paths {
         let Some(now) = Stamp::of(&path) else { continue };

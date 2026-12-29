@@ -19,7 +19,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 pub fn list(notes: Option<Notes>) -> ExitCode {
     let Some(off) = notes.and_then(|notes| notes.read()) else { return ExitCode::from(ended::FAILED) };
     off.programs().iter().for_each(|file| println!("{}", file.path()));
-    ExitCode::SUCCESS
+    // The installer sees only this number.
+    if off.is_empty() { ExitCode::from(ended::NOTHING) } else { ExitCode::SUCCESS }
 }
 
 #[cfg(not(feature = "trial"))]
