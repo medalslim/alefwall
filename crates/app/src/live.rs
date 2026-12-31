@@ -8,6 +8,7 @@ pub mod lines;
 pub mod makers;
 pub mod notes;
 mod names;
+mod openers;
 mod own;
 mod rules;
 mod service;
@@ -62,10 +63,10 @@ use alefwall_tray::{
     vpn::{self, Memory},
 };
 use alefwall_watch::{
-    apps::{LOST, SERVICES, WINDOWS_ITSELF, is_mesh, is_mullvad, key},
+    apps::{LOST, SERVICES, WINDOWS_ITSELF, in_windows_folder, is_mesh, is_mullvad, key},
     kept::local_minute,
     net::{self, Cards, Link, News, Paths},
-    vpn::{Carriers, Carries, Found, Looker, Search, among_own},
+    vpn::{Carriers, Carries, Found, Home, Looker, Near, Search, among_own},
 };
 
 #[cfg(any(test, feature = "trial"))]
@@ -76,7 +77,8 @@ use {
 };
 
 use crate::{blocking::Blocking, my_data, safety::locked, when};
-use crate::book::{App, Live, Place, Route, Unusual, Vpn, World};
+use crate::book::{App, Live, Note, Place, Route, Unusual, Vpn, What, World};
+use crate::proof::clean;
 
 /// Whether anyone can see the window. If not, it looks less often.
 static WATCHED: AtomicBool = AtomicBool::new(true);
@@ -155,6 +157,11 @@ struct Look {
     tunnel: Vec<IpAddr>,
     /// The same in tunnels that lead only to some networks.
     private: Vec<IpAddr>,
+    /// Which private addresses are at home.
+    home: Home,
+    /// Programs that were seen going around the VPN without being on its list, and which one
+    /// on the list opened them, if that is certain.
+    opened_by: HashMap<u32, Option<PathBuf>>,
     carriers: Carriers,
     /// The amounts of those programs are only what is their own.
     own_amounts: bool,
@@ -177,10 +184,27 @@ impl Look {
         self.private.contains(&local) || among_own(&self.tunnel, local, remote)
     }
 
+    fn near(&self, local: IpAddr, remote: IpAddr) -> Near {
+        self.home.near(&self.tunnel, &self.private, local, remote)
+    }
+
+    /// To the internet, or through the VPN to wherever it leads.
+    fn goes_out(&self, local: IpAddr, remote: IpAddr) -> bool {
+        matches!(self.near(local, remote), Near::Far | Near::Within) && !self.is_private(local, remote)
+    }
+
+    /// Programs with a connection that surely leaves outside the VPN, although nobody put them
+    /// on its list.
+    fn outside(&self) -> HashSet<u32> {
+        let (Some(split), Home::Some { addresses, .. }) = (self.status.split.as_ref().filter(|split| split.on && self.vpn_known && self.status.vpn.carries()), &self.home) else { return HashSet::new() };
+        let out = self.links.iter().filter(|link| addresses.contains(&link.local) && self.near(link.local, link.remote) == Near::Far && !self.carriers.pids.contains(&link.pid));
+        out.map(|link| link.pid).filter(|pid| self.paths.get(pid).is_some_and(|path| !split.has(&path.to_string_lossy()))).collect()
+    }
+
     /// Whether a program is set to skip the VPN and is online, but nothing shows yet that it does.
     fn wants_ways(&self) -> bool {
         let Some(split) = self.status.split.as_ref().filter(|split| split.on && !split.apps.is_empty() && self.vpn_known && self.status.vpn.carries()) else { return false };
-        let around: HashSet<_> = self.links.iter().filter(|link| !net::is_nearby(link.remote) && !self.tunnel.contains(&link.local) && !self.is_private(link.local, link.remote)).map(|link| link.pid).collect();
+        let around: HashSet<_> = self.links.iter().filter(|link| !self.tunnel.contains(&link.local) && self.goes_out(link.local, link.remote)).map(|link| link.pid).collect();
         self.paths.iter().any(|(pid, path)| !around.contains(pid) && split.has(&path.to_string_lossy()))
     }
 
@@ -199,8 +223,8 @@ impl Look {
             let way = |link: &Link| match () {
                 () if self.is_private(link.local, link.remote) => ways::UNCLEAR,
                 () if vpn.addresses.contains(&link.local) => ways::THROUGH,
-                () if net::is_nearby(link.remote) => ways::HOME,
-                () if self.carriers.unsure => ways::UNCLEAR,
+                () if self.near(link.local, link.remote) == Near::Home => ways::HOME,
+                () if self.near(link.local, link.remote) != Near::Far || self.carriers.unsure => ways::UNCLEAR,
                 () => ways::AROUND,
             };
             let mut used = self.links.iter().filter(|link| link.pid == *pid).map(way);
@@ -226,6 +250,14 @@ struct Book {
     versions: BTreeSet<usize>,
     makers: makers::Makers,
     fine: notes::SharedFine,
+    /// Rows that were seen skipping the VPN because of who opened them.
+    opened: BTreeMap<usize, Opened>,
+}
+
+/// By whom, and since which minute.
+struct Opened {
+    by: PathBuf,
+    since: u64,
 }
 
 impl Book {
@@ -322,6 +354,62 @@ impl Book {
                 world.apps[main].file += &format!(" and {file}");
             }
         }
+    }
+
+    /// Says of an app that it skips the VPN because of another one, if that holds for all of it
+    /// that was seen outside.
+    fn say_who_opened(&mut self, world: &mut World, look: &Look) {
+        let mut rows: BTreeMap<usize, Vec<Option<&PathBuf>>> = BTreeMap::new();
+        for (pid, by) in &look.opened_by {
+            let key = key(look.paths.get(pid), *pid);
+            if let Some(at) = self.known.iter().position(|known| known.key == key) {
+                rows.entry(self.parts.get(&at).copied().unwrap_or(at)).or_default().push(by.as_ref());
+            }
+        }
+        for (at, all) in rows {
+            let Some(by) = all[0].filter(|by| all.iter().all(|other| *other == Some(by))) else { continue };
+            let app = &world.apps[at];
+            if app.listed || app.route != Route::Around {
+                continue;
+            }
+            world.apps[at].opened_by = Some(self.name_of(world, by));
+            if self.opened.get(&at).is_none_or(|old| old.by != *by) {
+                self.opened.insert(at, Opened { by: by.clone(), since: look.minute });
+            }
+        }
+        // It stays until the app is closed or uses the VPN, so that it doesn't come and go.
+        self.opened.retain(|at, _| {
+            let app = &world.apps[*at];
+            !app.listed && app.route != Route::Through && self.known[*at].online_at.is_some_and(|then| look.time - then < LINGER)
+        });
+    }
+
+    fn name_of(&self, world: &World, path: &Path) -> String {
+        let key = key(Some(&path.to_path_buf()), 0);
+        let row = self.known.iter().position(|known| known.key == key).map(|at| self.parts.get(&at).copied().unwrap_or(at));
+        let file = text(path);
+        let short = file_name(&file);
+        clean(&row.map_or_else(|| short.rsplit_once('.').map_or(short, |(name, _)| name).to_string(), |at| world.apps[at].name.clone()))
+    }
+
+    /// Notes about them. Not for Windows' own programs, and not for helpers that lie in the
+    /// folder of the one on the list.
+    fn skipping(&self, world: &World, look: &Look) -> Vec<Note> {
+        if !(look.vpn_known && look.status.vpn.carries()) {
+            return Vec::new();
+        }
+        let fine = locked(&self.fine);
+        let note = |(&at, opened): (&usize, &Opened)| {
+            let (app, by) = (&world.apps[at], text(&opened.by));
+            let own = [WINDOWS_ITSELF, SERVICES, LOST, OTHERS].contains(&&*app.key) || in_windows_folder(&app.path);
+            if own || self.parts.contains_key(&at) || openers::is_beside(&app.path, &opened.by) || fine.knows_opener(&app.key, &by) {
+                return None;
+            }
+            let name = self.name_of(world, &opened.by);
+            let words = format!("It was opened by {name}, which is set to skip the VPN. Close it and open it yourself to use the VPN.");
+            Some(Note { app: at, minute: opened.since, what: What::Skips { by, name }, title: "Skips the VPN".into(), words })
+        };
+        self.opened.iter().filter_map(note).collect()
     }
 
     /// Names that rows had before: up to 0.9.3, and as an earlier version of the same app.
@@ -427,6 +515,7 @@ impl Book {
             running.contains(&programs::small(path)) && about(Path::new(path)).is_some_and(|about| about.signature == Signature::Unknown)
         }).collect();
         self.name(&mut world, look, kept, &unproven);
+        self.say_who_opened(&mut world, look);
         world.renamed = self.renamed();
         let known: HashSet<_> = self.parts.iter().filter(|(_, main)| kept.diary.page(&self.known[**main].key).is_some()).map(|(part, _)| self.known[*part].key.as_str()).collect();
         self.makers.tidy(|key| known.contains(key) || kept.diary.page(key).is_some());
@@ -438,6 +527,8 @@ impl Book {
             (!recent, world.apps[at].name.to_lowercase(), known.key.clone())
         });
         world.notes = notes::notes(&kept.diary, &world.apps, &world.order, look.minute, &locked(&self.fine));
+        world.notes.extend(self.skipping(&world, look));
+        world.notes.sort_by_key(|note| std::cmp::Reverse(note.minute));
         let midnight = look.minute - look.minute % 1440;
         world.many = [1, 7].map(|days| kept.diary.crowded(look.minute, days));
         let position = |(key, _): &(&str, _)| self.known.iter().position(|known| known.key == *key).filter(|at| !self.parts.contains_key(at));
@@ -525,7 +616,8 @@ fn describe(
         kept.diary.count(&known.key, look.minute, moved.up, moved.down);
         kept.unsaved = true;
     }
-    let far: Vec<_> = links.iter().filter(|l| !net::is_nearby(l.remote)).collect();
+    let near = |link: &Link| look.near(link.local, link.remote);
+    let far: Vec<_> = links.iter().filter(|l| near(l) == Near::Far).collect();
     let carries = |pid: &u32| *pid != 4 && look.paths.get(pid).is_some_and(|carrier| carrier.as_os_str() == path);
     let vpn_itself = is_mullvad(path, &signature) || look.carriers.pids.iter().any(carries);
     let group = match known.key.as_str() {
@@ -536,8 +628,8 @@ fn describe(
         _ if checking => groups::guess(file),
         _ => groups::group(&signature, file),
     };
-    let ports: Vec<_> = far.iter().map(|l| l.port).collect();
-    let nearby: Vec<_> = links.iter().filter(|l| net::is_nearby(l.remote)).map(|l| l.port).collect();
+    let (nearby, ports): (Vec<&&Link>, Vec<&&Link>) = links.iter().partition(|link| near(link) == Near::Home);
+    let [nearby, ports] = [nearby, ports].map(|links| links.iter().map(|link| link.port).collect::<Vec<_>>());
     // Not if the others' data that the VPN carries can't be told from its own.
     let carrier = vpn_itself || known.key == WINDOWS_ITSELF && look.carriers.pids.contains(&4);
     let rate = (look.counted.on && (look.own_amounts || !carrier)).then_some(known.rate);
@@ -585,10 +677,13 @@ fn describe(
             kept.diary.reach(&known.key, company.name, look.minute);
         }
     }
-    let addresses = far.iter().map(|l| l.remote).collect::<HashSet<_>>().len();
+    let count = |links: &[&&Link]| links.iter().map(|l| l.remote).collect::<HashSet<_>>().len();
+    let addresses = count(&far);
+    let kinds: BTreeSet<_> = links.iter().map(|link| near(link)).collect();
     let (to, land) = match (owners.first(), owners.len()) {
         (None, _) if links.is_empty() => (String::new(), String::new()),
-        (None, _) => ("Your network".into(), String::new()),
+        (None, _) if kinds.len() == 1 => (kinds.first().map_or("", |near| whose(*near)).into(), String::new()),
+        (None, _) => (format!("{} places", count(&links.iter().collect::<Vec<_>>())), "In private networks".into()),
         (Some((Some(company), _)), 1) => (company.name.into(), String::new()),
         (Some((Some(company), _)), n) => (company.name.into(), format!("and {} more", n - 1)),
         _ if addresses == 1 => ("1 place".into(), "Name not known".into()),
@@ -614,7 +709,7 @@ fn describe(
     // The list belongs to one VPN and says nothing while another one is on.
     let skips = listed && look.vpn_known && look.status.vpn.carries();
     let outside = |l: &&&&Link| !look.tunnel.contains(&l.local);
-    let far: Vec<_> = far.into_iter().filter(|l| !look.is_private(l.local, l.remote)).collect();
+    let far: Vec<_> = links.iter().filter(|l| look.goes_out(l.local, l.remote)).collect();
     let mut around = far.iter().filter(outside).count();
     let mut within = far.len() - around;
     for (_, ways) in look.ways.iter().filter(|(pid, _)| skips && look.paths.get(pid).is_some_and(|of| of.as_os_str() == path)) {
@@ -630,6 +725,8 @@ fn describe(
         _ if skips && (look.tunnel.is_empty() || within + around == 0) => ("Set to skip it", Route::Set),
         _ if skips && around == 0 => ("Restart the app to skip it", Route::Late),
         _ if skips && within == 0 => ("Not used", Route::Around),
+        _ if far.is_empty() && kinds.len() == 1 && kinds.contains(&Near::Home) => ("Not needed at home", Route::Near),
+        _ if far.is_empty() && kinds.len() == 1 && kinds.contains(&Near::Private) => ("Private network", Route::Private),
         _ if far.is_empty() => ("Nothing to see now", Route::Unknown),
         _ if look.tunnel.is_empty() => ("Can't tell", Route::Unknown),
         _ if around == 0 => ("Used", Route::Through),
@@ -692,8 +789,9 @@ fn describe(
         skips_vpn: skips,
         listed,
         route,
+        opened_by: None,
         vpn: Some(vpn.into()),
-        places: places(links),
+        places: places(links, look),
     }
 }
 
@@ -724,18 +822,29 @@ fn unusual(diary: &Diary, key: &str, minute: u64, now: u64, group: Group) -> Opt
     })
 }
 
+/// Where a connection goes that leads to no company.
+pub fn whose(near: Near) -> &'static str {
+    match near {
+        Near::Far => "Owner not known",
+        Near::Home => "Your network",
+        Near::Within => "Inside your VPN",
+        Near::Private => "Private network",
+        Near::Unsure => "Can't tell",
+    }
+}
+
 /// Connections by whose network they go to and what their port is normally used for, most
 /// first.
-fn places(links: &[&Link]) -> Vec<Place> {
-    let mut kinds: BTreeMap<(bool, Option<Company>, u16), Vec<&Link>> = BTreeMap::new();
+fn places(links: &[&Link], look: &Look) -> Vec<Place> {
+    let mut kinds: BTreeMap<(Near, Option<Company>, u16), Vec<&Link>> = BTreeMap::new();
     for link in links {
-        let nearby = net::is_nearby(link.remote);
-        let owner = if nearby { None } else { companies::of(link.remote) };
-        kinds.entry((nearby, owner, link.port)).or_default().push(link);
+        let near = look.near(link.local, link.remote);
+        let owner = if near == Near::Far { companies::of(link.remote) } else { None };
+        kinds.entry((near, owner, link.port)).or_default().push(link);
     }
     let mut kinds: Vec<_> = kinds.into_iter().collect();
     kinds.sort_by_key(|(kind, links)| (usize::MAX - links.len(), *kind));
-    let place = |((nearby, owner, port), mine): ((bool, Option<Company>, u16), Vec<&Link>)| {
+    let place = |((near, owner, port), mine): ((Near, Option<Company>, u16), Vec<&Link>)| {
         let words = ports::describe(port);
         let use_for = match words.split_once(", ") {
             Some((_, usual)) => usual[..1].to_uppercase() + &usual[1..],
@@ -749,9 +858,8 @@ fn places(links: &[&Link]) -> Vec<Place> {
         let registered = owner.and_then(|company| Some(format!("\n{}, registered in {}", company.name, land(company.land?))));
         Place {
             what: match owner {
-                _ if nearby => "Your network".into(),
                 Some(company) => company.name.into(),
-                None => "Owner not known".into(),
+                None => whose(near).into(),
             },
             place: use_for,
             share: mine.len() as f32 / links.len() as f32,
@@ -851,6 +959,7 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
     let mut follow_until = 0.0;
     let (mut table, mut reader): (Option<Table>, _) = (None, doors::Reader::default());
     let mut data = my_data::Reader::default();
+    let mut openers = openers::Openers::default();
     move || {
         let mut look = Look { time: start.elapsed().as_secs_f64(), minute: local_minute(), ..Look::default() };
         let new = looker.look();
@@ -871,6 +980,7 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
         look.two_vpns = two_since.is_some_and(|since| look.time - since >= TWO);
         look.tunnel.clone_from(&found.addresses);
         look.private.clone_from(&found.private);
+        look.home.clone_from(&found.home);
         let (links, udp) = (net::links(), net::udp());
         look.unread = if links.1 == udp.1 { links.1 } else { Unread::Some };
         (look.links, look.udp) = (links.0, udp.0);
@@ -941,6 +1051,11 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
         if let Some(table) = table.as_mut().filter(|_| look.time < follow_until) {
             look.ways = table.ways(&look);
         }
+        let outside = look.outside();
+        openers.look(&outside, &look.paths, look.time, net::running, |pid| paths.of(pid));
+        if let Some(split) = &look.status.split {
+            look.opened_by = outside.into_iter().map(|pid| (pid, openers.listed(pid, split).map(PathBuf::from))).collect();
+        }
         let mut kept = locked(&history);
         kept.diary.went(look.minute, &look.counted.ways.unwrap_or_else(|| look.ways(&found)));
         let mut world = book.write(&look, &mut kept, |path| files.about(path));
@@ -969,7 +1084,7 @@ pub fn source(here: Here, counting: Counting) -> impl FnMut() -> Arc<World> + Se
 /// The first look after a new install: no history, no VPN ever, and nothing online yet.
 #[cfg(any(test, feature = "trial"))]
 pub fn first_look() -> World {
-    let look = Look { minute: 224_000_000, time: 1.0, total: "0 KB/s down, 0 KB/s up".into(), status: Status { vpn: Vpn::Missing, ..Status::default() }, counted: Counted { on: true, seconds: 1, ..Counted::default() }, ..Look::default() };
+    let look = Look { home: Home::All, minute: 224_000_000, time: 1.0, total: "0 KB/s down, 0 KB/s up".into(), status: Status { vpn: Vpn::Missing, ..Status::default() }, counted: Counted { on: true, seconds: 1, ..Counted::default() }, ..Look::default() };
     Book::default().write(&look, &mut Kept::nowhere(), |_| None)
 }
 
@@ -999,7 +1114,9 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
         total: "3.2 MB/s down, 120 KB/s up".into(),
         ..Look::default()
     };
+    look.home = Home::All;
     if vpn.carries() {
+        look.home = Home::Some { addresses: vec![[192, 168, 1, 5].into()], ways: Vec::new() };
         look.carriers.pids = [4, 8].into();
         look.tunnel = vec!["10.64.0.2".parse().unwrap()];
         look.status.split = Some(alefwall_tray::mullvad::Split { on: true, apps: vec!["c:\\riot games\\league of legends\\game\\league of legends.exe".into()] });
@@ -1028,6 +1145,11 @@ pub fn pretend(vpn: Vpn, counting: bool) -> World {
     add(11, 1, 443, true);
     look.links.push(Link { pid: 12, local: [10, 64, 0, 2].into(), local_port: 6, remote: [35, 186, 224, 25].into(), port: 4070 });
     look.links.push(Link { pid: 9, local: [192, 168, 1, 5].into(), local_port: 5, remote: [192, 168, 1, 20].into(), port: 9100 });
+    // A browser that a program on the VPN's list opened.
+    if vpn.carries() && std::env::var_os("ALEFWALL_TRIAL_OPENED").is_some() {
+        look.links.iter_mut().filter(|link| link.pid == 1).for_each(|link| link.local = [192, 168, 1, 5].into());
+        look.opened_by.insert(1, look.paths.get(&5).cloned());
+    }
     let about = |path: &Path| {
         let (name, signed) = match file_name(&path.to_string_lossy()) {
             "chrome.exe" => ("Google Chrome", "Google LLC"),
@@ -1163,6 +1285,7 @@ mod tests {
             status: Status { vpn: Vpn::On, split },
             vpn_known: true,
             tunnel: vec![[10, 64, 0, 2].into()],
+            home: Home::Some { addresses: vec![[192, 168, 1, 5].into()], ways: Vec::new() },
             minute: 224_000_000,
             ..Look::default()
         };
@@ -1191,6 +1314,82 @@ mod tests {
         for other in [None, split(false, file), split(true, "C:\\b.exe")] {
             assert_eq!(of(&look(other, vec![within], None)), (Route::Through, false, "Used".into()));
         }
+    }
+
+    /// A bot on the VPN's list opens a browser that isn't.
+    #[test]
+    fn it_says_which_program_made_another_one_skip_the_vpn() {
+        const BOT: &str = "C:\\Bot\\Bot.exe";
+        let link = |pid, local: [u8; 4], remote: [u8; 4]| Link { pid, local: local.into(), local_port: pid as u16, remote: remote.into(), port: 443 };
+        let (home, inside, far, recorder) = ([192, 168, 1, 5], [10, 64, 0, 2], [142, 250, 1, 1], [192, 168, 1, 20]);
+        let look = |time: f64, links: Vec<Link>| Look {
+            paths: [(5, "C:\\Web\\web.exe"), (6, "C:\\Web\\web.exe"), (7, "C:\\Bot\\tools\\help.exe"), (8, BOT), (9, "C:\\Windows\\System32\\curl.exe")].map(|(pid, path)| (pid, path.into())).into(),
+            links, time,
+            status: Status { vpn: Vpn::On, split: Some(alefwall_tray::mullvad::Split { on: true, apps: vec!["c:\\bot\\BOT.exe".into()] }) },
+            vpn_known: true, tunnel: vec![inside.into()], home: Home::Some { addresses: vec![home.into()], ways: Vec::new() },
+            minute: 224_000_000 + time as u64 / 60, ..Look::default()
+        };
+        let all = || vec![link(5, home, far), link(7, home, far), link(8, home, far), link(9, home, far)];
+        // Only what was seen outside, and nothing on the list itself.
+        assert_eq!(look(0.0, all()).outside(), [5, 7, 9].into());
+        assert_eq!(look(0.0, vec![link(5, inside, far), link(6, home, recorder), link(7, [192, 168, 7, 7], far)]).outside(), HashSet::new(), "through it, at home, and from an unknown card");
+        let not = [Look { vpn_known: false, ..look(0.0, all()) }, Look { status: Status { vpn: Vpn::Off, ..look(0.0, all()).status }, ..look(0.0, all()) }, Look { status: Status { split: None, vpn: Vpn::On }, ..look(0.0, all()) }, Look { home: Home::All, ..look(0.0, all()) }];
+        assert!(not.iter().all(|look| look.outside().is_empty()), "another VPN, none, or no list");
+
+        let (mut book, mut kept) = (Book::default(), Kept::nowhere());
+        let mut write = |book: &mut Book, time, links: Vec<Link>, by: &[(u32, bool)]| {
+            let opened_by = by.iter().map(|&(pid, sure)| (pid, sure.then(|| BOT.into()))).collect();
+            book.write(&Look { opened_by, ..look(time, links) }, &mut kept, |_| None)
+        };
+        let said = |world: &World| world.apps.iter().filter_map(|app| Some((app.file.clone(), app.opened_by.clone()?))).collect::<Vec<_>>();
+        let sure = [(5, true), (7, true), (9, true)];
+        let world = write(&mut book, 0.0, all(), &sure);
+        assert_eq!(said(&world).len(), 3, "{:?}", said(&world));
+        assert!(said(&world).contains(&("web.exe".into(), "Bot".into())));
+        // One note: not for the bot's own helper, nor for a part of Windows.
+        let notes = |world: &World| world.notes.iter().map(|note| (world.apps[note.app].file.clone(), note.minute, note.what.clone())).collect::<Vec<_>>();
+        let one = vec![("web.exe".to_string(), 224_000_000, What::Skips { by: BOT.into(), name: "Bot".into() })];
+        assert_eq!(notes(&world), one);
+        assert_eq!(world.notes[0].words, "It was opened by Bot, which is set to skip the VPN. Close it and open it yourself to use the VPN.");
+        // Quiet for a while: the note stays as it is.
+        assert_eq!(notes(&write(&mut book, 50.0, vec![link(6, home, recorder)], &[])), one);
+        assert_eq!(notes(&write(&mut book, 90.0, all(), &sure)), one, "and doesn't start again");
+        // Not certain for all of it.
+        let mut two = all();
+        two.push(link(6, home, far));
+        assert!(!said(&write(&mut Book::default(), 91.0, two, &[(5, true), (6, false)])).iter().any(|(file, _)| file == "web.exe"));
+        // The VPN is off for a moment, and on again.
+        let off = Look { status: Status { vpn: Vpn::Off, ..look(0.0, all()).status }, ..look(95.0, all()) };
+        assert!(notes(&book.write(&off, &mut Kept::nowhere(), |_| None)).is_empty());
+        assert_eq!(notes(&write(&mut book, 99.0, all(), &sure)), one);
+        // Closed, and opened by the person.
+        assert!(notes(&write(&mut book, 100.0, vec![link(5, inside, far)], &[])).is_empty());
+        write(&mut book, 101.0, all(), &sure);
+        assert!(notes(&write(&mut book, 101.0 + LINGER, Vec::new(), &[])).is_empty(), "closed for good");
+        // The person says that it is fine.
+        assert_eq!(notes(&write(&mut book, 200.0, all(), &sure)).len(), 1);
+        locked(&book.fine).set_opener(&key(Some(&"C:\\Web\\web.exe".into()), 5), BOT);
+        let world = write(&mut book, 201.0, all(), &sure);
+        assert!(notes(&world).is_empty() && said(&world).len() == 3, "the details still say it");
+    }
+
+    #[test]
+    fn an_app_at_home_says_so() {
+        let of = |remotes: &[([u8; 4], [u8; 4])]| {
+            let links = remotes.iter().map(|&(local, remote)| Link { pid: 5, local: local.into(), local_port: 9, remote: remote.into(), port: 80 }).collect();
+            let look = Look { paths: [(5, "C:\\Cam\\cam.exe".into())].into(), links, status: Status { vpn: Vpn::On, split: None }, tunnel: vec![[10, 64, 0, 2].into()], private: vec![[100, 64, 0, 2].into()], home: Home::Some { addresses: vec![[192, 168, 1, 5].into()], ways: Vec::new() }, minute: 224_000_000, ..Look::default() };
+            let app = Book::default().write(&look, &mut Kept::nowhere(), |_| None).apps[0].clone();
+            (app.to, app.route, app.places[0].what.clone(), app.reaches_out)
+        };
+        let is = |to: &str, route, what: &str, out| (to.to_string(), route, what.to_string(), out);
+        let (home, inside, mesh) = ([192, 168, 1, 5], [10, 64, 0, 2], [100, 64, 0, 2]);
+        assert_eq!(of(&[(home, [192, 168, 1, 20])]), is("Your network", Route::Near, "Your network", false));
+        assert_eq!(of(&[(home, [192, 168, 20, 20])]), is("Your network", Route::Near, "Your network", false), "a second one behind the router");
+        assert_eq!(of(&[(inside, [192, 168, 20, 20])]), is("Inside your VPN", Route::Through, "Inside your VPN", true));
+        assert_eq!(of(&[(mesh, [100, 64, 0, 9])]), is("Private network", Route::Private, "Private network", false));
+        assert_eq!(of(&[([192, 168, 7, 7], [192, 168, 1, 20])]), is("Can't tell", Route::Unknown, "Can't tell", false));
+        assert_eq!(of(&[(home, [192, 168, 1, 20]), (inside, [192, 168, 20, 20])]), is("2 places", Route::Through, "Your network", true));
+        assert!(of(&[(home, [192, 168, 1, 20]), (home, [203, 0, 113, 9])]).3);
     }
 
     #[test]

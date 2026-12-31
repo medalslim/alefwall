@@ -41,6 +41,8 @@ export struct AppRow {
     group: int,
     what: string,
     why: string,
+    // How regularly it goes online, in the details only.
+    often: string,
     // Why nobody can say who made it, in a word or two. Empty for most.
     tag: string,
     // What went through it today.
@@ -72,8 +74,9 @@ export struct Item {
     // The things above and below it that the keyboard can go to.
     before: int,
     after: int,
-    // Worth a look for its uploads, and whether "This is fine" can hold for it.
-    uploads: bool,
+    // What is worth a look: 0 its file, 1 its uploads, 2 who opened it. And whether "This is
+    // fine" can hold for it.
+    about: int,
     can: bool,
     app: AppRow,
 }
@@ -376,7 +379,7 @@ component LookChoices inherits HorizontalLayout {
     callback fine();
     spacing: 8px;
     Button { height: 36px; text: "See what it did"; label: "See what " + root.item.app.name + " did"; activated => { root.open(); } }
-    if root.item.can: Button { height: 36px; text: "This is fine"; label: "This is fine: " + root.item.app.name; hint: root.item.uploads ? "Alefwall then expects this much from it." : "Only for this exact file. It allows nothing."; activated => { root.fine(); } }
+    if root.item.can: Button { height: 36px; text: "This is fine"; label: "This is fine: " + root.item.app.name; hint: root.item.about == 1 ? "Alefwall then expects this much from it." : root.item.about == 2 ? "Alefwall then doesn't say this again for these two apps." : "Only for this exact file. It allows nothing."; activated => { root.fine(); } }
 }
 
 // Something happened that is worth a look: what, when and why.

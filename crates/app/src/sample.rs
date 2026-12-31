@@ -20,6 +20,7 @@ use alefwall_core::{
 use alefwall_watch::{
     flows::{Ends, State as Conn},
     kept::local_minute,
+    vpn::Near,
 };
 
 use crate::{
@@ -201,6 +202,7 @@ fn world(kb: &[f64]) -> World {
                 _ if app.skips_vpn => Route::Around,
                 _ => Route::Through,
             },
+            opened_by: None,
             vpn: None,
             places: app.places.iter().enumerate().map(place).collect(),
         }
@@ -299,7 +301,7 @@ fn lines() -> Arc<Lines> {
                         amount: Some(if app.incoming { Amount { down: bytes, up: bytes / 19 } } else { Amount { down: bytes / 2, up: bytes / 2 } }),
                         who: who.clone(),
                         company: known.then_some(Company { name: app.maker, land: land.or((which > 0).then_some("US")) }),
-                        near: false,
+                        near: Near::Far,
                         route: if vpn { Route::Itself } else if app.skips_vpn { Route::Around } else { Route::Through },
                     }));
                 }

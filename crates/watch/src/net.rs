@@ -218,6 +218,8 @@ pub struct Running {
     pub start: i64,
     /// Windows still lists a program that has ended while another one holds on to it.
     pub ended: bool,
+    /// The number of the one that opened it. Another one may have that number now.
+    pub parent: u32,
 }
 
 /// Every running program, from Windows' own list. Empty if Windows doesn't say.
@@ -244,7 +246,7 @@ pub fn running() -> HashMap<u32, Running> {
                 let entry = buffer.as_ptr().byte_add(at);
                 (&*entry.cast::<SYSTEM_PROCESS_INFORMATION>(), *entry.byte_add(START).cast::<i64>())
             };
-            all.insert(one.UniqueProcessId.0 as usize as u32, Running { session: one.SessionId, start, ended: one.NumberOfThreads == 0 });
+            all.insert(one.UniqueProcessId.0 as usize as u32, Running { session: one.SessionId, start, ended: one.NumberOfThreads == 0, parent: one.Reserved2 as usize as u32 });
             match one.NextEntryOffset as usize {
                 0 => break,
                 next => at += next,

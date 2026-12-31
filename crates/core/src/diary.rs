@@ -108,6 +108,11 @@ impl Page {
         self.last
     }
 
+    /// The minutes of these hours, as in `hours`.
+    pub(crate) fn hours_in(&self, from: u32, to: u32) -> impl Iterator<Item = (u32, u64)> {
+        self.hours.range(from..=to.max(from)).map(|(&hour, &bits)| (hour, bits))
+    }
+
     /// `loads` are kept in a file of their own, so the main one goes without.
     fn write(&self, key: &str, loads: bool, out: &mut impl fmt::Write) -> fmt::Result {
         writeln!(out, "app\t{key}\t{}\t{}\t{:x}\t{:x}\t{:x}", self.path, self.name, self.first, self.last, self.accepted)?;

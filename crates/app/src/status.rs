@@ -130,11 +130,12 @@ pub fn look(notes: &[(&str, &str, &Note)]) -> Option<Status> {
     keys.sort_unstable();
     keys.dedup();
     let one = keys.len() == 1;
-    let line = match note.what {
+    let line = match &note.what {
         What::Uploads(_) => format!("{name} sent more than usual."),
         What::New if note.words.starts_with("Its signature") => format!("{name} is new, and its signature isn't valid."),
         What::New => format!("{name} is new and has no signature."),
         What::Odd => format!("{name} has a path that looks like another one."),
+        What::Skips { name: by, .. } => format!("{name} skips the VPN because {by} opened it."),
     };
     let title = if one { "1 app is worth a look".into() } else { format!("{} apps are worth a look", keys.len()) };
     Some(Status { kind: Kind::Look, title, line, button: if one { "Show it" } else { "Show them" }, help: "", app: Some((*key).into()), turns: false })

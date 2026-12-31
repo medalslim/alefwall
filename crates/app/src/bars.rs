@@ -6,6 +6,7 @@ use std::sync::TryLockError;
 use alefwall_core::{
     diary::Day,
     hours::Span,
+    often,
     ways::{self, Ways},
 };
 use alefwall_watch::kept::History;
@@ -40,6 +41,8 @@ pub struct Past {
     /// Those apps, the most first.
     pub who: Vec<(usize, Day)>,
     told: Option<(Span, u64)>,
+    /// For which minute and app, and the words about it.
+    often: (u64, String, String),
 }
 
 /// The bars up to minute `now`, the newest last.
@@ -127,7 +130,7 @@ pub fn bytes(bytes: u64) -> String {
 
 impl Past {
     pub fn new(history: Option<History>) -> Self {
-        Self { history, all: Vec::new(), vpn: false, made: None, chosen: None, who: Vec::new(), told: None }
+        Self { history, all: Vec::new(), vpn: false, made: None, chosen: None, who: Vec::new(), told: None, often: Default::default() }
     }
 
     /// Reads the history again when a minute has passed or something else is asked for.
@@ -177,6 +180,21 @@ impl Past {
     /// The history has changed in another way than by time passing.
     pub fn again(&mut self) {
         (self.made, self.told) = (None, None);
+        self.often = Default::default();
+    }
+
+    /// "Goes online about every 12 hours.", or nothing. Read once a minute, and only for the app
+    /// whose details are open.
+    pub fn often(&mut self, key: &str, minute: u64) -> &str {
+        if self.often.0 != minute || self.often.1 != key {
+            let Some(Ok(history)) = self.history.as_ref().map(|history| history.try_lock()) else {
+                return if self.often.1 == key { &self.often.2 } else { "" };
+            };
+            let words = history.diary.often(key, minute).map(|often| format!("Goes online {}.", often::words(often)));
+            drop(history);
+            self.often = (minute, key.into(), words.unwrap_or_default());
+        }
+        &self.often.2
     }
 
     pub fn whole(&self) -> Option<Span> {
@@ -317,6 +335,30 @@ mod tests {
         }
         past.vpn = false;
         assert!(past.split().is_empty(), "without a VPN there is only one way");
+    }
+
+    #[test]
+    fn how_often_is_read_once_a_minute_and_for_the_open_app() {
+        let mut kept = alefwall_watch::kept::Kept::nowhere();
+        for back in (0..4 * 1440).rev() {
+            kept.diary.mark("pc", "", "PC", NOW - back);
+            if back % 720 == 60 {
+                kept.diary.mark("a", "", "A", NOW - back);
+            }
+        }
+        let history: History = std::sync::Arc::new(std::sync::Mutex::new(kept));
+        let mut past = Past::new(Some(history.clone()));
+        assert_eq!(past.often("a", NOW), "Goes online about every 12 hours.");
+        assert_eq!(past.often("pc", NOW), "", "always online");
+        assert_eq!(past.often("a", NOW), "Goes online about every 12 hours.");
+        history.lock().unwrap().diary.clear();
+        assert_ne!(past.often("a", NOW), "", "not read again in this minute");
+        let busy = history.lock().unwrap();
+        assert_ne!(past.often("a", NOW + 1), "", "it doesn't wait, and the line doesn't flicker");
+        assert_eq!(past.often("pc", NOW + 1), "", "never the words about another app");
+        drop(busy);
+        assert_eq!(past.often("a", NOW + 1), "");
+        assert_eq!(Past::new(None).often("a", NOW), "");
     }
 
     #[test]

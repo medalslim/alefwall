@@ -75,7 +75,7 @@ pub struct App {
     pub odd: bool,
     /// One of Windows' tools that attackers misuse, or named like one.
     pub tool: Option<Tool>,
-    /// It has a connection to the internet now.
+    /// It has a connection to the internet now, or through the VPN to wherever it leads.
     pub reaches_out: bool,
     /// It has any connection, or an open UDP port.
     pub online: bool,
@@ -90,6 +90,9 @@ pub struct App {
     /// It is on the VPN's own list for that, also while the VPN is off.
     pub listed: bool,
     pub route: Route,
+    /// The program that opened it and is on the VPN's list, by name. All of what it sends around
+    /// the VPN goes there because of that.
+    pub opened_by: Option<String>,
     /// How it uses the VPN, if that does not depend on what is blocked.
     pub vpn: Option<String>,
     pub places: Vec<Place>,
@@ -120,6 +123,19 @@ pub enum What {
     New,
     /// Its path is made to look like another one.
     Odd,
+    /// It skips the VPN only because this program opened it: its file, and its name.
+    Skips { by: String, name: String },
+}
+
+impl What {
+    /// What "This is fine" is about: 0 this file, 1 how much it sends, 2 who opened it.
+    pub fn about(&self) -> i32 {
+        match self {
+            Self::New | Self::Odd => 0,
+            Self::Uploads(_) => 1,
+            Self::Skips { .. } => 2,
+        }
+    }
 }
 
 impl App {
@@ -180,9 +196,9 @@ pub enum Route {
     Late,
     /// It is the VPN.
     Itself,
-    /// It stays in the person's own network. Only told of single connections.
+    /// It stays in the person's own network.
     Near,
-    /// Through a tunnel that leads only to some networks. Told of single connections too.
+    /// Through a tunnel that leads only to some networks.
     Private,
 }
 

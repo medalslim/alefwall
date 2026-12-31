@@ -26,6 +26,13 @@ itself, and everything if there is no service, in `crates/app/src/live.rs`, `cra
   seen from here, and another VPN's kill switch can't be recognised. A program counts as the VPN's
   own only if that is certain. If it isn't, nothing is left out and the window says that amounts may
   be counted twice. Of the VPN's own traffic only what goes to its server is left out.
+- **Your network** (`Home` in `vpn.rs`): an address is only at home if it is private and the connection
+  leaves through a normal card, not through a tunnel. So several networks behind one router all count
+  without typing in addresses, and a new address needs nothing. A private address at the far end of a VPN is
+  "Inside your VPN". When neither is certain, the window says "Can't tell".
+- **Opened by an app that skips the VPN** (`openers.rs`): a VPN that leaves a program out also leaves out
+  what that program opens. The window says so if the other one still runs and started first, is on the VPN's
+  list, and this one was seen outside the VPN. Windows' own programs and an app's own helpers get no note.
 - **Rules of Windows Firewall** (`rules.rs`): only read, never changed, and only while the Ports page
   is open. A copy without a window (`--read-rules`) reads them from the registry and ends, and does so
   again when a rule or the network changes. If they can't be read, or a company decides them, the page
@@ -85,7 +92,11 @@ conflict card.
   remembers when an app was blocked, and none of that is saved. What isn't known is empty.
 - **Worth a look** (`notes.rs`). An app without a valid signature that is new, or one that sent much more
   than usual. A note goes after eight days or with "This is fine", which holds for that exact file and
-  never makes it count as verified.
+  never makes it count as verified. And an app that skips the VPN only because another one opened it, until
+  it is closed. There "This is fine" holds for these two apps.
+- **How often** (`often.rs` in `crates/core`). The details say "Goes online about every 12 hours." if an app
+  did so at least 4 times in the last 8 days, after about the same time. It comes from the minutes in the history,
+  and nothing more is saved for it. Only times when the PC was awake count.
 - **Glass.** The panels are pictures drawn once by our own code, not Windows' own blur. The
   background is kept at half detail to save memory; its edges stay sharp.
 - **Colours.** Only for meaning, always with a word. Green goes through the VPN, blue around it,
@@ -156,7 +167,7 @@ For each person, in `%ProgramData%\Alefwall`, or in `%LOCALAPPDATA%\Alefwall` wi
 - `history.recent`: what is new since the last full save, so that a crash costs about a minute.
 - After an update from 0.9.3 or earlier, a copy of the old history, for a week.
 - `makers.txt` and `fine.txt`: who signed the earlier versions of an app, and the unsigned programs you said
-  you know, each with its SHA-256 and the ports it had open.
+  you know, each with its SHA-256 and the ports it had open. Also which app you said may open which outside the VPN.
 
 The rest has its own way to go:
 

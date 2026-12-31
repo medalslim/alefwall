@@ -4,7 +4,7 @@
 use std::{cell::RefCell, cmp::Ordering, collections::HashMap, fmt::Write, rc::Rc, sync::Arc};
 
 use alefwall_core::ports;
-use alefwall_watch::flows::{self, State};
+use alefwall_watch::{flows::{self, State}, vpn::Near};
 
 use crate::{
     book::Route,
@@ -286,7 +286,7 @@ pub fn state(line: &Line) -> &'static str {
 /// "Google, United States"
 pub fn to(line: &Line) -> String {
     match line.company {
-        _ if line.near => "Your network".into(),
+        _ if line.near != Near::Far => crate::live::whose(line.near).into(),
         None => "Owner not known".into(),
         Some(company) => match &*country(company.land).0 {
             "" => company.name.into(),
@@ -388,7 +388,7 @@ mod tests {
             amount: Some(Amount { down: 1_000 * u64::from(id), up: 5 }),
             who: Arc::new(who),
             company: Some(Company { name: "Example Networks", land: Some("DE") }),
-            near: false,
+            near: Near::Far,
             route: Route::Through,
         }
     }
@@ -496,7 +496,7 @@ mod tests {
     #[test]
     fn what_is_not_identified_is_counted_found_and_explained() {
         let mut list = List::default();
-        let near = Line { company: None, near: true, ..line(1, "Printer", 9100) };
+        let near = Line { company: None, near: Near::Home, ..line(1, "Printer", 9100) };
         let far = Line { company: None, ..line(2, "Known", 443) };
         let ended = Line { state: State::Ended, ..far.clone() };
         list.take(&lines(&[near, far, Line { id: 3, ..ended }]));

@@ -22,7 +22,7 @@ use alefwall_service::wire::Links;
 use alefwall_watch::{
     apps::{LOST, SERVICES, WINDOWS_ITSELF, hands_off, is_mullvad, key},
     flows::{Ends, Flows, Listed, MOST, State},
-    net::is_nearby,
+    vpn::Near,
 };
 
 use super::{About, Look, identity, names};
@@ -78,22 +78,27 @@ pub struct Line {
     pub amount: Option<Amount>,
     pub who: Arc<Who>,
     pub company: Option<Company>,
-    /// It stays in the person's own network.
-    pub near: bool,
+    /// Whether it stays in the person's own network, or in a tunnel.
+    pub near: Near,
     pub route: Route,
 }
 
 const NO_OWNER: &str = "The owner of this address isn't in Alefwall's own list, and Alefwall doesn't look it up online.";
+const NO_WAY: &str = "This is a private address. Nothing shows whether it's in your own network or behind a VPN.";
 
 impl Line {
     /// Why this can't be fully identified, in full sentences. Empty if it can.
     pub fn doubts(&self) -> Vec<&'static str> {
-        let no_owner = if self.company.is_none() && !self.near { NO_OWNER } else { "" };
+        let no_owner = match self.near {
+            Near::Unsure => NO_WAY,
+            Near::Far if self.company.is_none() => NO_OWNER,
+            _ => "",
+        };
         [self.who.doubt, no_owner].into_iter().filter(|why| !why.is_empty()).collect()
     }
 
     pub fn known(&self) -> bool {
-        self.who.doubt.is_empty() && (self.near || self.company.is_some())
+        self.who.doubt.is_empty() && match self.near { Near::Far => self.company.is_some(), near => near != Near::Unsure }
     }
 
     pub fn ended(&self) -> bool {
@@ -127,7 +132,8 @@ struct Raw {
     amount: Amount,
     path: Option<Arc<str>>,
     ended: f64,
-    route: Option<Route>,
+    /// As it was before it ended, because the ways can change afterwards.
+    route: Option<(Route, Near)>,
     line: Option<Arc<Line>>,
 }
 
@@ -219,7 +225,7 @@ impl Table {
     pub(super) fn ways(&mut self, look: &Look) -> HashMap<u32, [usize; 2]> {
         self.tidy(look);
         let mut ways = HashMap::new();
-        for ends in self.rows.values().filter(|row| row.state != State::Ended && !is_nearby(row.ends.remote) && !look.is_private(row.ends.local, row.ends.remote)).map(|row| &row.ends) {
+        for ends in self.rows.values().filter(|row| row.state != State::Ended && look.goes_out(row.ends.local, row.ends.remote)).map(|row| &row.ends) {
             ways.entry(ends.pid).or_insert([0; 2])[usize::from(!look.tunnel.contains(&ends.local))] += 1;
         }
         ways
@@ -258,9 +264,10 @@ impl Table {
                 before.filter(|before| **before == new).unwrap_or_else(|| Arc::new(new))
             });
             if row.state != State::Ended || row.route.is_none() {
-                row.route = Some(route(&row.ends, who, look));
+                let near = look.near(row.ends.local, row.ends.remote);
+                row.route = Some((route(&row.ends, near, who, look), near));
             }
-            let near = is_nearby(row.ends.remote);
+            let (route, near) = row.route.unwrap_or((Route::Unknown, Near::Unsure));
             let line = Line {
                 id: row.id,
                 ends: row.ends,
@@ -272,11 +279,11 @@ impl Table {
                 who: who.clone(),
                 company: match &row.line {
                     Some(line) => line.company,
-                    None if near => None,
+                    None if near != Near::Far => None,
                     None => companies::of(row.ends.remote),
                 },
                 near,
-                route: row.route.unwrap_or_default(),
+                route,
             };
             if row.line.as_deref() != Some(&line) {
                 row.line = Some(Arc::new(line));
@@ -335,13 +342,13 @@ pub(super) fn who(key: String, path: Option<&Path>, app: Option<&str>, services:
 }
 
 /// How one connection goes. Its own address tells whether the VPN carries it.
-fn route(ends: &Ends, who: &Who, look: &Look) -> Route {
-    let near = is_nearby(ends.remote);
+fn route(ends: &Ends, near: Near, who: &Who, look: &Look) -> Route {
     let inside = |address: &IpAddr| look.tunnel.contains(address);
     match look.status.vpn {
         _ if look.is_private(ends.local, ends.remote) => Route::Private,
         Vpn::On | Vpn::Part if inside(&ends.local) => Route::Through,
-        _ if near => Route::Near,
+        _ if near == Near::Home => Route::Near,
+        _ if near == Near::Unsure => Route::Unknown,
         Vpn::Missing | Vpn::Off => Route::Open,
         // The VPN's own packets are sent by Windows itself or by the VPN's program.
         Vpn::On | Vpn::Part if who.vpn || look.carriers.pids.contains(&ends.pid) && (ends.pid != 4 || ends.udp) => Route::Itself,
@@ -355,6 +362,7 @@ mod tests {
     use super::*;
     use alefwall_core::counting::Amount;
     use alefwall_service::wire::Row;
+    use alefwall_watch::vpn::Home;
 
     fn row(id: u32, pid: u32, state: State) -> Row {
         let ends = Ends { pid, udp: false, local: [10, 64, 0, 2].into(), local_port: id as u16, remote: [142, 250, 1, 1].into(), port: 443 };
@@ -377,7 +385,7 @@ mod tests {
 
     #[test]
     fn it_counts_what_goes_through_and_around() {
-        let look = Look { tunnel: vec![[10, 64, 0, 2].into()], ..Look::default() };
+        let look = Look { home: Home::Some { addresses: vec![[192, 168, 1, 5].into()], ways: Vec::new() }, tunnel: vec![[10, 64, 0, 2].into()], ..Look::default() };
         let mut table = Table::default();
         let mut around = row(2, 8, State::Open);
         (around.ends.udp, around.ends.local) = (true, [192, 168, 1, 5].into());
@@ -394,7 +402,7 @@ mod tests {
         let to = |local: [u8; 4], remote: [u8; 4], id| { let mut row = row(id, 8, State::Open); (row.ends.local, row.ends.remote) = (local.into(), remote.into()); row };
         let own = [100, 64, 0, 2];
         let rows = vec![to(own, [100, 64, 0, 9], 1), to(own, [198, 51, 100, 4], 2), to([192, 168, 1, 2], [192, 168, 1, 20], 3), to([192, 168, 1, 2], [198, 51, 100, 4], 4)];
-        let look = Look { tunnel: vec![own.into()], status: super::super::Status { vpn: Vpn::On, ..Default::default() }, ..Look::default() };
+        let look = Look { home: Home::Some { addresses: vec![[192, 168, 1, 2].into()], ways: Vec::new() }, tunnel: vec![own.into()], status: super::super::Status { vpn: Vpn::On, ..Default::default() }, ..Look::default() };
         let mut table = Table::default();
         table.take(Links { rows, counting: true, paths: vec!["C:\\a.exe".into()], ..Links::default() }, &look);
         let mut routes: Vec<_> = write(&mut table, &look).all.iter().map(|line| (line.id, line.route)).collect();
@@ -402,12 +410,30 @@ mod tests {
         assert_eq!(routes, [(1, Route::Private), (2, Route::Through), (3, Route::Near), (4, Route::Around)]);
     }
 
+    /// The same private address at home, behind the VPN, and where nobody can tell.
+    #[test]
+    fn a_private_address_is_at_home_only_if_it_leaves_there() {
+        let to = |local: [u8; 4], id| { let mut row = row(id, 8, State::Open); (row.ends.local, row.ends.remote) = (local.into(), [192, 168, 20, 9].into()); row };
+        let rows = vec![to([192, 168, 1, 2], 1), to([10, 64, 0, 2], 2), to([192, 168, 7, 7], 3)];
+        let look = Look { home: Home::Some { addresses: vec![[192, 168, 1, 2].into()], ways: Vec::new() }, tunnel: vec![[10, 64, 0, 2].into()], status: super::super::Status { vpn: Vpn::On, ..Default::default() }, ..Look::default() };
+        let mut table = Table::default();
+        table.take(Links { rows, counting: true, paths: vec!["C:\\a.exe".into()], ..Links::default() }, &look);
+        let told = |all: &Lines| { let mut told: Vec<_> = all.all.iter().map(|line| (line.id, line.route, crate::list::to(line), line.doubts().contains(&NO_WAY))).collect(); told.sort_by_key(|one| one.0); told };
+        let want = [(1, Route::Near, "Your network".to_string(), false), (2, Route::Through, "Inside your VPN".into(), false), (3, Route::Unknown, "Can't tell".into(), true)];
+        assert_eq!(told(&write(&mut table, &look)), want);
+        assert_eq!(table.ways(&look)[&8], [1, 0], "home says nothing about the VPN");
+        // What has ended keeps what it was, whatever changes afterwards.
+        table.rows.values_mut().for_each(|row| row.state = State::Ended);
+        let off = Look { home: Home::All, ..Look::default() };
+        assert_eq!(told(&write(&mut table, &off)), want);
+    }
+
     #[test]
     fn a_private_network_is_no_vpn() {
         let inside = |local: [u8; 4], remote: [u8; 4], id| { let mut row = row(id, 8, State::Open); (row.ends.local, row.ends.remote) = (local.into(), remote.into()); row };
         let rows = vec![inside([100, 64, 0, 2], [100, 64, 0, 9], 1), inside([192, 168, 1, 2], [198, 51, 100, 4], 2)];
         for (vpn, tunnel, other) in [(Vpn::Off, vec![], Route::Open), (Vpn::Missing, vec![], Route::Open), (Vpn::On, vec![[10, 64, 0, 2].into()], Route::Around), (Vpn::Unknown, vec![], Route::Unknown)] {
-            let look = Look { tunnel, private: vec![[100, 64, 0, 2].into()], status: super::super::Status { vpn, ..Default::default() }, ..Look::default() };
+            let look = Look { home: Home::All, tunnel, private: vec![[100, 64, 0, 2].into()], status: super::super::Status { vpn, ..Default::default() }, ..Look::default() };
             let mut table = Table::default();
             table.take(Links { rows: rows.clone(), counting: true, paths: vec!["C:\\a.exe".into()], ..Links::default() }, &look);
             let mut routes: Vec<_> = write(&mut table, &look).all.iter().map(|line| (line.id, line.route)).collect();

@@ -7,7 +7,7 @@ import { AppRow, Item, Columns, Bar, Row, GroupIcons, GroupHeading, ShortRow, Sh
 export { Theme, Hover, Glass, Edge, Shield, LinkRow, LinkFact, AppRow, Item, Bar, Stretch, PortRow, PortNumber, DataRow }
 
 // Why an app is worth a look, and what it sent on the days before if that is why.
-export struct Worry { title: string, words: string, uploads: bool, can: bool, days: [float] }
+export struct Worry { title: string, words: string, about: int, can: bool, days: [float] }
 
 export struct Place { what: string, where: string, share: float, port: string, address: string }
 
@@ -259,7 +259,7 @@ component Details inherits Rectangle {
     in property <[string]> group-names;
     in-out property <bool> moving;
     callback move-to(group: int);
-    callback fine(uploads: bool);
+    callback fine(about: int);
     callback unsure();
     callback close();
     callback hide();
@@ -314,7 +314,7 @@ component Details inherits Rectangle {
                 padding-top: 20px;
                 spacing: 10px;
                 Text { text: worry.title; color: Theme.look; font-size: 15px; font-weight: 600; wrap: word-wrap; accessible-role: text; }
-                if worry.uploads: HorizontalLayout {
+                if worry.about == 1: HorizontalLayout {
                     height: 48px;
                     spacing: 6px;
                     accessible-role: image;
@@ -330,7 +330,7 @@ component Details inherits Rectangle {
                     }
                 }
                 Text { text: worry.words; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
-                if worry.can: Button { text: worry.uploads ? "This is fine" : "I know this app"; hint: worry.uploads ? "Alefwall then expects this much from it." : "Only for this exact file. It allows nothing."; activated => { root.fine(worry.uploads); } }
+                if worry.can: Button { text: worry.about == 0 ? "I know this app" : "This is fine"; hint: worry.about == 1 ? "Alefwall then expects this much from it." : worry.about == 2 ? "Alefwall then doesn't say this again for these two apps." : "Only for this exact file. It allows nothing."; activated => { root.fine(worry.about); } }
             }
             if root.known: VerticalLayout {
                 padding-top: 20px;
@@ -437,6 +437,7 @@ component Details inherits Rectangle {
             Soft { text: "What it is"; font-weight: 600; height: 26px; vertical-alignment: top; }
             Text { text: root.app.what; color: Theme.text; font-size: 14px; wrap: word-wrap; accessible-role: text; }
             if root.app.why != "": Text { text: root.app.why; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
+            if root.app.often != "": Text { text: root.app.often; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
             if root.app.claim != "": Text { text: root.app.claim; color: Theme.soft; font-size: 14px; wrap: word-wrap; accessible-role: text; }
             if root.app.search != "": SearchButton { padding-top: 16px; app: root.app; search => { root.search(); } }
             if root.app.down != "" && !root.app.blocked: VerticalLayout {
@@ -512,7 +513,7 @@ export component MainWindow inherits Window {
     in property <bool> current-known;
     callback fold(group: int);
     callback move-current(group: int);
-    callback this-is-fine(app: int, uploads: bool);
+    callback this-is-fine(app: int, about: int);
     callback not-known();
     // The chart on top of the list.
     in property <[Bar]> bars;
@@ -1370,7 +1371,7 @@ export component MainWindow inherits Window {
                                     pad: root.cell;
                                     narrow: root.narrow;
                                     open => { root.tech = false; root.all-places = false; root.moving-app = false; root.open = item.app.id; root.refresh(); }
-                                    fine => { root.this-is-fine(item.app.id, item.uploads); }
+                                    fine => { root.this-is-fine(item.app.id, item.about); }
                                 }
                                 if item.kind == 5: ShortRow {
                                     x: root.inset;
@@ -1615,7 +1616,7 @@ export component MainWindow inherits Window {
                                 for line in [
                                     "For 8 days: when each app was online, the companies it reached, how much it sent and received, VPN use, and data that had to be sent again.",
                                     root.keep == 8 ? "Daily totals for each app: 8 days too." : root.keep == 92 ? "For 3 months: one total a day for each app." : "For 1 year: one total a day for each app.",
-                                    "Until you delete them: your settings, your rules, who made your apps, and the apps you said you know.",
+                                    "Until you delete them: your settings, your rules, who made your apps, the apps you said you know, and which app may open which outside the VPN.",
                                     "If something in Alefwall fails: the time and the place in its code. No names of apps or sites.",
                                     "Not saved: addresses, sites, and when something was blocked. They are gone when Alefwall closes or the PC restarts.",
                                     "All of it is on this PC, in the folders named Alefwall in ProgramData and in your AppData\\Local.",
@@ -1706,7 +1707,7 @@ export component MainWindow inherits Window {
             known: root.current-known;
             group-names: root.group-names;
             move-to(group) => { root.move-current(group); }
-            fine(uploads) => { root.this-is-fine(root.open, uploads); }
+            fine(about) => { root.this-is-fine(root.open, about); }
             unsure => { root.not-known(); }
             close => { root.open = -1; root.refresh(); }
             room: root.small && root.toast != "" ? 76px : 0px;

@@ -4,7 +4,7 @@
 
 use std::{collections::{BTreeMap, BTreeSet, HashSet}, fs, io::Write, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 
-use alefwall_core::{diary::Diary, exact::ODD, verified::Signature};
+use alefwall_core::{diary::Diary, exact::ODD, programs::small, verified::Signature};
 use alefwall_watch::apps::{LOST, SERVICES, WINDOWS_ITSELF};
 use alefwall_core::diary::OTHERS;
 
@@ -61,6 +61,15 @@ impl Fine {
         self.has(key, print) && self.known[key].ports.is_superset(ports)
     }
 
+    /// Whether the person said that one app may be opened by the other, and so skip the VPN.
+    pub fn knows_opener(&self, key: &str, by: &str) -> bool {
+        self.has(&pair(key, by), OPENED)
+    }
+
+    pub fn set_opener(&mut self, key: &str, by: &str) {
+        self.set(&pair(key, by), OPENED, &BTreeSet::new(), true);
+    }
+
     /// Says that the file is fine, or takes it back.
     pub fn set(&mut self, key: &str, print: &str, ports: &BTreeSet<String>, fine: bool) {
         let mut ports = ports.clone();
@@ -90,6 +99,14 @@ impl Fine {
         let gone = |file: &PathBuf| [FILE, NEW].iter().for_each(|name| _ = fs::remove_file(file.with_file_name(name)));
         self.file.iter().for_each(gone);
     }
+}
+
+/// Stands where the fingerprint of a file would be.
+const OPENED: &str = "opened";
+
+/// No path has this sign in it.
+fn pair(key: &str, by: &str) -> String {
+    format!("{key}|{}", small(by))
 }
 
 /// The notes of the last days, the newest first, at most one of each kind for an app.
@@ -223,6 +240,10 @@ mod tests {
         // Said again for the notes, it keeps the ports.
         again.set(key, &print, &BTreeSet::new(), true);
         assert!(again.covers(key, &print, &ports(&["t80", "u+"])));
+        assert!(!again.knows_opener(key, "C:\\Bot.exe"));
+        again.set_opener(key, "C:\\Bot.exe");
+        let there = Fine::open(&folder);
+        assert!(there.knows_opener(key, "c:\\bot.EXE") && !there.knows_opener(key, "C:\\b.exe") && !there.knows_opener("c:\\b.exe", "C:\\Bot.exe") && there.has(key, &print));
         again.set("no print", "", &BTreeSet::new(), true);
         assert!(!again.has("no print", ""));
         again.forget();

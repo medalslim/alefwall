@@ -300,7 +300,7 @@ thread_local! {
 /// Everything that is worth a look is fine.
 fn all_fine(w: &MainWindow) {
     for item in items().into_iter().filter(|item| item.kind == 4) {
-        w.invoke_this_is_fine(item.app.id, item.uploads);
+        w.invoke_this_is_fine(item.app.id, item.about);
     }
 }
 
@@ -1492,7 +1492,14 @@ fn skips() -> Result<(), PlatformError> {
     };
     let is_open = |window: &MainWindow| window.get_menu_app() >= 0;
     assert!(!is_open(&window));
+    let details = move |window: &MainWindow, name: &str| {
+        window.invoke_close_question();
+        window.set_open(items().into_iter().find(|item| item.app.name == name).map_or(-1, |item| item.app.id));
+        window.invoke_refresh();
+        draw(window);
+    };
     steps.push_back(("start", Box::new(draw)));
+    steps.push_back(("details-opened", Box::new(move |w| details(w, "Google Chrome"))));
     steps.push_back(("menu-can", Box::new(move |w| menu(w, "Steam"))));
     // The first of its lines has the keyboard.
     steps.push_back(("question", Box::new(move |w| press(w, Key::Return))));
@@ -1503,12 +1510,6 @@ fn skips() -> Result<(), PlatformError> {
     steps.push_back(("settings-list", Box::new(move |w| { w.set_view(2); draw(w); })));
     steps.push_back(("settings-all", Box::new(move |w| { w.invoke_use_vpn_for_all(); w.set_view(0); w.invoke_refresh(); draw(w); })));
     steps.push_back(("menu-listed", Box::new(move |w| menu(w, "League of Legends"))));
-    let details = move |window: &MainWindow, name: &str| {
-        window.invoke_close_question();
-        window.set_open(items().into_iter().find(|item| item.app.name == name).map_or(-1, |item| item.app.id));
-        window.invoke_refresh();
-        draw(window);
-    };
     steps.push_back(("details-windows", Box::new(move |w| details(w, "Windows PowerShell"))));
     steps.push_back(("details-can", Box::new(move |w| details(w, "Steam"))));
     steps.push_back(("details-listed", Box::new(move |w| details(w, "League of Legends"))));

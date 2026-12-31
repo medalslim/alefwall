@@ -47,7 +47,7 @@ pub struct Page {
     order: Order,
     pub past: Past,
     /// Notes that the person has just called fine, until the next look knows it too.
-    settled: Vec<(String, bool)>,
+    settled: Vec<(String, i32)>,
     /// What the details say is worth a look, and about which app.
     worries: (i32, Vec<Note>),
     fine: Option<SharedFine>,
@@ -100,10 +100,6 @@ fn tag(app: &App) -> &'static str {
 /// Lines in the list of what was stopped lately.
 const STOPPED: usize = 10;
 
-fn is_uploads(note: &Note) -> bool {
-    matches!(note.what, What::Uploads(_))
-}
-
 /// What can be done about the VPN for this app: nothing, 1 skip it, 2 use it again, or 3 only
 /// the words why it isn't possible here.
 pub fn skip(app: &App, world: &World, skips: &Skips) -> (i32, &'static str) {
@@ -127,16 +123,21 @@ impl Page {
     }
 
     /// The person looked at a note and it is fine.
-    pub fn settle(&mut self, app: &App, uploads: bool) {
-        self.settled.push((app.key.clone(), uploads));
-        if let Some(fine) = self.fine.as_ref().filter(|_| !uploads) {
-            locked(fine).set(&app.key, &app.print, &Default::default(), true);
+    pub fn settle(&mut self, app: &App, about: i32, notes: &[Note]) {
+        self.settled.push((app.key.clone(), about));
+        let Some(fine) = &self.fine else { return };
+        for note in notes.iter().filter(|note| note.what.about() == about) {
+            match &note.what {
+                What::New | What::Odd => locked(fine).set(&app.key, &app.print, &Default::default(), true),
+                What::Skips { by, .. } => locked(fine).set_opener(&app.key, by),
+                What::Uploads(_) => {}
+            }
         }
     }
 
     /// The person doesn't know this app any more.
     pub fn unsettle(&mut self, app: &App) {
-        self.settled.retain(|(key, uploads)| *uploads || *key != app.key);
+        self.settled.retain(|(key, about)| *about != 0 || *key != app.key);
         if let Some(fine) = &self.fine {
             locked(fine).set(&app.key, &app.print, &Default::default(), false);
         }
@@ -184,18 +185,18 @@ impl Page {
         self.held.note(world.minute, world.apps.iter().filter(|app| state.blocks(app)).map(|app| &*app.key));
         self.order.sort(world, by, held, self.began.elapsed().as_secs_f64(), |app| state.blocks(app));
 
-        let there = |settled: &(String, bool)| world.notes.iter().any(|note| world.apps[note.app].key == settled.0 && is_uploads(note) == settled.1);
+        let there = |settled: &(String, i32)| world.notes.iter().any(|note| world.apps[note.app].key == settled.0 && note.what.about() == settled.1);
         if !world.apps.is_empty() {
             self.settled.retain(there);
         }
         let (settled, skips) = (&self.settled, &self.skips);
         let open = |note: &&Note| {
             let app = &world.apps[note.app];
-            !state.hides(app) && !settled.iter().any(|(key, uploads)| *key == app.key && *uploads == is_uploads(note))
+            !state.hides(app) && !settled.iter().any(|(key, about)| *key == app.key && *about == note.what.about())
         };
         let notes: Vec<_> = world.notes.iter().filter(open).collect();
         let flagged = |app: usize| notes.iter().find(|note| note.app == app);
-        let can = |note: &Note| is_uploads(note) || demo || !world.apps[note.app].print.is_empty();
+        let can = |note: &Note| note.what.about() != 0 || demo || !world.apps[note.app].print.is_empty();
 
         let kind = window.get_bars_kind().clamp(0, bars::SPANS as i32 - 1) as usize;
         self.past.look(kind, world);
@@ -218,7 +219,7 @@ impl Page {
                 icon_key: app.icon.as_str().into(),
                 maker: if details { app.signer().into() } else { SharedString::default() },
                 now: if details { now(app, state, self.order.quiet.contains(&i)).into() } else { SharedString::default() },
-                sum: if details { sum(app, blocked, route).into() } else { SharedString::default() },
+                sum: if details { sum(app, blocked, route, flagged(i).is_some_and(|note| matches!(note.what, What::Skips { .. }))).into() } else { SharedString::default() },
                 doing: match window.get_vpn() {
                     _ if !demo => state.held.get(&app.key).unwrap_or(&app.doing),
                     _ if blocked && app.key != sample::HELPER => "Stopped by you",
@@ -262,6 +263,7 @@ impl Page {
                 group: world.group(i, state) as i32,
                 what: only(&app.explained.what),
                 why: only(&app.explained.why),
+                often: SharedString::default(),
                 tag: if by == By::Groups { "" } else { tag(app) }.into(),
                 warning: match (flagged(i), badge) {
                     (Some(note), _) => &note.title,
@@ -413,7 +415,7 @@ impl Page {
                     item.app = row(note.app, false);
                     item.title = format!("{}. {}", note.title, when::ago(note.minute, world.minute)).into();
                     item.note = note.words.as_str().into();
-                    (item.uploads, item.can) = (is_uploads(note), can(note));
+                    (item.about, item.can) = (note.what.about(), can(note));
                 }
                 Entry::Short(app) => {
                     item.kind = 5;
@@ -479,8 +481,11 @@ impl Page {
 
         let chosen = window.get_open();
         if let Some(open) = usize::try_from(chosen).ok().filter(|&i| i < world.apps.len()) {
-            window.set_current(row(open, true));
             let app = &world.apps[open];
+            // Many programs share these rows, and a blocked app doesn't go online.
+            let alone = app.key != alefwall_watch::apps::LOST && !state.blocks(app);
+            let often = if alone { self.past.often(&app.key, world.minute).into() } else { SharedString::default() };
+            window.set_current(AppRow { often, ..row(open, true) });
             let (pieces, [online, blocked]) = strip::strip(&app.hour, &self.held, &app.key, world.minute);
             let hour: Vec<_> = pieces.into_iter().map(|piece| Stretch { from: piece.from, size: piece.size, blocked: piece.blocked }).collect();
             if !window.get_hour().iter().eq(hour.iter().cloned()) {
@@ -513,11 +518,11 @@ impl Page {
                 let worry = |note: &Note| Worry {
                     title: note.title.as_str().into(),
                     words: note.words.as_str().into(),
-                    uploads: is_uploads(note),
+                    about: note.what.about(),
                     can: can(note),
                     days: match &note.what {
                         What::Uploads(days) => ModelRc::new(VecModel::from(days.clone())),
-                        What::New | What::Odd => ModelRc::default(),
+                        What::New | What::Odd | What::Skips { .. } => ModelRc::default(),
                     },
                 };
                 window.set_worries(ModelRc::new(VecModel::from(mine.iter().map(worry).collect::<Vec<_>>())));
@@ -664,8 +669,8 @@ fn now(app: &App, state: &State, quiet: bool) -> String {
 }
 
 /// How much it moved today, and which way it goes. The way is only known for now, so the two
-/// are said apart.
-fn sum(app: &App, blocked: bool, route: Route) -> String {
+/// are said apart. Nothing is said twice if a note above it says why the app skips the VPN.
+fn sum(app: &App, blocked: bool, route: Route, noted: bool) -> String {
     let used = match &*app.used {
         "" => String::new(),
         "–" => "Next to nothing today.".into(),
@@ -675,10 +680,13 @@ fn sum(app: &App, blocked: bool, route: Route) -> String {
     let way = match route {
         _ if blocked || !app.online => "",
         Route::Through => "It goes through your VPN.",
+        Route::Around if noted => "",
+        Route::Around if let Some(by) = &app.opened_by => return [&*used, &format!("It skips the VPN because {by} opened it. Close it and open it yourself to use the VPN.")].join(" ").trim_start().into(),
         Route::Around => "It goes around your VPN.",
+        Route::Near => "It stays in your own network.",
         Route::Private => "It goes through your private network.",
         Route::Itself => "This is your VPN.",
-        Route::Late | Route::Set | Route::Open | Route::Near | Route::Unknown => "",
+        Route::Late | Route::Set | Route::Open | Route::Unknown => "",
     };
     [&*used, way].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
 }
@@ -699,7 +707,7 @@ fn words(title: &str) -> &str {
 
 /// Which row it is, however its words change.
 fn same(old: &Item, new: &Item) -> bool {
-    let of = |item: &Item| (item.kind, item.group, item.app.id, item.uploads);
+    let of = |item: &Item| (item.kind, item.group, item.app.id, item.about);
     of(old) == of(new) && (old.kind != 3 || words(&old.title) == words(&new.title))
 }
 
@@ -760,13 +768,14 @@ pub fn answer(window: &MainWindow, page: &Rc<std::cell::RefCell<Page>>, traffic:
         then();
     });
     let (mine, seen, then) = (page.clone(), traffic.clone(), again.clone());
-    window.on_this_is_fine(move |app, uploads| {
+    window.on_this_is_fine(move |app, about| {
         let world = seen.borrow().world();
-        let Some(app) = usize::try_from(app).ok().and_then(|app| world.apps.get(app)) else { return };
-        if let Some(kept) = history.as_ref().filter(|_| uploads) {
+        let Some((at, app)) = usize::try_from(app).ok().and_then(|app| Some((app, world.apps.get(app)?))) else { return };
+        if let Some(kept) = history.as_ref().filter(|_| about == 1) {
             locked(kept).accept(&app.key);
         }
-        mine.borrow_mut().settle(app, uploads);
+        let notes: Vec<_> = world.notes.iter().filter(|note| note.app == at).cloned().collect();
+        mine.borrow_mut().settle(app, about, &notes);
         then();
     });
     let (mine, seen, weak) = (page.clone(), traffic.clone(), window.as_weak());
@@ -798,6 +807,13 @@ mod tests {
             }
         }
         assert_eq!((tag(helper), tag(&world.apps[0])), ("No signature", ""));
+    }
+
+    #[test]
+    fn why_an_app_skips_the_vpn_is_said_once() {
+        let app = App { opened_by: Some("Bot".into()), online: true, ..sample::first().apps[0].clone() };
+        assert!(sum(&app, false, Route::Around, false).ends_with("It skips the VPN because Bot opened it. Close it and open it yourself to use the VPN."));
+        assert!(!sum(&app, false, Route::Around, true).contains("VPN"));
     }
 
     /// The list belongs to one VPN. While another one is on, nothing is offered and nothing
